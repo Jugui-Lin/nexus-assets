@@ -39,7 +39,7 @@ export function captureWorkspacePane(scroll, {thumbnail, controls} = {}) {
     }
   }
 
-  function freezeMedia(source, allowEmpty = true, stageBounds) {
+  function freezeMedia(source, allowEmpty = true) {
     if (!allowEmpty && availablePixels < 1) return null;
     const tag = source.localName;
     const copy = document.createElement('canvas');
@@ -53,11 +53,6 @@ export function captureWorkspacePane(scroll, {thumbnail, controls} = {}) {
       : tag === 'video' ? [source.videoWidth, source.videoHeight] : [source.width, source.height];
     if (!width || !height || (tag === 'video' && source.readyState < 2) ||
       (tag === 'img' && !source.complete)) return allowEmpty ? copy : null;
-    if (stageBounds) {
-      const {left, top, right, bottom} = source.getBoundingClientRect();
-      if (right <= stageBounds.left || bottom <= stageBounds.top ||
-        left >= stageBounds.right || top >= stageBounds.bottom) return copy;
-    }
     const displaySize = Math.max(source.clientWidth, source.clientHeight);
     const displayLimit = Math.min(520, Math.max(80, displaySize * Math.min(2, window.devicePixelRatio || 1)));
     const scale = Math.min(1, displayLimit / Math.max(width, height));
@@ -75,15 +70,6 @@ export function captureWorkspacePane(scroll, {thumbnail, controls} = {}) {
     }
     availablePixels -= copy.width * copy.height;
     return copy;
-  }
-
-  function whiteboardCaptureBounds(stage) {
-    const {left, top, right, bottom} = stage.getBoundingClientRect();
-    const deck = stage.closest('.workspace-pane-deck');
-    if (!deck) return {left, top, right, bottom};
-    // The passive pane can grow when the user moves the divider.
-    return {left, top, right:Math.max(right, left + deck.clientWidth),
-      bottom:Math.max(bottom, top + deck.clientHeight)};
   }
 
   function cloneThumb(source) {
@@ -153,12 +139,12 @@ export function captureWorkspacePane(scroll, {thumbnail, controls} = {}) {
     for (const container of pendingThumbs.keys()) observer.observe(container);
   }
 
-  function cloneVisible(source, keepVisible = false, stageBounds) {
+  function cloneVisible(source, keepVisible = false) {
     if (source.nodeType === Node.TEXT_NODE) return source.cloneNode();
     if (source.nodeType !== Node.ELEMENT_NODE || source.hasAttribute('data-pane-transient')) return null;
     const tag = source.localName;
     if (omittedElements.has(tag) || !keepVisible && (source.hasAttribute('hidden') || source.classList.contains('hidden'))) return null;
-    if (tag === 'img' || tag === 'video' || tag === 'canvas') return freezeMedia(source, true, stageBounds);
+    if (tag === 'img' || tag === 'video' || tag === 'canvas') return freezeMedia(source);
     if (tag === 'iframe') {
       const placeholder = document.createElement('div');
       placeholder.className = 'workspace-pane-static-frame';
@@ -196,11 +182,10 @@ export function captureWorkspacePane(scroll, {thumbnail, controls} = {}) {
     const thumbCopy = thumb && cloneThumb(thumb);
     const placeholder = thumb && thumb.previousElementSibling;
     const needsFallback = thumb && (!thumbCopy || thumbCopy.deferred);
-    if (source.classList.contains('whiteboard-stage')) stageBounds = whiteboardCaptureBounds(source);
     for (const child of source.childNodes) {
       const fallback = needsFallback && child === placeholder;
       const selectedOption = tag === 'select' && child === source.selectedOptions[0];
-      const visible = child === thumb ? thumbCopy?.node : cloneVisible(child, fallback || selectedOption, stageBounds);
+      const visible = child === thumb ? thumbCopy?.node : cloneVisible(child, fallback || selectedOption);
       if (visible) copy.append(visible);
       if (fallback && thumbCopy?.deferred) thumbCopy.deferred.fallback = visible;
     }

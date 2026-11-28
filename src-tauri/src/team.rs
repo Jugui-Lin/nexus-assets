@@ -158,6 +158,20 @@ pub struct SetFolderVisibility {
 }
 
 pub const MAX_FILES: usize = 50_000;
+pub const MAX_WATCH_FILE_MOVES: usize = 128;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct WatchFileMove {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "phase", rename_all = "lowercase")]
+pub enum WatchFileMoves {
+    Prepare { moves: Vec<WatchFileMove> },
+    Commit { moves: Vec<WatchFileMove> },
+}
 pub const MAX_PUBLISH_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_FOLDERS_PER_LINK_REQUEST: usize = 128;
 
@@ -273,7 +287,7 @@ pub fn scan_team_files(
     root: &Path,
     progress: impl FnMut(usize),
 ) -> Result<(Vec<PublishedFile>, usize), String> {
-    scan_team_entries(root, root, progress, |_| Ok(()))
+    scan_team_entries(root, root, progress, |_| Ok(()), false)
 }
 
 pub struct TeamTreeScan {
@@ -292,15 +306,21 @@ pub fn scan_team_subtree(
     progress: impl FnMut(usize),
 ) -> Result<TeamTreeScan, String> {
     let mut folders = Vec::new();
-    let (files, skipped) = scan_team_entries(root, subtree, progress, |folder| {
-        if folders.len() == MAX_FILES {
-            return Err(format!(
-                "单次扫描最多 {MAX_FILES} 个文件夹，请把大目录分成多个团队库"
-            ));
-        }
-        folders.push(folder);
-        Ok(())
-    })?;
+    let (files, skipped) = scan_team_entries(
+        root,
+        subtree,
+        progress,
+        |folder| {
+            if folders.len() == MAX_FILES {
+                return Err(format!(
+                    "单次扫描最多 {MAX_FILES} 个文件夹，请把大目录分成多个团队库"
+                ));
+            }
+            folders.push(folder);
+            Ok(())
+        },
+        true,
+    )?;
     Ok(TeamTreeScan {
         files,
         folders,
@@ -313,6 +333,7 @@ fn scan_team_entries(
     subtree: &Path,
     mut progress: impl FnMut(usize),
     mut add_folder: impl FnMut(String) -> Result<(), String>,
+    track_moves: bool,
 ) -> Result<(Vec<PublishedFile>, usize), String> {
     let depth = subtree
         .strip_prefix(root)
@@ -391,7 +412,9 @@ fn scan_team_entries(
             modified,
             tags: vec![],
             notes: String::new(),
-            file_identity: scan_file_identity(&metadata),
+            file_identity: track_moves
+                .then(|| scan_file_identity(path, &metadata))
+                .flatten(),
         });
         if files.len() % 100 == 0 {
             progress(files.len());
@@ -400,28 +423,106 @@ fn scan_team_entries(
     Ok((files, skipped))
 }
 
-fn scan_file_identity(metadata: &std::fs::Metadata) -> Option<String> {
-    #[cfg(unix)]
+#[cfg(unix)]
+pub fn scan_file_identity(_path: &Path, metadata: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    if metadata.ino() == 0 || metadata.nlink() != 1 {
+        return None;
+    }
+    // Device/inode identify a move. Size and precise modification time help reject inode reuse.
+    Some(format!(
+        "{}:{}:{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec()
+    ))
+}
+
+#[cfg(windows)]
+pub fn scan_file_identity(path: &Path, metadata: &std::fs::Metadata) -> Option<String> {
+    use std::{
+        fs::OpenOptions,
+        os::windows::{
+            fs::{MetadataExt, OpenOptionsExt},
+            io::AsRawHandle,
+        },
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let handle = file.as_raw_handle();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The open file owns the handle for both metadata calls.
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
+        || info.nNumberOfLinks != 1
+        || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
     {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.ino() == 0 || metadata.nlink() != 1 {
-            return None;
-        }
-        // Device/inode identify a move. Size and precise modification time help reject inode reuse.
-        Some(format!(
-            "{}:{}:{}:{}:{}",
-            metadata.dev(),
-            metadata.ino(),
+        return None;
+    }
+    let pair = |high, low| (u64::from(high) << 32) | u64::from(low);
+    let size = pair(info.nFileSizeHigh, info.nFileSizeLow);
+    let created = pair(
+        info.ftCreationTime.dwHighDateTime,
+        info.ftCreationTime.dwLowDateTime,
+    );
+    let modified = pair(
+        info.ftLastWriteTime.dwHighDateTime,
+        info.ftLastWriteTime.dwLowDateTime,
+    );
+    if (size, created, modified)
+        != (
             metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec()
-        ))
-    }
-    #[cfg(not(unix))]
+            metadata.creation_time(),
+            metadata.last_write_time(),
+        )
     {
-        let _ = metadata;
-        None
+        return None;
     }
+
+    // NTFS can replace the creation timestamp when a recently deleted name is reused.
+    // Use the file ID, size and write time to match moves across scans.
+    let mut id = FILE_ID_INFO::default();
+    // ReFS can use the full 128-bit file ID. Some SMB servers expose only the legacy ID.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } != 0
+        && id.FileId.Identifier != [0; 16]
+    {
+        let index = u128::from_le_bytes(id.FileId.Identifier);
+        return Some(format!(
+            "win128:{}:{index}:{size}:{modified}",
+            id.VolumeSerialNumber
+        ));
+    }
+    let index = pair(info.nFileIndexHigh, info.nFileIndexLow);
+    (index != 0).then(|| {
+        format!(
+            "win64:{}:{index}:{size}:{modified}",
+            info.dwVolumeSerialNumber
+        )
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn scan_file_identity(_path: &Path, _metadata: &std::fs::Metadata) -> Option<String> {
+    None
 }
 
 #[cfg(test)]

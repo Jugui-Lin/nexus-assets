@@ -45,15 +45,6 @@ export function createExplorerDirectorySelections(storage,key) {
   };
 }
 
-export function explorerShotCode(path) {
-  for (const segment of String(path || '').split(/[\\/]+/).reverse()) {
-    const matches = [...segment.matchAll(/(?<![a-z0-9])sh\d{2,8}(?![a-z0-9])/gi)];
-    if (matches.length === 1) return matches[0][0].toUpperCase();
-    if (matches.length > 1) return null;
-  }
-  return null;
-}
-
 export function initExplorerProjectFilters({panel,storage,key,onChange,onToggle,onOpen}) {
   const owner = panel.ownerDocument;
   const rules = new Map();

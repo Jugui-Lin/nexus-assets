@@ -316,5 +316,5 @@ pub(crate) fn baidu_open_authorization(url: String) -> Result<(), String> {
     {
         return Err("百度授权链接无效".into());
     }
-    crate::subscription_open::open_web_page(&address).map_err(|_| "无法打开百度授权网页".into())
+    crate::web_links::open_web_page(&address).map_err(|_| "无法打开百度授权网页".into())
 }

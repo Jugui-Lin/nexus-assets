@@ -182,7 +182,22 @@ fn hidden_folder(library_id: &str, row: &Value, root: &str, folder: &str) -> Hid
 pub(crate) fn visible_catalog(
     catalog: &Catalog,
 ) -> Result<(Vec<Asset>, Vec<Value>, Vec<HiddenFolder>), String> {
-    let mut assets = catalog.assets()?;
+    apply_catalog_visibility(catalog, catalog.assets()?)
+}
+
+pub(crate) fn visible_favorites(catalog: &Catalog) -> Result<Vec<Asset>, String> {
+    let mut favorites = catalog.favorite_assets()?;
+    favorites.retain(|asset| !asset.demo);
+    if favorites.is_empty() {
+        return Ok(favorites);
+    }
+    apply_catalog_visibility(catalog, favorites).map(|(assets, _, _)| assets)
+}
+
+fn apply_catalog_visibility(
+    catalog: &Catalog,
+    mut assets: Vec<Asset>,
+) -> Result<(Vec<Asset>, Vec<Value>, Vec<HiddenFolder>), String> {
     let mut libraries = catalog.libraries()?;
     let exclusions = read_exclusions(catalog)?;
     if exclusions.is_empty() {

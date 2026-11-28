@@ -31,31 +31,27 @@ const BUILD_FILES: &[(&str, &[u8])] = &[
     source_file!("lib.rs"),
     source_file!("asset_recycle.rs"),
     source_file!("baidu_cloud.rs"),
-    source_file!("browser_sites.rs"),
     source_file!("c4d_preview.rs"),
     source_file!("collections.rs"),
-    source_file!("creative_subscriptions.rs"),
     source_file!("file_import.rs"),
     source_file!("ies_preview.rs"),
     source_file!("linear_preview.rs"),
+    source_file!("linear_preview/exr_compare.rs"),
     source_file!("max_preview.rs"),
     source_file!("png_preview.rs"),
     source_file!("team.rs"),
     source_file!("team_organization.rs"),
     source_file!("thumbnail_cache.rs"),
-    source_file!("whiteboard.rs"),
+    source_file!("thumbnail_cache/raster.rs"),
     source_file!("bin/nexus-team.rs"),
     source_file!("bin/nexus-team/asset_messages.rs"),
     source_file!("bin/nexus-team/asset_recycle.rs"),
     source_file!("bin/nexus-team/baidu_cloud.rs"),
-    source_file!("bin/nexus-team/browser_sites.rs"),
-    source_file!("bin/nexus-team/creative_subscriptions.rs"),
-    source_file!("bin/nexus-team/creative_video_references.rs"),
     source_file!("bin/nexus-team/organization.rs"),
+    source_file!("bin/nexus-team/file_organizer.rs"),
     source_file!("bin/nexus-team/quick_access.rs"),
     source_file!("bin/nexus-team/sources.rs"),
-    source_file!("bin/nexus-team/whiteboard.rs"),
-    source_file!("bin/nexus-team/whiteboard_presence.rs"),
+    source_file!("bin/nexus-team/watch_file_moves.rs"),
 ];
 
 #[derive(Serialize)]
@@ -149,6 +145,8 @@ fn write_bundle(
         "nas",
         "resources/demo",
         "src-tauri/src/bin/nexus-team",
+        "src-tauri/src/linear_preview",
+        "src-tauri/src/thumbnail_cache",
     ] {
         fs::create_dir_all(base.join(folder)).map_err(files)?;
     }
@@ -261,6 +259,8 @@ mod tests {
             fs::read(export.directory.join("src-tauri/src/thumbnail_cache.rs")).unwrap(),
             include_bytes!("thumbnail_cache.rs")
         );
+        assert!(export.directory.join("src-tauri/src/linear_preview/exr_compare.rs").is_file());
+        assert!(export.directory.join("src-tauri/src/thumbnail_cache/raster.rs").is_file());
         assert_eq!(
             fs::read(
                 export
@@ -270,9 +270,11 @@ mod tests {
             .unwrap(),
             include_bytes!("bin/nexus-team/sources.rs")
         );
-        for path in ["whiteboard.rs", "bin/nexus-team/whiteboard.rs"] {
-            assert!(export.directory.join("src-tauri/src").join(path).is_file());
-        }
+        assert!(export
+            .directory
+            .join("src-tauri/src/bin/nexus-team/watch_file_moves.rs")
+            .is_file());
+        assert!(export.directory.join("src-tauri/src/bin/nexus-team/file_organizer.rs").is_file());
         assert!(!export.directory.join("data/host.json").exists());
         assert!(nas_address("http://127.0.0.1:47822").is_err());
         assert!(nas_address("http://192.168.1.24:80").is_err());

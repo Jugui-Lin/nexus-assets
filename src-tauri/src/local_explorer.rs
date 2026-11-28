@@ -1,7 +1,7 @@
 use crate::{folder_browser, launch_folder_location, reveal_path};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -10,8 +10,10 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tauri::Manager;
 use url::Url;
 
+mod material_cache;
 mod places;
 
 #[tauri::command]
@@ -30,10 +32,21 @@ const PAGE_SIZE: usize = 250;
 const TREE_COMPLETION_LIMIT: usize = 12;
 pub(super) const MAX_ENTRIES: usize = 20_000;
 const READ_TIMEOUT: Duration = Duration::from_secs(8);
+const MATERIAL_READ_TIMEOUT: Duration = Duration::from_secs(78);
+const MATERIAL_SCAN_BUDGET: Duration = Duration::from_secs(70);
+const MATERIAL_REBUILD_TIMEOUT: Duration = Duration::from_secs(300);
+const MATERIAL_REBUILD_SCAN_BUDGET: Duration = Duration::from_secs(270);
+const MATERIAL_DIRECTORY_LIMIT: usize = 8192;
+const MATERIAL_DIRECTORY_DEPTH: usize = 32;
+const MATERIAL_MAX_ENTRIES: usize = 100_000;
+const MATERIAL_SCAN_ENTRY_LIMIT: usize = MATERIAL_MAX_ENTRIES * 2;
 const DIRECTORY_TTL: Duration = Duration::from_secs(5);
+const MATERIAL_DIRECTORY_TTL: Duration = Duration::from_secs(120);
 const MAX_CACHED_DIRECTORIES: usize = 8;
-const MAX_CACHED_ENTRIES: usize = 60_000;
+const MAX_CACHED_ENTRIES: usize = 120_000;
 static DIRECTORIES: LazyLock<DirectoryCache> = LazyLock::new(DirectoryCache::default);
+static MATERIAL_READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static MATERIAL_REBUILD_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const TREE_READ_TIMEOUT: Duration = Duration::from_secs(5);
 static TREE_READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -63,6 +76,16 @@ pub(crate) struct LocalFileListing {
     entries: Vec<LocalFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     matched_entries: Option<Vec<LocalFile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_format_counts: Option<HashMap<String, usize>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_file_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_from_disk: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_from_team_index: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_cache_incomplete: Option<bool>,
     total: usize,
     offset: usize,
     previous_offset: Option<usize>,
@@ -70,7 +93,7 @@ pub(crate) struct LocalFileListing {
     truncated: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalFile {
     name: String,
@@ -79,6 +102,8 @@ struct LocalFile {
     size: Option<u64>,
     modified: Option<u64>,
     created: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    team_asset_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -125,9 +150,164 @@ struct ListingPage<'a> {
     order: ListingOrder,
     query: Option<&'a str>,
     project_filter: Option<&'a ProjectFileFilter>,
+    formats: Option<&'a [String]>,
+    material_filter: Option<&'a ActiveMaterialFilter>,
+    material_facets: bool,
     remembered_path: Option<&'a str>,
     locate_paths: Option<&'a [String]>,
+    include_located: bool,
     show_hidden: bool,
+    material_subfolders: bool,
+    material_from_disk: bool,
+    material_from_team_index: bool,
+    material_cache_only: bool,
+    material_cache_write: Option<&'a material_cache::WriteTicket>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MaterialDirectoryFilter {
+    paths: Option<Vec<String>>,
+    exclude_paths: Option<Vec<String>>,
+    #[serde(default)]
+    recent_only: bool,
+    #[serde(default)]
+    files_only: bool,
+    kind: Option<String>,
+    include_formats: Option<Vec<String>>,
+    exclude_formats: Option<Vec<String>>,
+}
+
+struct ActiveMaterialFilter {
+    paths: Option<HashSet<String>>,
+    exclude_paths: Option<HashSet<String>>,
+    modified_since: Option<u64>,
+    files_only: bool,
+    kind: Option<String>,
+    include_formats: Vec<String>,
+    exclude_formats: Vec<String>,
+}
+
+impl MaterialDirectoryFilter {
+    fn activate(self) -> Result<ActiveMaterialFilter, String> {
+        if [self.paths.as_ref(), self.exclude_paths.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|paths| paths.len() > MAX_ENTRIES)
+        {
+            return Err("素材筛选文件数量超过限制".into());
+        }
+        let path_keys = |paths: Vec<String>| {
+            paths
+                .iter()
+                .filter(|path| path.len() <= 32_768)
+                .filter_map(|path| locate_path_input(path))
+                .collect()
+        };
+        if self.kind.as_deref().is_some_and(|kind| {
+            !matches!(
+                kind,
+                "model"
+                    | "scene"
+                    | "material"
+                    | "texture"
+                    | "video"
+                    | "audio"
+                    | "bim"
+                    | "cad"
+                    | "script"
+                    | "other"
+            )
+        }) {
+            return Err("素材类型无效".into());
+        }
+        Ok(ActiveMaterialFilter {
+            paths: self.paths.map(path_keys),
+            exclude_paths: self.exclude_paths.map(path_keys),
+            modified_since: self.recent_only.then(|| {
+                epoch_millis(SystemTime::now())
+                    .unwrap_or_default()
+                    .saturating_sub(7 * 24 * 60 * 60 * 1000)
+            }),
+            files_only: self.files_only,
+            kind: self.kind,
+            include_formats: normalized_formats(self.include_formats)?.unwrap_or_default(),
+            exclude_formats: normalized_formats(self.exclude_formats)?.unwrap_or_default(),
+        })
+    }
+}
+
+impl ActiveMaterialFilter {
+    fn matches(&self, entry: &LocalFile, physical: bool) -> bool {
+        self.matches_path_and_date(entry, physical)
+            && (entry.is_directory
+                || (self.kind.is_none()
+                    && self.include_formats.is_empty()
+                    && self.exclude_formats.is_empty())
+                || self.matches_format(&material_extension(entry)))
+    }
+
+    fn matches_format(&self, extension: &str) -> bool {
+        self.kind
+            .as_deref()
+            .is_none_or(|kind| material_kind(extension) == kind)
+            && (self.include_formats.is_empty()
+                || self
+                    .include_formats
+                    .iter()
+                    .any(|format| format == extension))
+            && !self
+                .exclude_formats
+                .iter()
+                .any(|format| format == extension)
+    }
+
+    fn matches_path_and_date(&self, entry: &LocalFile, _physical: bool) -> bool {
+        if entry.is_directory {
+            return !self.files_only;
+        }
+        self.paths
+            .as_ref()
+            .is_none_or(|paths| paths.contains(&locate_path_key(Path::new(&entry.path))))
+            && self
+                .exclude_paths
+                .as_ref()
+                .is_none_or(|paths| !paths.contains(&locate_path_key(Path::new(&entry.path))))
+            && self.modified_since.is_none_or(|start| {
+                let modified = entry.modified.or_else(|| {
+                    #[cfg(not(windows))]
+                    if _physical {
+                        return fs::symlink_metadata(&entry.path)
+                            .ok()?
+                            .modified()
+                            .ok()
+                            .and_then(epoch_millis);
+                    }
+                    None
+                });
+                modified.is_some_and(|time| time >= start)
+            })
+    }
+}
+
+fn material_extension(entry: &LocalFile) -> String {
+    Path::new(&entry.name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .filter(|value| value.len() <= 16 && value.bytes().all(|unit| unit.is_ascii_alphanumeric()))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn material_kind(extension: &str) -> &'static str {
+    match extension {
+        "skp" | "usdz" => "model",
+        "aep" | "nk" => "scene",
+        "avif" | "heic" | "heif" | "jxl" => "texture",
+        "mxf" => "video",
+        "aif" | "ogg" => "audio",
+        _ => nexus_core::kind(extension).unwrap_or("other"),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -162,16 +342,41 @@ impl ProjectFileFilter {
     fn matches(&self, file: &LocalFile) -> bool {
         file.is_directory
             || ((self.name.is_empty() || matches_query(file, &self.name))
-                && (self.extensions.is_empty()
-                    || Path::new(&file.name)
-                        .extension()
-                        .and_then(|value| value.to_str())
-                        .is_some_and(|extension| {
-                            self.extensions
-                                .iter()
-                                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-                        })))
+                && (self.extensions.is_empty() || matches_formats(file, &self.extensions)))
     }
+}
+
+fn matches_formats(file: &LocalFile, formats: &[String]) -> bool {
+    file.is_directory
+        || Path::new(&file.name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| {
+                formats
+                    .iter()
+                    .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+            })
+}
+
+fn normalized_formats(formats: Option<Vec<String>>) -> Result<Option<Vec<String>>, String> {
+    let Some(mut formats) = formats else {
+        return Ok(None);
+    };
+    if formats.len() > 96 {
+        return Err("格式筛选数量超过限制".into());
+    }
+    for value in &mut formats {
+        *value = value.trim().trim_start_matches('.').to_ascii_lowercase();
+        if value.is_empty()
+            || value.len() > 16
+            || !value.bytes().all(|unit| unit.is_ascii_alphanumeric())
+        {
+            return Err("文件扩展名格式无效".into());
+        }
+    }
+    formats.sort_unstable();
+    formats.dedup();
+    Ok(Some(formats))
 }
 
 impl LocalFile {
@@ -183,6 +388,7 @@ impl LocalFile {
             size: None,
             modified: None,
             created: None,
+            team_asset_id: None,
         }
     }
 
@@ -214,10 +420,36 @@ struct DirectorySnapshot {
     created: Instant,
 }
 
+impl DirectorySnapshot {
+    fn is_fresh(&self, scope: DirectoryScope) -> bool {
+        let ttl = if scope.material_subfolders && !self.truncated {
+            MATERIAL_DIRECTORY_TTL
+        } else {
+            DIRECTORY_TTL
+        };
+        self.created.elapsed() < ttl
+    }
+}
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct DirectoryKey {
     path: PathBuf,
+    scope: DirectoryScope,
+}
+
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
+struct DirectoryScope {
     show_hidden: bool,
+    material_subfolders: bool,
+}
+
+impl DirectoryScope {
+    fn immediate(show_hidden: bool) -> Self {
+        Self {
+            show_hidden,
+            material_subfolders: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -231,15 +463,15 @@ struct DirectoryCacheState {
 struct DirectoryCache(Mutex<DirectoryCacheState>);
 
 impl DirectoryCache {
-    fn get(&self, path: &Path, show_hidden: bool) -> Option<Arc<DirectorySnapshot>> {
+    fn get(&self, path: &Path, scope: DirectoryScope) -> Option<Arc<DirectorySnapshot>> {
         let mut state = self.0.lock().ok()?;
         state
             .directories
-            .retain(|(_, snapshot)| snapshot.created.elapsed() < DIRECTORY_TTL);
+            .retain(|(key, snapshot)| snapshot.is_fresh(key.scope));
         let index = state
             .directories
             .iter()
-            .position(|(key, _)| key.path == path && key.show_hidden == show_hidden)?;
+            .position(|(key, _)| key.path == path && key.scope == scope)?;
         let stored = state.directories.remove(index)?;
         let snapshot = Arc::clone(&stored.1);
         state.directories.push_back(stored);
@@ -247,16 +479,23 @@ impl DirectoryCache {
     }
 
     fn invalidate(&self, path: &Path) {
+        let path = PathBuf::from(locate_path_key(path));
         if let Ok(mut state) = self.0.lock() {
-            state.directories.retain(|(key, _)| key.path != path);
-            state.scanning.retain(|key, _| key.path != path);
+            let unchanged = |key: &DirectoryKey| {
+                let cached = PathBuf::from(locate_path_key(&key.path));
+                cached != path
+                    && (!key.scope.material_subfolders
+                        || !(path.starts_with(&cached) || cached.starts_with(&path)))
+            };
+            state.directories.retain(|(key, _)| unchanged(key));
+            state.scanning.retain(|key, _| unchanged(key));
         }
     }
 
-    fn begin(&self, path: &Path, show_hidden: bool) -> DirectoryScan<'_> {
+    fn begin(&self, path: &Path, scope: DirectoryScope) -> DirectoryScan<'_> {
         let key = DirectoryKey {
             path: path.to_owned(),
-            show_hidden,
+            scope,
         };
         let revision = self.0.lock().ok().map(|mut state| {
             state.revision += 1;
@@ -291,7 +530,7 @@ impl DirectoryScan<'_> {
         }
         state
             .directories
-            .retain(|(key, cached)| *key != self.key && cached.created.elapsed() < DIRECTORY_TTL);
+            .retain(|(key, cached)| *key != self.key && cached.is_fresh(key.scope));
         let mut entries = snapshot.entries.len()
             + state
                 .directories
@@ -327,20 +566,50 @@ pub(crate) async fn list_local_files(
     order: Option<ListingOrder>,
     query: Option<String>,
     project_filter: Option<ProjectFileFilter>,
+    formats: Option<Vec<String>>,
+    material_filter: Option<MaterialDirectoryFilter>,
+    material_facets: Option<bool>,
+    material_subfolders: Option<bool>,
+    material_cache_folder: Option<String>,
+    material_prefer_live: Option<bool>,
+    material_cache_only: Option<bool>,
     remembered_path: Option<String>,
     show_hidden: Option<bool>,
     locate_paths: Option<Vec<String>>,
+    include_located: Option<bool>,
 ) -> Result<LocalFileListing, String> {
     let order = order.unwrap_or_default();
     let query = normalized_query(query);
+    let formats = normalized_formats(formats)?;
+    let material_filter = material_filter
+        .map(MaterialDirectoryFilter::activate)
+        .transpose()?;
+    let material_facets = material_facets.unwrap_or_default();
+    let material_subfolders = material_subfolders.unwrap_or_default();
+    let cache_only = material_cache_only.unwrap_or_default();
+    let refresh = refresh.unwrap_or_default() && !cache_only;
+    let material_prefer_live = material_prefer_live.unwrap_or_default();
+    let rebuild_material_index = refresh && material_prefer_live && material_subfolders;
+    let cache_missing = if material_subfolders {
+        "没有可用的子文件夹索引缓存"
+    } else {
+        "没有可用的文件夹索引缓存"
+    };
     let project_filter = project_filter
         .map(ProjectFileFilter::validated)
         .transpose()?
         .flatten();
     let remembered_path = remembered_path.filter(|path| path.len() <= 32_768);
     let locate_paths = locate_paths.map(validated_locate_paths).transpose()?;
+    let include_located = include_located.unwrap_or(false) && material_facets;
     let show_hidden = cfg!(windows) && show_hidden.unwrap_or_default();
     let Some(address) = address.filter(|value| !value.trim().is_empty()) else {
+        if cache_only {
+            return Err(cache_missing.into());
+        }
+        if rebuild_material_index {
+            return Err("请选择已开启缓存的文件夹".into());
+        }
         let drives = folder_browser::root_listing(&app)?;
         return finish_listing(
             None,
@@ -364,55 +633,350 @@ pub(crate) async fn list_local_files(
         );
     };
     let address = parse_address(&address)?;
-    let refresh = refresh.unwrap_or(false);
-    match &address {
-        Address::Path(path) => {
-            if refresh {
-                DIRECTORIES.invalidate(path);
-            }
-            // Windows directory enumeration already supplied the row metadata.
-            // A cached page does not need to wait for a filesystem worker slot.
-            #[cfg(windows)]
-            if !refresh && offset.is_some() {
-                if let Some(snapshot) = DIRECTORIES.get(path, show_hidden) {
-                    return directory_page(
-                        path,
-                        &snapshot,
-                        None,
-                        &AtomicBool::new(false),
-                        ListingPage {
-                            offset,
-                            order,
-                            query: query.as_deref(),
-                            project_filter: project_filter.as_ref(),
-                            remembered_path: remembered_path.as_deref(),
-                            locate_paths: locate_paths.as_deref(),
-                            show_hidden,
-                        },
-                    );
-                }
-            }
-        }
-        #[cfg(windows)]
-        Address::Host(_) => {}
+    let scope = DirectoryScope {
+        show_hidden,
+        material_subfolders,
+    };
+    if rebuild_material_index {
+        return rebuild_selected_material_index(&app, address, material_cache_folder, scope).await;
     }
-    folder_browser::read_location(READ_TIMEOUT, move |cancelled| {
-        let page = ListingPage {
-            offset,
-            order,
-            query: query.as_deref(),
-            project_filter: project_filter.as_ref(),
-            remembered_path: remembered_path.as_deref(),
-            locate_paths: locate_paths.as_deref(),
-            show_hidden,
-        };
-        match address {
-            Address::Path(path) => list_path(&path, refresh, &DIRECTORIES, cancelled, page),
-            #[cfg(windows)]
-            Address::Host(host) => list_shares(&host, cancelled, page),
+    let allow_team_index = cache_only || (material_subfolders && !material_prefer_live);
+    let lookup = lookup_folder_listing(
+        &app,
+        &address,
+        material_cache_folder,
+        scope,
+        refresh,
+        cache_only,
+        cache_only || material_subfolders || (cfg!(windows) && offset.is_some()),
+        allow_team_index.then_some(locate_paths.as_deref().unwrap_or_default()),
+    )
+    .await;
+    let cache_write = match lookup {
+        FolderListing::Cached(snapshot, source) => {
+            let Address::Path(path) = &address else {
+                return Err("缓存文件夹路径无效".into());
+            };
+            let page = ListingPage {
+                offset,
+                order,
+                query: query.as_deref(),
+                project_filter: project_filter.as_ref(),
+                formats: formats.as_deref(),
+                material_filter: material_filter.as_ref(),
+                material_facets,
+                remembered_path: remembered_path.as_deref(),
+                locate_paths: locate_paths.as_deref(),
+                include_located,
+                show_hidden,
+                material_subfolders,
+                material_from_disk: source == SnapshotSource::Disk,
+                material_from_team_index: source == SnapshotSource::TeamIndex,
+                material_cache_only: cache_only,
+                material_cache_write: None,
+            };
+            let cancelled = AtomicBool::new(false);
+            let mut listing = if page.material_from_disk || page.material_from_team_index {
+                material_snapshot_page(path, &snapshot, &cancelled, page)?
+            } else {
+                directory_page(path, &snapshot, None, &cancelled, page)?
+            };
+            if source == SnapshotSource::IncompleteDiskWrite {
+                listing.material_cache_incomplete = Some(true);
+            }
+            return Ok(listing);
         }
+        FolderListing::Live(_) if cache_only => return Err(cache_missing.into()),
+        FolderListing::Live(target) => target.and_then(material_cache::WriteTarget::begin),
+    };
+    if refresh {
+        if let Address::Path(path) = &address {
+            DIRECTORIES.invalidate(path);
+        }
+    }
+    let locate_live =
+        material_subfolders && locate_paths.as_ref().is_some_and(|paths| !paths.is_empty());
+    read_file_listing(
+        material_subfolders || cache_write.is_some(),
+        move |cancelled| {
+            let page = ListingPage {
+                offset,
+                order,
+                query: query.as_deref(),
+                project_filter: project_filter.as_ref(),
+                formats: formats.as_deref(),
+                material_filter: material_filter.as_ref(),
+                material_facets,
+                remembered_path: remembered_path.as_deref(),
+                locate_paths: locate_paths.as_deref(),
+                include_located,
+                show_hidden,
+                material_subfolders,
+                material_cache_write: cache_write.as_ref(),
+                ..ListingPage::default()
+            };
+            match address {
+                Address::Path(path) => {
+                    list_path(&path, refresh || locate_live, &DIRECTORIES, cancelled, page)
+                }
+                #[cfg(windows)]
+                Address::Host(host) => list_shares(&host, cancelled, page),
+            }
+        },
+    )
+    .await
+}
+
+async fn rebuild_selected_material_index(
+    app: &tauri::AppHandle,
+    address: Address,
+    configured: Option<String>,
+    scope: DirectoryScope,
+) -> Result<LocalFileListing, String> {
+    let material_cache::Lookup::Write(target) =
+        lookup_material_cache(app, &address, configured, scope, true, true).await
+    else {
+        return Err("请选择已开启缓存的文件夹".into());
+    };
+    let Address::Path(path) = address else {
+        return Err("请选择已开启缓存的文件夹".into());
+    };
+
+    folder_browser::read_with_slots(
+        &MATERIAL_REBUILD_SLOTS,
+        MATERIAL_REBUILD_TIMEOUT,
+        move |cancelled| {
+            let ticket = target.begin().ok_or("文件列表缓存不可用")?;
+            let listing = rebuild_material_index(&path, scope, &ticket, cancelled)?;
+            DIRECTORIES.invalidate(&path);
+            Ok(listing)
+        },
+    )
+    .await
+}
+
+fn rebuild_material_index(
+    path: &Path,
+    scope: DirectoryScope,
+    ticket: &material_cache::WriteTicket,
+    cancelled: &AtomicBool,
+) -> Result<LocalFileListing, String> {
+    let metadata = fs::metadata(path).map_err(location_error)?;
+    if !metadata.is_dir() {
+        return Err("请选择文件夹".into());
+    }
+    let snapshot = scan_directory(
+        path,
+        metadata.modified().ok(),
+        scope,
+        ScanMode::Rebuild,
+        cancelled,
+    )?;
+    if snapshot.truncated {
+        return Err("文件夹读取不完整，无法更新索引".into());
+    }
+    let listing = material_snapshot_page(
+        path,
+        &snapshot,
+        cancelled,
+        ListingPage {
+            show_hidden: scope.show_hidden,
+            material_facets: true,
+            material_subfolders: true,
+            material_from_disk: true,
+            ..ListingPage::default()
+        },
+    )?;
+    ticket.save(path, &snapshot, cancelled)?;
+    Ok(listing)
+}
+
+enum FolderListing {
+    Cached(Arc<DirectorySnapshot>, SnapshotSource),
+    Live(Option<material_cache::WriteTarget>),
+}
+
+#[derive(PartialEq)]
+enum SnapshotSource {
+    Disk,
+    Memory,
+    IncompleteDiskWrite,
+    TeamIndex,
+}
+
+async fn lookup_folder_listing(
+    app: &tauri::AppHandle,
+    address: &Address,
+    configured: Option<String>,
+    scope: DirectoryScope,
+    refresh: bool,
+    cache_only: bool,
+    allow_memory: bool,
+    team_index_locate_paths: Option<&[String]>,
+) -> FolderListing {
+    let Address::Path(path) = address else {
+        return FolderListing::Live(None);
+    };
+    let target =
+        match lookup_material_cache(app, address, configured, scope, refresh, !cache_only).await {
+            material_cache::Lookup::Hit(snapshot) => {
+                return FolderListing::Cached(Arc::new(snapshot), SnapshotSource::Disk);
+            }
+            material_cache::Lookup::Write(target) => Some(target),
+            material_cache::Lookup::Unavailable => None,
+        };
+    if refresh {
+        return FolderListing::Live(target);
+    }
+    if allow_memory {
+        if let Some(snapshot) = DIRECTORIES.get(path, scope).filter(|snapshot| {
+            (!snapshot.truncated || (!cache_only && !scope.material_subfolders))
+                && listing_has_located_paths(
+                    &snapshot.entries,
+                    team_index_locate_paths.unwrap_or_default(),
+                )
+        }) {
+            let source = if let Some(ticket) = target.and_then(material_cache::WriteTarget::begin) {
+                let cached = Arc::clone(&snapshot);
+                let path = path.clone();
+                let saved = tauri::async_runtime::spawn_blocking(move || {
+                    ticket.save(&path, &cached, &AtomicBool::new(false)).is_ok()
+                })
+                .await
+                .unwrap_or(false);
+                if saved {
+                    SnapshotSource::Memory
+                } else {
+                    SnapshotSource::IncompleteDiskWrite
+                }
+            } else {
+                SnapshotSource::Memory
+            };
+            return FolderListing::Cached(snapshot, source);
+        }
+    }
+    // The old team index only contains indexed material. Return it for browsing
+    // without claiming a full physical snapshot or opening a cache write.
+    if let Some(paths) = team_index_locate_paths.filter(|_| !scope.show_hidden) {
+        if let Some(snapshot) = cached_team_folder_listing(app, path)
+            .await
+            .filter(|snapshot| {
+                paths.is_empty()
+                    || listing_has_located_paths(
+                        &material_snapshot_entries(path, snapshot, scope.material_subfolders),
+                        paths,
+                    )
+            })
+        {
+            return FolderListing::Cached(Arc::new(snapshot), SnapshotSource::TeamIndex);
+        }
+    }
+    FolderListing::Live(target)
+}
+
+async fn cached_team_folder_listing(
+    app: &tauri::AppHandle,
+    path: &Path,
+) -> Option<DirectorySnapshot> {
+    let app = app.clone();
+    let path = path.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = app.try_state::<crate::team_desktop::Desktop>()?;
+        let seed = desktop.cached_folder_listing_seed(&path)?;
+        Some(team_folder_snapshot(seed))
     })
     .await
+    .ok()?
+}
+
+fn team_folder_snapshot(seed: crate::team_desktop::CachedFolderListingSeed) -> DirectorySnapshot {
+    let mut entries = Vec::with_capacity(seed.folders.len() + seed.files.len());
+    entries.extend(seed.folders.into_iter().filter_map(|path| {
+        Some(LocalFile::folder(
+            path.file_name()?.to_str()?.to_owned(),
+            path.to_str()?.to_owned(),
+        ))
+    }));
+    entries.extend(seed.files.into_iter().filter_map(|file| {
+        Some(LocalFile {
+            name: file.name,
+            path: file.path.into_os_string().into_string().ok()?,
+            is_directory: false,
+            size: Some(file.size),
+            modified: Some(file.modified),
+            created: None,
+            team_asset_id: Some(file.team_asset_id),
+        })
+    }));
+    sort_entries(&mut entries);
+    DirectorySnapshot {
+        entries,
+        truncated: false,
+        modified: None,
+        created: Instant::now(),
+    }
+}
+
+fn listing_has_located_paths(entries: &[LocalFile], paths: &[String]) -> bool {
+    paths.is_empty()
+        || locate_rows(paths, entries.iter().enumerate(), &AtomicBool::new(false))
+            .is_ok_and(|matched| matched.len() == paths.iter().collect::<HashSet<_>>().len())
+}
+
+async fn lookup_material_cache(
+    app: &tauri::AppHandle,
+    address: &Address,
+    configured: Option<String>,
+    scope: DirectoryScope,
+    refresh: bool,
+    allow_write: bool,
+) -> material_cache::Lookup {
+    let Some(configured) = configured else {
+        return material_cache::Lookup::Unavailable;
+    };
+    let Address::Path(path) = address else {
+        return material_cache::Lookup::Unavailable;
+    };
+    let Ok(root) = app.path().app_data_dir() else {
+        return material_cache::Lookup::Unavailable;
+    };
+    let path = path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        material_cache::prepare(
+            root,
+            &configured,
+            &path,
+            scope.show_hidden,
+            refresh,
+            allow_write && (refresh || scope.material_subfolders),
+        )
+    })
+    .await
+    .unwrap_or(material_cache::Lookup::Unavailable)
+}
+
+pub(crate) fn material_cache_usage(root: &Path, folder: &str, clear: bool) -> Result<u64, String> {
+    let result = material_cache::usage(root, folder, clear);
+    if clear {
+        if let Ok(Address::Path(path)) = parse_address(folder) {
+            DIRECTORIES.invalidate(&path);
+            if let Some(network) = crate::team_network_paths::folder_unc(&path) {
+                DIRECTORIES.invalidate(Path::new(&network.text()));
+            }
+        }
+    }
+    result
+}
+
+async fn read_file_listing<T: Send + 'static>(
+    material_subfolders: bool,
+    read: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if material_subfolders {
+        folder_browser::read_with_slots(&MATERIAL_READ_SLOTS, MATERIAL_READ_TIMEOUT, read).await
+    } else {
+        folder_browser::read_location(READ_TIMEOUT, read).await
+    }
 }
 
 fn normalized_query(query: Option<String>) -> Option<String> {
@@ -489,7 +1053,7 @@ fn read_tree_children(
         directory,
         metadata.modified().ok(),
         false,
-        show_hidden,
+        DirectoryScope::immediate(show_hidden),
         cache,
         cancelled,
     )?;
@@ -596,19 +1160,77 @@ fn direct_tree_child(
 
 #[tauri::command]
 pub(crate) async fn local_explorer_selection(
+    app: tauri::AppHandle,
     address: String,
     query: Option<String>,
     project_filter: Option<ProjectFileFilter>,
+    formats: Option<Vec<String>>,
+    material_filter: Option<MaterialDirectoryFilter>,
+    material_subfolders: Option<bool>,
+    material_cache_folder: Option<String>,
+    material_from_team_index: Option<bool>,
     show_hidden: Option<bool>,
 ) -> Result<LocalFileSelection, String> {
     let address = parse_address(&address)?;
     let query = normalized_query(query);
+    let formats = normalized_formats(formats)?;
+    let material_filter = material_filter
+        .map(MaterialDirectoryFilter::activate)
+        .transpose()?;
     let project_filter = project_filter
         .map(ProjectFileFilter::validated)
         .transpose()?
         .flatten();
-    let show_hidden = cfg!(windows) && show_hidden.unwrap_or_default();
-    folder_browser::read_location(READ_TIMEOUT, move |cancelled| match address {
+    let scope = DirectoryScope {
+        show_hidden: cfg!(windows) && show_hidden.unwrap_or_default(),
+        material_subfolders: material_subfolders.unwrap_or_default(),
+    };
+    let lookup = if material_from_team_index.unwrap_or(false) {
+        let Address::Path(path) = &address else {
+            return Err("团队文件夹路径无效".into());
+        };
+        let snapshot = cached_team_folder_listing(&app, path)
+            .await
+            .ok_or("团队索引已不可用，请刷新后重新选择")?;
+        FolderListing::Cached(Arc::new(snapshot), SnapshotSource::TeamIndex)
+    } else {
+        lookup_folder_listing(
+            &app,
+            &address,
+            material_cache_folder,
+            scope,
+            false,
+            false,
+            scope.material_subfolders,
+            scope.material_subfolders.then_some(&[]),
+        )
+        .await
+    };
+    let cache_write = match lookup {
+        FolderListing::Cached(snapshot, source) => {
+            let Address::Path(path) = &address else {
+                return Err("缓存文件夹路径无效".into());
+            };
+            let physical = matches!(
+                source,
+                SnapshotSource::Memory | SnapshotSource::IncompleteDiskWrite
+            );
+            let entries =
+                material_snapshot_entries(path, &snapshot, scope.material_subfolders || physical);
+            return collect_selection(
+                &entries,
+                snapshot.truncated,
+                query.as_deref(),
+                project_filter.as_ref(),
+                formats.as_deref(),
+                material_filter.as_ref(),
+                physical,
+                &AtomicBool::new(false),
+            );
+        }
+        FolderListing::Live(target) => target.and_then(material_cache::WriteTarget::begin),
+    };
+    read_file_listing(scope.material_subfolders, move |cancelled| match address {
         Address::Path(path) => {
             let metadata = fs::metadata(&path).map_err(location_error)?;
             if !metadata.is_dir() {
@@ -617,19 +1239,25 @@ pub(crate) async fn local_explorer_selection(
             let snapshot = directory_snapshot(
                 &path,
                 metadata.modified().ok(),
-                false,
-                show_hidden,
+                cache_write.is_some(),
+                scope,
                 &DIRECTORIES,
                 cancelled,
             )?;
-            collect_selection(
+            let selection = collect_selection(
                 &snapshot.entries,
                 snapshot.truncated,
                 query.as_deref(),
                 project_filter.as_ref(),
+                formats.as_deref(),
+                material_filter.as_ref(),
                 true,
                 cancelled,
-            )
+            )?;
+            if let Some(ticket) = cache_write {
+                let _ = ticket.save(&path, &snapshot, cancelled);
+            }
+            Ok(selection)
         }
         #[cfg(windows)]
         Address::Host(host) => {
@@ -638,6 +1266,8 @@ pub(crate) async fn local_explorer_selection(
                 &entries,
                 truncated,
                 query.as_deref(),
+                None,
+                None,
                 None,
                 false,
                 cancelled,
@@ -652,6 +1282,8 @@ fn collect_selection(
     truncated: bool,
     query: Option<&str>,
     project_filter: Option<&ProjectFileFilter>,
+    formats: Option<&[String]>,
+    material_filter: Option<&ActiveMaterialFilter>,
     physical: bool,
     cancelled: &AtomicBool,
 ) -> Result<LocalFileSelection, String> {
@@ -660,6 +1292,8 @@ fn collect_selection(
         check_cancelled(cancelled)?;
         if query.is_some_and(|query| !matches_query(entry, query))
             || project_filter.is_some_and(|filter| !filter.matches(entry))
+            || formats.is_some_and(|formats| !matches_formats(entry, formats))
+            || material_filter.is_some_and(|filter| !filter.matches(entry, physical))
         {
             continue;
         }
@@ -956,44 +1590,119 @@ fn list_path(
         return Err("请选择普通文件或文件夹".into());
     };
 
+    let cache_write = page.material_cache_write.filter(|_| selected.is_none());
     let snapshot = directory_snapshot(
         directory,
         modified,
-        refresh,
-        page.show_hidden,
+        refresh || cache_write.is_some(),
+        DirectoryScope {
+            show_hidden: page.show_hidden,
+            material_subfolders: page.material_subfolders || cache_write.is_some(),
+        },
         cache,
         cancelled,
     )?;
+    if let Some(ticket) = cache_write {
+        if snapshot.truncated {
+            if let Some(saved) = ticket.previous(directory) {
+                let mut listing = material_snapshot_page(
+                    directory,
+                    &saved,
+                    cancelled,
+                    ListingPage {
+                        material_from_disk: true,
+                        ..page
+                    },
+                )?;
+                listing.material_cache_incomplete = Some(true);
+                return Ok(listing);
+            }
+        }
+        let mut listing = material_snapshot_page(directory, &snapshot, cancelled, page)?;
+        if ticket.save(directory, &snapshot, cancelled).is_err() {
+            listing.material_cache_incomplete = Some(true);
+        }
+        return Ok(listing);
+    }
     directory_page(directory, &snapshot, selected, cancelled, page)
+}
+
+fn material_snapshot_entries<'a>(
+    folder: &Path,
+    snapshot: &'a DirectorySnapshot,
+    recursive: bool,
+) -> std::borrow::Cow<'a, [LocalFile]> {
+    if recursive {
+        return std::borrow::Cow::Borrowed(&snapshot.entries);
+    }
+    std::borrow::Cow::Owned(
+        snapshot
+            .entries
+            .iter()
+            .filter(|entry| Path::new(&entry.path).parent() == Some(folder))
+            .cloned()
+            .collect(),
+    )
+}
+
+fn material_snapshot_page(
+    folder: &Path,
+    snapshot: &DirectorySnapshot,
+    cancelled: &AtomicBool,
+    page: ListingPage<'_>,
+) -> Result<LocalFileListing, String> {
+    let entries = material_snapshot_entries(folder, snapshot, page.material_subfolders);
+    page_listing(
+        folder.to_str().map(str::to_owned),
+        parent_location(folder),
+        None,
+        &entries,
+        snapshot.truncated,
+        cancelled,
+        page,
+    )
 }
 
 fn directory_snapshot(
     directory: &Path,
     modified: Option<SystemTime>,
     refresh: bool,
-    show_hidden: bool,
+    scope: DirectoryScope,
     cache: &DirectoryCache,
     cancelled: &AtomicBool,
 ) -> Result<Arc<DirectorySnapshot>, String> {
     if refresh {
         cache.invalidate(directory);
-    } else if let Some(snapshot) = cache.get(directory, show_hidden) {
+    } else if let Some(snapshot) = cache.get(directory, scope) {
         if snapshot.modified == modified {
             return Ok(snapshot);
         }
         cache.invalidate(directory);
     }
 
-    let scan = cache.begin(directory, show_hidden);
-    let snapshot = Arc::new(scan_directory(directory, modified, show_hidden, cancelled)?);
+    let scan = cache.begin(directory, scope);
+    let snapshot = Arc::new(scan_directory(
+        directory,
+        modified,
+        scope,
+        ScanMode::Browse,
+        cancelled,
+    )?);
     scan.store(snapshot.clone(), cancelled);
     Ok(snapshot)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Browse,
+    Rebuild,
 }
 
 fn scan_directory(
     directory: &Path,
     modified: Option<SystemTime>,
-    _show_hidden: bool,
+    scope: DirectoryScope,
+    mode: ScanMode,
     cancelled: &AtomicBool,
 ) -> Result<DirectorySnapshot, String> {
     #[cfg(windows)]
@@ -1003,51 +1712,137 @@ fn scan_directory(
 
     let mut entries = Vec::new();
     let mut truncated = false;
-    for entry in fs::read_dir(directory).map_err(location_error)? {
+    let mut pending = VecDeque::from([(directory.to_owned(), 0)]);
+    let start = Instant::now();
+    let budget = match mode {
+        ScanMode::Browse => MATERIAL_SCAN_BUDGET,
+        ScanMode::Rebuild => MATERIAL_REBUILD_SCAN_BUDGET,
+    };
+    let mut visited = 0;
+    let mut directories = 1;
+    let recurse = scope.material_subfolders
+        && fs::symlink_metadata(directory)
+            .is_ok_and(|root| !crate::workspace_folder_move::link_or_reparse(&root));
+    if scope.material_subfolders && !recurse {
+        truncated = true;
+    }
+    let entry_limit = if recurse {
+        MATERIAL_MAX_ENTRIES
+    } else {
+        MAX_ENTRIES
+    };
+    'directories: while let Some((current, depth)) = pending.pop_front() {
         check_cancelled(cancelled)?;
-        let entry = entry.map_err(location_error)?;
-        // Windows DirEntry metadata comes from the directory enumeration, so
-        // reading attributes here never opens the child or follows a junction.
-        #[cfg(windows)]
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        #[cfg(windows)]
-        if !visible_windows_entry(&metadata, _show_hidden) {
-            continue;
-        }
-        let candidate = entry.path();
-        let Some(path) = candidate.to_str() else {
-            continue;
-        };
-        let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        #[cfg(windows)]
-        let is_directory = metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        #[cfg(not(windows))]
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        #[cfg(not(windows))]
-        let is_directory = kind.is_dir() || (kind.is_symlink() && candidate.is_dir());
-        if entries.len() >= MAX_ENTRIES {
+        if recurse && start.elapsed() >= budget {
             truncated = true;
             break;
         }
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut file = LocalFile {
-            name: name.into(),
-            path: path.into(),
-            is_directory,
-            size: None,
-            modified: None,
-            created: None,
+        // Recheck a queued folder in case it changed since its parent was read.
+        if depth > 0
+            && !fs::symlink_metadata(&current).is_ok_and(|metadata| {
+                metadata.is_dir() && !crate::workspace_folder_move::link_or_reparse(&metadata)
+            })
+        {
+            truncated = true;
+            continue;
+        }
+        let children = match fs::read_dir(&current) {
+            Ok(children) => children,
+            Err(error) if depth == 0 => return Err(location_error(error)),
+            Err(_) => {
+                truncated = true;
+                continue;
+            }
         };
-        // Unix reads metadata for entries on the visible page only.
-        #[cfg(windows)]
-        file.set_details(metadata);
-        entries.push(file);
+        for entry in children {
+            check_cancelled(cancelled)?;
+            if recurse {
+                if visited >= MATERIAL_SCAN_ENTRY_LIMIT || start.elapsed() >= budget {
+                    truncated = true;
+                    break 'directories;
+                }
+                visited += 1;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if depth == 0 => return Err(location_error(error)),
+                Err(_) => {
+                    truncated = true;
+                    continue;
+                }
+            };
+            // Windows enumeration already supplied the metadata and reparse attributes.
+            #[cfg(windows)]
+            let Ok(metadata) = entry.metadata() else {
+                truncated |= mode == ScanMode::Rebuild;
+                continue;
+            };
+            #[cfg(windows)]
+            if !visible_windows_entry(&metadata, scope.show_hidden) {
+                continue;
+            }
+            let candidate = entry.path();
+            let Some(path) = candidate.to_str() else {
+                continue;
+            };
+            let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            #[cfg(windows)]
+            let (is_directory, can_descend) = {
+                let directory = metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+                (
+                    directory,
+                    directory && !crate::workspace_folder_move::link_or_reparse(&metadata),
+                )
+            };
+            #[cfg(not(windows))]
+            let Ok(kind) = entry.file_type() else {
+                truncated |= mode == ScanMode::Rebuild;
+                continue;
+            };
+            #[cfg(not(windows))]
+            let (is_directory, can_descend) = (
+                kind.is_dir() || (kind.is_symlink() && candidate.is_dir()),
+                kind.is_dir(),
+            );
+            if recurse && can_descend {
+                if directories >= MATERIAL_DIRECTORY_LIMIT || depth >= MATERIAL_DIRECTORY_DEPTH {
+                    truncated = true;
+                } else {
+                    pending.push_back((candidate.clone(), depth + 1));
+                    directories += 1;
+                }
+            }
+            if depth > 0 && is_directory {
+                continue;
+            }
+            if entries.len() >= entry_limit {
+                truncated = true;
+                break 'directories;
+            }
+            let mut file = LocalFile {
+                name: name.into(),
+                path: path.into(),
+                is_directory,
+                size: None,
+                modified: None,
+                created: None,
+                team_asset_id: None,
+            };
+            #[cfg(windows)]
+            file.set_details(metadata);
+            // A saved recursive view must show details even with its source offline.
+            #[cfg(not(windows))]
+            if scope.material_subfolders {
+                if let Ok(metadata) = entry.metadata() {
+                    file.set_details(metadata);
+                } else {
+                    truncated |= mode == ScanMode::Rebuild;
+                }
+            }
+            entries.push(file);
+        }
     }
     sort_entries(&mut entries);
     check_cancelled(cancelled)?;
@@ -1090,6 +1885,7 @@ fn directory_page(
                 size: None,
                 modified: None,
                 created: None,
+                team_asset_id: None,
             };
             entry.set_details(metadata);
             let mut entries = snapshot.entries.clone();
@@ -1192,19 +1988,61 @@ fn page_listing(
         order,
         query,
         project_filter,
+        formats,
+        material_filter,
+        material_facets,
         remembered_path,
         locate_paths,
+        include_located,
+        material_from_disk,
+        material_from_team_index,
+        material_cache_only,
         ..
     } = page;
+    let physical = !material_from_disk && !material_from_team_index && !material_cache_only;
+    let material_format_counts = if material_facets {
+        let mut counts = HashMap::new();
+        for entry in entries {
+            check_cancelled(cancelled)?;
+            if !entry.is_directory
+                && query.is_none_or(|query| matches_query(entry, query))
+                && project_filter.is_none_or(|filter| filter.matches(entry))
+                && material_filter
+                    .is_none_or(|filter| filter.matches_path_and_date(entry, physical))
+            {
+                *counts.entry(material_extension(entry)).or_default() += 1;
+            }
+        }
+        Some(counts)
+    } else {
+        None
+    };
     let sort = order != ListingOrder::default();
-    let mut indices = (sort || query.is_some() || project_filter.is_some())
-        .then(|| (0..entries.len()).collect::<Vec<_>>());
+    let mut indices = (sort
+        || query.is_some()
+        || project_filter.is_some()
+        || formats.is_some()
+        || material_filter.is_some())
+    .then(|| (0..entries.len()).collect::<Vec<_>>());
     if let Some(indices) = indices.as_mut() {
+        let revealed = include_located.then(|| {
+            locate_paths
+                .unwrap_or_default()
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>()
+        });
         indices.retain(|&index| {
             let entry = &entries[index];
-            query.is_none_or(|query| matches_query(entry, query))
-                && (project_filter.is_none_or(|filter| filter.matches(entry))
-                    || selected_path.is_some_and(|path| same_entry(&entry.path, path)))
+            (!entry.is_directory
+                && revealed.as_ref().is_some_and(|paths| {
+                    paths.contains(locate_path_key(Path::new(&entry.path)).as_str())
+                }))
+                || (query.is_none_or(|query| matches_query(entry, query))
+                    && (project_filter.is_none_or(|filter| filter.matches(entry))
+                        && formats.is_none_or(|formats| matches_formats(entry, formats))
+                        && material_filter.is_none_or(|filter| filter.matches(entry, physical))
+                        || selected_path.is_some_and(|path| same_entry(&entry.path, path))))
         });
     }
     if let Some(ordered) = indices.as_mut().filter(|_| sort) {
@@ -1251,6 +2089,11 @@ fn page_listing(
     let entry_at =
         |index: usize| &entries[indices.as_ref().map_or(index, |indices| indices[index])];
     let total = indices.as_ref().map_or(entries.len(), Vec::len);
+    let material_file_count = material_facets.then(|| {
+        (0..total)
+            .filter(|&index| !entry_at(index).is_directory)
+            .count()
+    });
     let located = locate_paths
         .map(|paths| {
             locate_rows(
@@ -1285,7 +2128,7 @@ fn page_listing(
     for index in offset..total.min(offset + PAGE_SIZE) {
         check_cancelled(cancelled)?;
         let mut entry = entry_at(index).clone();
-        if cfg!(not(windows)) && directory.is_some() {
+        if cfg!(not(windows)) && directory.is_some() && physical {
             if let Ok(metadata) = fs::symlink_metadata(&entry.path) {
                 entry.set_details(metadata);
             }
@@ -1303,6 +2146,11 @@ fn page_listing(
                 .map(|index| entry_at(index).clone())
                 .collect()
         }),
+        material_format_counts,
+        material_file_count,
+        material_from_disk: material_from_disk.then_some(true),
+        material_from_team_index: material_from_team_index.then_some(true),
+        material_cache_incomplete: None,
         total,
         offset,
         previous_offset: offset.checked_sub(PAGE_SIZE),
@@ -1331,7 +2179,10 @@ fn list_shares(
         entries,
         truncated,
         cancelled,
-        page,
+        ListingPage {
+            material_filter: None,
+            ..page
+        },
     )
 }
 
@@ -1569,6 +2420,162 @@ mod tests {
     }
 
     #[test]
+    fn material_formats_filter_before_pagination_and_keep_folders() {
+        let folder = LocalFile::folder("models".into(), "models".into());
+        let file = |extension: &str, index| {
+            let name = format!("model_{index:05}.{extension}");
+            LocalFile {
+                path: name.clone(),
+                name,
+                is_directory: false,
+                size: None,
+                modified: None,
+                created: None,
+                team_asset_id: None,
+            }
+        };
+        let mut rows = vec![folder];
+        rows.extend((0..PAGE_SIZE * 2).map(|index| file("txt", index)));
+        rows.extend((0..PAGE_SIZE).map(|index| file("FBX", index)));
+        let formats = normalized_formats(Some(vec![".fbx".into()]))
+            .unwrap()
+            .unwrap();
+        let cancelled = AtomicBool::new(false);
+        let list = |formats: &[String], offset| {
+            finish_listing(
+                None,
+                None,
+                None,
+                rows.clone(),
+                false,
+                &cancelled,
+                ListingPage {
+                    formats: Some(formats),
+                    offset: Some(offset),
+                    ..ListingPage::default()
+                },
+            )
+            .unwrap()
+        };
+        let first = list(&formats, 0);
+        assert_eq!(first.total, PAGE_SIZE + 1);
+        assert_eq!(first.next_offset, Some(PAGE_SIZE));
+        assert!(first.entries[0].is_directory);
+        assert!(first.entries[1..]
+            .iter()
+            .all(|entry| entry.name.ends_with(".FBX")));
+        assert_eq!(list(&formats, PAGE_SIZE).entries.len(), 1);
+        assert_eq!(list(&[], 0).total, 1);
+        let selection = collect_selection(
+            &rows,
+            false,
+            None,
+            None,
+            Some(&formats),
+            None,
+            false,
+            &cancelled,
+        )
+        .unwrap();
+        assert_eq!(selection.total, first.total);
+    }
+
+    #[test]
+    fn material_organizer_filters_beyond_first_page_and_combines_with_formats() {
+        let root = std::env::temp_dir().join("nexus-material-filters");
+        let dir = root.join("subfolder");
+        let mut rows = vec![LocalFile::folder(
+            "subfolder".into(),
+            dir.to_string_lossy().into_owned(),
+        )];
+        let file = |name: String, modified| LocalFile {
+            path: root.join(&name).to_string_lossy().into_owned(),
+            name,
+            is_directory: false,
+            size: None,
+            modified: Some(modified),
+            created: None,
+            team_asset_id: None,
+        };
+        let now = epoch_millis(SystemTime::now()).unwrap();
+        rows.extend((0..PAGE_SIZE).map(|index| file(format!("other-{index}.fbx"), now)));
+        rows.extend([
+            file("one.fbx".into(), now),
+            file("old.fbx".into(), 1),
+            file("image.png".into(), now),
+        ]);
+        let paths = rows[rows.len() - 3..]
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        let filter = MaterialDirectoryFilter {
+            paths: Some(paths),
+            exclude_paths: None,
+            recent_only: true,
+            files_only: false,
+            kind: None,
+            include_formats: None,
+            exclude_formats: None,
+        }
+        .activate()
+        .unwrap();
+        let formats = ["fbx".into()];
+        let cancelled = AtomicBool::new(false);
+        let page = ListingPage {
+            formats: Some(&formats),
+            material_filter: Some(&filter),
+            ..ListingPage::default()
+        };
+        let listing = page_listing(None, None, None, &rows, false, &cancelled, page).unwrap();
+        let selection = collect_selection(
+            &rows,
+            false,
+            None,
+            None,
+            Some(&formats),
+            Some(&filter),
+            false,
+            &cancelled,
+        )
+        .unwrap();
+        let names = |listing: &LocalFileListing| {
+            listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&listing), ["subfolder", "one.fbx"]);
+        assert_eq!(
+            selection
+                .entries
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>(),
+            names(&listing)
+        );
+        let only_files = ActiveMaterialFilter {
+            files_only: true,
+            ..filter
+        };
+        let listing = page_listing(
+            None,
+            None,
+            None,
+            &rows,
+            false,
+            &cancelled,
+            ListingPage {
+                formats: Some(&formats),
+                material_filter: Some(&only_files),
+                ..ListingPage::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(names(&listing), ["one.fbx"]);
+    }
+
+    #[test]
     fn completes_folder_prefixes_after_the_sidebar_limit() {
         let mut entries: Vec<_> = (0..PAGE_SIZE)
             .map(|index| LocalFile::folder(format!("Archive {index:03}"), String::new()))
@@ -1674,7 +2681,33 @@ mod tests {
             .iter()
             .all(|entry| Some(entry.path.as_str()) != recent.to_str()));
 
-        let snapshot = cache.get(root, false).unwrap();
+        let revealed = list_path(
+            root,
+            false,
+            &cache,
+            &cancelled,
+            ListingPage {
+                include_located: true,
+                remembered_path: wrong_type.to_str(),
+                ..page
+            },
+        )
+        .unwrap();
+        assert_eq!(revealed.selected_path.as_deref(), wrong_type.to_str());
+        assert_eq!(revealed.total, result.total + 2);
+        let revealed_paths = revealed
+            .matched_entries
+            .unwrap()
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            revealed_paths,
+            [&wrong_type, &recent, &early, &wrong_query]
+                .map(|path| path.to_str().unwrap().to_owned())
+        );
+
+        let snapshot = cache.get(root, DirectoryScope::default()).unwrap();
         let fallback = list_path(
             root,
             false,
@@ -1686,7 +2719,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(Arc::ptr_eq(&snapshot, &cache.get(root, false).unwrap()));
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            &cache.get(root, DirectoryScope::default()).unwrap()
+        ));
         assert_eq!(fallback.offset, 0);
         assert_eq!(fallback.selected_path.as_deref(), recent.to_str());
 
@@ -1756,12 +2792,15 @@ mod tests {
                 size: Some(512),
                 modified: None,
                 created: None,
+                team_asset_id: None,
             })
             .collect::<Vec<_>>();
         let selected = collect_selection(
             &rows,
             false,
             Some("素材"),
+            None,
+            None,
             None,
             false,
             &AtomicBool::new(false),
@@ -1789,6 +2828,7 @@ mod tests {
                 size: Some(index),
                 modified: Some(if index > 4 { 100 } else { 1 }),
                 created: None,
+                team_asset_id: None,
             })
             .collect();
         let order = ListingOrder {
@@ -1810,6 +2850,83 @@ mod tests {
     }
 
     #[test]
+    fn team_folder_page_and_selection_use_indexed_paths_and_metadata_offline() {
+        use crate::team_desktop::{CachedFolderListingFile, CachedFolderListingSeed};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let offline = fixture.path().join("offline");
+        let child = offline.join("child");
+        let original = child.join("texture.hdr");
+        let snapshot = team_folder_snapshot(CachedFolderListingSeed {
+            folders: vec![child],
+            files: vec![CachedFolderListingFile {
+                path: original.clone(),
+                name: "texture.hdr".into(),
+                size: 4321,
+                modified: 9876,
+                team_asset_id: "team:asset".into(),
+            }],
+        });
+        let paths = validated_locate_paths(vec![original.to_string_lossy().into_owned()]).unwrap();
+        assert!(listing_has_located_paths(&snapshot.entries, &paths));
+        let missing = offline.join("new.hdr");
+        assert!(!listing_has_located_paths(
+            &snapshot.entries,
+            &validated_locate_paths(vec![missing.to_string_lossy().into_owned()]).unwrap()
+        ));
+
+        let cancelled = AtomicBool::new(false);
+        let listing = directory_page(
+            &offline,
+            &snapshot,
+            None,
+            &cancelled,
+            ListingPage {
+                material_facets: true,
+                material_subfolders: true,
+                material_from_team_index: true,
+                locate_paths: Some(&paths),
+                ..ListingPage::default()
+            },
+        )
+        .unwrap();
+        let response = serde_json::to_value(listing).unwrap();
+        assert_eq!(response["materialFromTeamIndex"], true);
+        assert!(response.get("materialFromDisk").is_none());
+        assert_eq!(response["materialFormatCounts"]["hdr"], 1);
+        assert_eq!(response["matchedEntries"][0]["teamAssetId"], "team:asset");
+        assert_eq!(response["matchedEntries"][0]["modified"], 9876);
+
+        let shallow = material_snapshot_page(
+            &offline,
+            &snapshot,
+            &cancelled,
+            ListingPage {
+                material_from_team_index: true,
+                material_cache_only: true,
+                ..ListingPage::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(shallow.material_from_team_index, Some(true));
+        assert_eq!(shallow.total, 1);
+        assert_eq!(shallow.entries[0].name, "child");
+
+        let selection = collect_selection(
+            &snapshot.entries,
+            snapshot.truncated,
+            Some("texture"),
+            None,
+            None,
+            None,
+            false,
+            &cancelled,
+        )
+        .unwrap();
+        assert_eq!(selection.entries.last().unwrap().size, Some(4321));
+    }
+
+    #[test]
     fn searches_all_directory_entries_before_pagination() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
@@ -1825,7 +2942,7 @@ mod tests {
             .entries
             .iter()
             .all(|entry| !entry.name.contains("Render")));
-        let previous = cache.get(root, false).unwrap();
+        let previous = cache.get(root, DirectoryScope::default()).unwrap();
 
         let page = ListingPage {
             query: Some("最终 render.png"),
@@ -1835,7 +2952,10 @@ mod tests {
         assert_eq!(result.total, 1);
         assert_eq!(result.entries[0].name, "Z_最终 Render.PNG");
         assert_eq!(result.next_offset, None);
-        assert!(Arc::ptr_eq(&previous, &cache.get(root, false).unwrap()));
+        assert!(Arc::ptr_eq(
+            &previous,
+            &cache.get(root, DirectoryScope::default()).unwrap()
+        ));
     }
 
     #[cfg(windows)]
@@ -1903,9 +3023,20 @@ mod tests {
         assert!(located.matched_entries.as_deref().unwrap().is_empty());
         assert!(located.selected_path.is_none());
         for (show_hidden, total) in [(false, 1), (true, 2)] {
-            let snapshot = cache.get(root, show_hidden).unwrap();
-            let select =
-                collect_selection(&snapshot.entries, false, None, None, true, &cancelled).unwrap();
+            let snapshot = cache
+                .get(root, DirectoryScope::immediate(show_hidden))
+                .unwrap();
+            let select = collect_selection(
+                &snapshot.entries,
+                false,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &cancelled,
+            )
+            .unwrap();
             assert_eq!(select.total, total);
             let search = ListingPage {
                 query: Some("隐藏"),
@@ -1949,12 +3080,14 @@ mod tests {
         assert_eq!(result.total, PAGE_SIZE + 4);
         assert_eq!(result.offset, PAGE_SIZE);
         assert_eq!(result.selected_path.as_deref(), remembered.to_str());
-        let snapshot = cache.get(root, false).unwrap();
+        let snapshot = cache.get(root, DirectoryScope::default()).unwrap();
         let selected = collect_selection(
             &snapshot.entries,
             false,
             None,
             Some(&filter),
+            None,
+            None,
             true,
             &cancelled,
         )
@@ -1988,10 +3121,13 @@ mod tests {
         let cache = DirectoryCache::default();
         let cancelled = AtomicBool::new(false);
         list_path(root, false, &cache, &cancelled, page_at(0)).unwrap();
-        let first = cache.get(root, false).unwrap();
+        let first = cache.get(root, DirectoryScope::default()).unwrap();
         let second = list_path(root, false, &cache, &cancelled, page_at(250)).unwrap();
         assert_eq!(second.entries.len(), 50);
-        assert!(Arc::ptr_eq(&first, &cache.get(root, false).unwrap()));
+        assert!(Arc::ptr_eq(
+            &first,
+            &cache.get(root, DirectoryScope::default()).unwrap()
+        ));
 
         let selected = root.join("asset-275.txt");
         let direct =
@@ -1999,15 +3135,119 @@ mod tests {
         assert_eq!(direct.offset, 250);
         assert_eq!(direct.selected_path.as_deref(), selected.to_str());
 
-        let older_scan = cache.begin(root, false);
+        let older_scan = cache.begin(root, DirectoryScope::default());
         fs::write(root.join("new.txt"), b"after first scan").unwrap();
         let refreshed = list_path(root, true, &cache, &cancelled, page_at(250)).unwrap();
         assert_eq!(refreshed.total, 301);
         assert_eq!(refreshed.entries.last().unwrap().name, "new.txt");
         older_scan.store(first.clone(), &cancelled);
-        let recent = cache.get(root, false).unwrap();
+        let recent = cache.get(root, DirectoryScope::default()).unwrap();
         assert!(!Arc::ptr_eq(&first, &recent));
         assert_eq!(recent.entries.len(), 301);
+    }
+
+    #[test]
+    fn material_subfolders_share_facet_and_selection_scope_without_showing_nested_folder_cards() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir_all(root.join("child/grandchild")).unwrap();
+        fs::write(root.join("root.png"), b"").unwrap();
+        fs::write(root.join("child/child.jpg"), b"").unwrap();
+        let deep = root.join("child").join("grandchild").join("deep.obj");
+        fs::write(&deep, b"").unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::write(external.path().join("linked.png"), b"").unwrap();
+        #[cfg(windows)]
+        let _link = std::os::windows::fs::symlink_dir(external.path(), root.join("external"));
+        #[cfg(unix)]
+        let _link = std::os::unix::fs::symlink(external.path(), root.join("external"));
+        let cache = DirectoryCache::default();
+        let cancelled = AtomicBool::new(false);
+        let immediate = list_path(root, false, &cache, &cancelled, page_at(0)).unwrap();
+        let formats = ["obj".to_owned()];
+        let recursive_page = ListingPage {
+            material_facets: true,
+            material_subfolders: true,
+            formats: Some(&formats),
+            ..page_at(0)
+        };
+        let recursive = list_path(root, false, &cache, &cancelled, recursive_page).unwrap();
+        assert!(!recursive.truncated);
+        assert!(recursive
+            .entries
+            .iter()
+            .any(|entry| entry.path == deep.to_str().unwrap()));
+        assert!(!recursive
+            .entries
+            .iter()
+            .any(|entry| entry.name == "grandchild"));
+        assert!(!immediate
+            .entries
+            .iter()
+            .any(|entry| entry.name == "deep.obj"));
+        assert_eq!(immediate.material_file_count, None);
+        assert_eq!(recursive.material_file_count, Some(1));
+        assert_eq!(
+            recursive.material_format_counts.unwrap(),
+            HashMap::from([("png".into(), 1), ("jpg".into(), 1), ("obj".into(), 1),])
+        );
+        let scope = DirectoryScope {
+            show_hidden: false,
+            material_subfolders: true,
+        };
+        let snapshot = cache.get(root, scope).unwrap();
+        let selected = collect_selection(
+            &snapshot.entries,
+            false,
+            Some("deep"),
+            None,
+            None,
+            None,
+            true,
+            &cancelled,
+        )
+        .unwrap();
+        assert_eq!(selected.total, 1);
+        assert_eq!(selected.entries[0].path, deep.to_str().unwrap());
+        assert!(!Arc::ptr_eq(
+            &snapshot,
+            &cache.get(root, DirectoryScope::default()).unwrap()
+        ));
+
+        fs::write(root.join("child/added.hdr"), b"").unwrap();
+        list_path(&root.join("child"), true, &cache, &cancelled, page_at(0)).unwrap();
+        assert!(cache.get(root, scope).is_none());
+        let refreshed = list_path(
+            root,
+            false,
+            &cache,
+            &cancelled,
+            ListingPage {
+                formats: None,
+                ..recursive_page
+            },
+        )
+        .unwrap();
+        assert_eq!(refreshed.material_file_count, Some(4));
+    }
+
+    #[test]
+    fn complete_recursive_snapshot_outlives_partial_and_shallow_snapshots() {
+        let created = Instant::now() - DIRECTORY_TTL - Duration::from_secs(1);
+        let scope = DirectoryScope {
+            show_hidden: false,
+            material_subfolders: true,
+        };
+        let mut snapshot = DirectorySnapshot {
+            entries: Vec::new(),
+            truncated: false,
+            modified: None,
+            created,
+        };
+        assert!(!snapshot.is_fresh(DirectoryScope::default()));
+        assert!(snapshot.is_fresh(scope));
+        snapshot.truncated = true;
+        assert!(!snapshot.is_fresh(scope));
     }
 
     #[test]
@@ -2035,7 +3275,7 @@ mod tests {
             revisits.push(start.elapsed());
 
             let start = Instant::now();
-            let snapshot = cache.get(root, false).unwrap();
+            let snapshot = cache.get(root, DirectoryScope::default()).unwrap();
             let paged = directory_page(root, &snapshot, None, &cancelled, page).unwrap();
             cached_pages.push(start.elapsed());
             assert_eq!(fresh.entries[0].name, revisit.entries[0].name);

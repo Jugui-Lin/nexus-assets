@@ -37,16 +37,9 @@ const operationLabels = {
   team_send_asset_message: '发送团队素材消息', team_send_poke: '拍一拍团队成员', team_dismiss_asset_message: '移除团队消息',
   cloud_mount_connect: '挂载网盘', cloud_mount_disconnect: '断开网盘挂载', cloud_mount_forget: '移除网盘挂载记录',
   cloud_mount_remotes: '读取可挂载网盘',
-  subscription_profile: '识别创作者公开资料', subscription_discover: '查找公开作品来源',
-  subscription_feed: '同步创作订阅', subscription_open: '在系统浏览器中打开网页',
-  team_create_creative_subscription: '添加团队创作订阅',
-  team_update_creative_subscription: '更新团队创作订阅',
-  team_delete_creative_subscription: '移除团队创作订阅',
-  browser_site_metadata: '识别站点资料', browser_capture_pairing: '生成网页采集配对信息',
+  open_external_url: '在系统浏览器中打开网页', browser_capture_pairing: '生成网页采集配对信息',
   browser_extension_open_install: '打开浏览器扩展安装页', browser_capture_import: '导入网页采集',
-  team_whiteboard_create_project: '创建团队白板项目',
-  team_whiteboard_rename_project: '重命名团队白板项目',
-  team_whiteboard_delete_project: '删除团队白板项目',
+  team_set_file_organization: '更新团队文件整理',
   baidu_open_authorization: '打开百度授权网页',
 };
 
@@ -69,7 +62,7 @@ const longerOperations = new Set([
   'recycle_assets', 'team_recycle_assets', 'restore_recycled_assets', 'team_restore_recycled_assets',
   'delete_workspace_assets', 'team_delete_workspace_assets', 'clear_c4d_import_cache',
   'bridge_install_status',
-  'cloud_mount_connect', 'subscription_profile', 'subscription_discover', 'subscription_feed', 'install_bridge',
+  'cloud_mount_connect', 'install_bridge',
 ]);
 
 const scopedScans = new Set(['scan_workspace_folder', 'team_rescan_folder']);
@@ -343,35 +336,9 @@ export function initRuntimeLog({copy}) {
         add(`${label}完成 · 已清理 ${removed} 项${skipped ? ' · 跳过 ' + skipped + ' 项' : ''}`);
         return;
       }
-      case 'browser_site_metadata': {
-        const details = [result?.name ? '已识别名称' : '', result?.iconData ? '已识别图标' : ''].filter(Boolean);
-        add(`${label} · ${details.length ? details.join(' · ') : '未读取到名称或图标'}`);
-        return;
-      }
       case 'cloud_mount_remotes':
         add(`${label}完成 · ${listLength(result?.names)} 项`);
         return;
-      case 'subscription_profile': {
-        const profile = result?.name ? `已识别「${logText(result.name).slice(0, 64)}」` : '未识别创作者名称';
-        const feed = result?.feed ? ' · 已找到公开订阅源'
-          : result?.sourceStatus === 'no-public-feed' ? ' · 未公开 RSS / Atom' : '';
-        add(`${label}完成${scope} · ${profile}${feed}`);
-        return;
-      }
-      case 'subscription_discover':
-        if (result?.sourceStatus === 'public-works') {
-          add(`已读取公开投稿${scope} · ${result.items?.length ?? 0} 项作品`);
-        } else if (result?.sourceStatus === 'public-works-unavailable') {
-          add(`暂时无法读取公开投稿${scope}`, 'error');
-        } else {
-          add(`${label}${scope} · ${result?.feedUrl ? '已找到 RSS / Atom' : '未找到公开 RSS / Atom'}`);
-        }
-        return;
-      case 'subscription_feed': {
-        const title = result?.title ? ` · ${logText(result.title).slice(0, 64)}` : '';
-        add(`${label}完成${scope}${title} · ${result?.items?.length ?? 0} 项作品`);
-        return;
-      }
       case 'cloud_mount_connect':
         recordMount(result);
         return;

@@ -4,6 +4,7 @@ import {mergedTeamFolderMap, rebaseMergedTeamFolder} from './folders.js';
 
 const storagePrefix = 'nexus-navigation-v1:';
 const teamPinsPrefix = 'nexus-team-quick-access-v1:';
+const filePinsKey = 'nexus-quick-access-file-folders-v1';
 const views = ['all', 'favorites', 'recent'];
 const sorts = ['added', 'modified', 'name', 'size', 'rating'];
 const workflowStatuses = ['', 'unset', 'wip', 'review', 'approved', 'archived'];
@@ -151,8 +152,9 @@ function renderShortcuts(group, entries, onOpen, onRemove, fallback, onLocate, o
       row.dataset.pinnedLibrary = entry.library;
       row.dataset.pinnedFolder = entry.folder;
     }
+    if (entry.filePath) row.dataset.pinnedFileFolder = entry.filePath;
     const open = button('nav-item', entry.name, entry.icon);
-    open.title = onLocate && !entry.unavailable
+    open.title = onLocate && !entry.filePath && !entry.unavailable
       ? `${entry.title || entry.name} · 单击打开 · 双击定位文件夹`
       : entry.title || entry.name;
     open.dataset.shortcutKey = entry.key;
@@ -164,7 +166,7 @@ function renderShortcuts(group, entries, onOpen, onRemove, fallback, onLocate, o
       if (!onLocate || event.detail <= 1) onOpen(entry.key);
     });
     row.append(open);
-    if (onLocate && !entry.unavailable) row.addEventListener('dblclick', event => {
+    if (onLocate && !entry.filePath && !entry.unavailable) row.addEventListener('dblclick', event => {
       if (event.target.closest('.workspace-shortcut-remove, .workspace-shortcut-share')) return;
       event.preventDefault();
       onLocate(entry.library, entry.folder);
@@ -251,7 +253,8 @@ function createPinRemovalDialog() {
   return {dialog, description, error, cancel, confirm};
 }
 
-export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenPinnedFolder, onLocatePinnedFolder, onApplySearch, onRefreshAssets, onNotify, canMoveFolder, moveFolder, teamQuickAccess}) {
+export function initWorkspaceNavigation({getScope, getState, findFolder, getActivePinFolder = location => location, fileFolders, fileFoldersOnly = () => false,
+  onOpenPinnedFolder, onLocatePinnedFolder, onApplySearch, onRefreshAssets, onNotify, canMoveFolder, moveFolder, teamQuickAccess}) {
   const mainNav = document.querySelector('#main-nav');
   const selectVisible = document.querySelector('#select-visible');
   const resultsToggle = document.querySelector('#asset-results-toggle');
@@ -261,7 +264,7 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
   if (!mainNav || !selectVisible || !searchInput || !title) return {render() {}};
 
   const savedSearches = shortcutSection('workspace-searches-title', '已保存搜索');
-  const pinnedFolders = shortcutSection('workspace-pinned-title', '快速访问', '将文件夹拖到此处');
+  const pinnedFolders = shortcutSection('workspace-pinned-title', '快速访问', '将已入库的文件夹拖到此处');
   pinnedFolders.section.classList.add('workspace-quick-access');
   const quickAccessHeading = element('div', 'workspace-quick-access-heading');
   const editPins = button('icon-button workspace-quick-access-edit', '编辑快速访问', 'lock');
@@ -337,6 +340,7 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
   }
 
   function teamContext() {
+    if (fileFoldersOnly()) return null;
     const active = teamQuickAccess?.context();
     if (!active?.teamId) return null;
     const scope = getScope();
@@ -443,15 +447,60 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
   }
 
   function applySearch(key) {
+    if (fileFoldersOnly()) return;
     const item = loadNavigation(getScope()).searches.find(item => item.name === key);
     const query = item && resolveQuery(item.query);
     if (query) onApplySearch(query);
   }
 
   function openPin(key) {
+    const file = loadFilePins().find(item => filePinKey(item.path) === key);
+    if (file) return fileFolders.open(file.path);
+    if (fileFoldersOnly()) return;
     const item = pinEntries(loadNavigation(getScope()).pins).find(item => item.key === key);
     const folder = item && resolveFolder(item.library, item.folder);
     if (folder) onOpenPinnedFolder(item.library, folder.path);
+  }
+
+  const filePinKey = path => 'file:' + path;
+
+  function loadFilePins() {
+    if (!fileFolders) return [];
+    try {
+      const saved = JSON.parse(localStorage.getItem(filePinsKey) || '[]');
+      return Array.isArray(saved) ? saved.filter(item => typeof item?.name === 'string' &&
+        typeof item.path === 'string' && fileFolders.key(item.path)) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveFilePins(pins) {
+    try {
+      localStorage.setItem(filePinsKey,JSON.stringify(pins));
+    } catch {
+      onNotify('无法在此设备保存快捷入口',true);
+      return false;
+    }
+    render();
+    return true;
+  }
+
+  function pinFileFolders(folders) {
+    if (!fileFolders || !folders.length) return;
+    const pins = loadFilePins();
+    const seen = new Set(pins.map(item => fileFolders.key(item.path)));
+    const added = [];
+    for (const {path,name} of folders) {
+      const key = fileFolders.key(path);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      added.push({path,name:name || path.split(/[\\/]/).filter(Boolean).at(-1) || path});
+    }
+    if (!added.length) onNotify('文件夹已在快速访问中');
+    else if (saveFilePins([...pins,...added])) {
+      onNotify(added.length === 1 ? `已将 ${added[0].name} 添加到快速访问` : `已添加 ${added.length} 个文件夹`);
+    }
   }
 
   function removeSearch(key) {
@@ -464,7 +513,8 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
     const scope = getScope();
     if (!editingPins || pinScope !== scope || pinRemoval.dialog.open) return;
     const context = syncTeamContext();
-    const entries = pinEntries(loadNavigation(scope).pins, context);
+    const entries = [...(fileFoldersOnly() ? [] : pinEntries(loadNavigation(scope).pins, context)),
+      ...loadFilePins().map(item => ({key:filePinKey(item.path),filePath:item.path}))];
     const index = entries.findIndex(item => item.key === key);
     if (index < 0) return;
     const entry = entries[index];
@@ -503,8 +553,15 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
   });
   pinRemoval.confirm.addEventListener('click', async () => {
     const draft = pendingRemoval;
-    if (!draft || draft.scope !== getScope() || draft.contextKey !== teamContext()?.key || !editingPins) {
+    if (!draft || draft.scope !== getScope() || draft.contextKey !== teamContext()?.key || !editingPins ||
+        fileFoldersOnly() && !draft.entry.filePath) {
       closePinRemoval();
+      return;
+    }
+    if (draft.entry.filePath) {
+      const pins = loadFilePins();
+      const remaining = pins.filter(item => filePinKey(item.path) !== draft.key);
+      closePinRemoval(remaining.length !== pins.length && saveFilePins(remaining));
       return;
     }
     if (draft.entry.remote) {
@@ -583,6 +640,7 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
   }
 
   function isPinned(library, folder) {
+    if (fileFoldersOnly()) return false;
     const target = resolveFolder(library, folder);
     const context = syncTeamContext();
     return Boolean(target && pinEntries(loadNavigation(getScope()).pins, context).some(item =>
@@ -591,6 +649,7 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
   }
 
   function pinFolder(library, folder) {
+    if (fileFoldersOnly()) return;
     const target = resolveFolder(library, folder);
     if (!target) return;
     if (teamContext()) {
@@ -608,6 +667,7 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
   }
 
   function togglePin(library, folder) {
+    if (fileFoldersOnly()) return;
     const target = resolveFolder(library, folder);
     if (!target) return;
     if (teamContext()) {
@@ -629,6 +689,7 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
 
   function render() {
     const scope = getScope();
+    const filesOnly = fileFoldersOnly();
     const context = syncTeamContext();
     if (context && shared.status === 'idle') refreshTeamQuickAccess();
     if (pinScope !== scope) {
@@ -636,16 +697,17 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
       editingPins = false;
       if (pinRemoval.dialog.open) closePinRemoval();
     }
-    if (pendingRemoval && pendingRemoval.contextKey !== context?.key) closePinRemoval();
+    if (pendingRemoval && (pendingRemoval.contextKey !== context?.key || filesOnly && !pendingRemoval.entry.filePath)) closePinRemoval();
     if (pending && pending.scope !== scope) {
       pending = null;
       dialog.dialog.close();
     }
     const state = getState();
-    const current = state.view !== 'jobs' ? queryKey(captureQuery(state)) : null;
-    const saved = loadNavigation(scope);
-    const folder = currentFolder();
-    const folderKey = folder ? pinKey(state.library, folder.path) : null;
+    const current = !filesOnly && state.view !== 'jobs' ? queryKey(captureQuery(state)) : null;
+    const saved = filesOnly ? {searches:[],pins:[]} : loadNavigation(scope);
+    const folder = filesOnly ? null : currentFolder();
+    const activePinFolder = !filesOnly && getActivePinFolder(folder && {libraryId:state.library, folder:folder.path});
+    const folderKey = activePinFolder ? pinKey(activePinFolder.libraryId, activePinFolder.folder) : null;
     folderActions.classList.toggle('hidden', !folder);
     refresh?.classList.toggle('hidden', !folder || !views.includes(state.view));
 
@@ -657,11 +719,13 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
         active: Boolean(query) && queryKey(query) === current, unavailable: !query,
       };
     });
-    const entries = pinEntries(saved.pins, context);
+    const entries = filesOnly ? [] : pinEntries(saved.pins, context);
+    const localFolders = loadFilePins();
+    const currentFile = fileFolders?.key(fileFolders.activePath());
     const saving = Boolean(context && sharedWrite?.key === context.key);
     const canModifyShared = Boolean(context && shared.status === 'ready' && !saving);
-    const hasRemovablePins = entries.some(item => !item.remote || canModifyShared);
-    if (!entries.length) editingPins = false;
+    const hasRemovablePins = localFolders.length > 0 || entries.some(item => !item.remote || canModifyShared);
+    if (!entries.length && !localFolders.length) editingPins = false;
     editPins.disabled = !hasRemovablePins;
     editIcon.setAttribute('href', editingPins ? '#i-edit' : '#i-lock');
     const editLabel = editingPins ? '完成编辑快速访问' : '编辑快速访问';
@@ -669,12 +733,14 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
     editPins.setAttribute('aria-label', editLabel);
     editPins.setAttribute('aria-pressed', String(editingPins));
     pinnedFolders.label.textContent = context ? '团队快速访问' : '快速访问';
+    pinnedFolders.label.classList.toggle('hidden', filesOnly);
     const status = !context ? '' : shared.status === 'unsupported' ? '团队服务暂不支持共享快速访问'
       : shared.status === 'offline' ? '无法同步团队快速访问'
       : shared.status === 'loading' ? '正在同步团队快速访问…' : '';
     teamPinsNotice.textContent = status;
     teamPinsNotice.classList.toggle('hidden', !status);
-    pinnedFolders.empty.textContent = context ? '将文件夹拖到此处，供团队快速访问' : '将文件夹拖到此处';
+    pinnedFolders.empty.textContent = fileFolders ? '将文件夹拖到此处' :
+      context ? '将已入库的文件夹拖到此处，供团队快速访问' : '将已入库的文件夹拖到此处';
     const pins = entries.map(item => {
       const target = resolveFolder(item.library, item.folder);
       return {
@@ -693,8 +759,13 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
       : (pinned ? '取消固定当前文件夹' : '固定当前文件夹');
     pin.title = pinLabel;
     pin.setAttribute('aria-label', pinLabel);
+    const localPins = localFolders.map(({path,name}) => ({
+      key:filePinKey(path), name, filePath:path, icon:'folder', title:path, localOnly:Boolean(context),
+      showRemove:editingPins, removeLabel:'移除快速访问', active:currentFile === fileFolders.key(path),
+    }));
     renderShortcuts(savedSearches, searches, applySearch, removeSearch, views.includes(state.view) ? resultsToggle : searchFocusTarget());
-    renderShortcuts(pinnedFolders, pins, openPin, requestPinRemoval, folder ? pin : searchFocusTarget(), onLocatePinnedFolder, pinFolder);
+    renderShortcuts(pinnedFolders, [...pins,...localPins], openPin, requestPinRemoval,
+      filesOnly ? editPins : folder ? pin : searchFocusTarget(), onLocatePinnedFolder, pinFolder);
   }
 
   editPins.addEventListener('click', () => {
@@ -751,7 +822,7 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
     }
   });
   window.addEventListener('storage', event => {
-    if (event.key === null || event.key === storagePrefix + getScope()) render();
+    if (event.key === null || event.key === storagePrefix + getScope() || event.key === filePinsKey) render();
   });
 
   initFolderPinDrag({
@@ -764,5 +835,5 @@ export function initWorkspaceNavigation({getScope, getState, findFolder, onOpenP
     moveFolder,
   });
   render();
-  return {render, isPinned, togglePin, relocateFolder, consolidateTeamFolders, refreshTeamQuickAccess};
+  return {render, isPinned, pinFolder, pinFileFolders, togglePin, relocateFolder, consolidateTeamFolders, refreshTeamQuickAccess};
 }

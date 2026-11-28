@@ -20,7 +20,6 @@ use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
 mod asset_availability;
-mod asset_catalog_export;
 mod asset_cover;
 mod asset_files;
 mod asset_versions;
@@ -59,8 +58,7 @@ mod placement;
 mod project_cleanup;
 mod project_dependencies;
 mod render_sequences;
-mod subscription_feed;
-mod subscription_open;
+mod web_links;
 mod team_avatar_picker;
 mod team_covers;
 mod team_desktop;
@@ -73,14 +71,10 @@ mod thumbnail_desktop;
 mod thumbnail_cache_limit;
 mod workspace_asset_deletion;
 mod workspace_data;
-mod catalog_health;
-mod shot_delivery;
 mod workspace_files;
 mod workspace_folder_move;
 mod workspace_windows;
 mod workspaces;
-#[cfg(windows)]
-mod youtube_player;
 use team_desktop::Desktop;
 
 const DCC_JOB_QUEUE_TIMEOUT: u64 = 120;
@@ -269,7 +263,6 @@ async fn pick_folder(purpose: Option<String>) -> Result<Option<String>, String> 
             Some("c4d-project") => "选择 Cinema 4D 工程的输出目录",
             Some("c4d-cache") => "选择 Cinema 4D 导入缓存位置",
             Some("team-thumbnail-cache") => "选择团队共享缩略图缓存目录",
-            Some("inventory-root") => "选择清单使用的项目根目录",
             Some("asset-original-move") => "选择原件的新位置",
             _ => "选择资产文件夹（只建立索引，不移动原文件）",
         };
@@ -283,11 +276,15 @@ async fn pick_folder(purpose: Option<String>) -> Result<Option<String>, String> 
 }
 
 #[tauri::command]
-async fn pick_asset_folders(window: tauri::WebviewWindow) -> Result<Vec<PathBuf>, String> {
+async fn pick_asset_folders(window: tauri::WebviewWindow, purpose: Option<String>) -> Result<Vec<PathBuf>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let title = match purpose.as_deref() {
+            Some("folder-thumbnail-cache") => "选择要缓存缩略图的文件夹",
+            _ => "选择一个或多个资产文件夹",
+        };
         let dialog = rfd::FileDialog::new()
             .set_parent(&window)
-            .set_title("选择一个或多个资产文件夹");
+            .set_title(title);
         #[cfg(windows)]
         let dialog = match std::env::var_os("SystemRoot").map(PathBuf::from) {
             Some(root) if root.parent().is_some() => {
@@ -1295,10 +1292,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
-            catalog_health::inspect_personal_catalog_health,
             team_network_paths::workspace_network_path,
             team_network_paths::search_network_paths,
-            shot_delivery::lock_shot_preview,
             workspace_windows::open_detached_workspace_tab,
             workspace_windows::take_detached_workspace_tab,
             workspace_windows::finish_detached_workspace_tab,
@@ -1315,12 +1310,6 @@ fn main() {
             workspace_asset_deletion::delete_workspace_assets,
             baidu_cloud_desktop::baidu_cloud,
             baidu_cloud_desktop::baidu_open_authorization,
-            subscription_feed::subscription_feed,
-            subscription_feed::subscription_discover,
-            subscription_feed::creative_video_reference_metadata,
-            subscription_feed::site::browser_site_metadata,
-            subscription_feed::subscription_profile,
-            subscription_feed::xinpianchang_player,
             browser_capture::browser_capture_pairing,
             browser_capture::browser_capture_status,
             browser_capture::browser_capture_open_inbox,
@@ -1331,20 +1320,10 @@ fn main() {
             browser_extension_install::browser_extension_open_install,
             asset_ai::asset_ai_models,
             asset_ai::suggest_asset_ai,
-            subscription_open::subscription_open,
-            team_desktop::browser_sites::team_browser_sites,
-            team_desktop::browser_sites::team_save_browser_sites,
+            web_links::open_external_url,
             team_desktop::asset_messages::team_send_asset_message,
-            team_desktop::asset_messages::team_send_video_reference_message,
             team_desktop::asset_messages::team_send_poke,
             team_desktop::asset_messages::team_asset_messages,
-            team_desktop::creative_subscriptions::team_creative_subscriptions,
-            team_desktop::creative_subscriptions::team_create_creative_subscription,
-            team_desktop::creative_subscriptions::team_update_creative_subscription,
-            team_desktop::creative_subscriptions::team_delete_creative_subscription,
-            team_desktop::creative_subscriptions::team_creative_video_references,
-            team_desktop::creative_subscriptions::team_save_creative_video_reference,
-            team_desktop::creative_subscriptions::team_delete_creative_video_reference,
             team_desktop::organization::team_organization,
             team_desktop::organization::team_local_organization,
             team_desktop::organization::team_set_favorite,
@@ -1352,25 +1331,11 @@ fn main() {
             team_desktop::organization::team_rename_collection,
             team_desktop::organization::team_delete_collection,
             team_desktop::organization::team_set_collection_membership,
+            team_desktop::file_organization::team_file_organization,
+            team_desktop::file_organization::team_set_file_organization,
             team_desktop::asset_messages::team_dismiss_asset_message,
             team_desktop::quick_access::team_quick_access,
             team_desktop::quick_access::team_set_quick_access,
-            team_desktop::whiteboard::team_whiteboard_get,
-            team_desktop::whiteboard::team_whiteboard_presence,
-            team_desktop::whiteboard::team_whiteboard_apply,
-            team_desktop::whiteboard::team_whiteboard_projects,
-            team_desktop::whiteboard::team_whiteboard_create_project,
-            team_desktop::whiteboard::team_whiteboard_rename_project,
-            team_desktop::whiteboard::team_whiteboard_put_image,
-            team_desktop::whiteboard::team_whiteboard_get_image,
-            team_desktop::whiteboard::read_whiteboard_image_file,
-            team_desktop::whiteboard::read_whiteboard_clipboard_files,
-            team_desktop::whiteboard::team_import_whiteboard_files,
-            team_desktop::whiteboard::team_reference_whiteboard_files,
-            team_desktop::whiteboard::pick_whiteboard_file_replacement,
-            team_desktop::whiteboard::team_reveal_whiteboard_file,
-            team_desktop::whiteboard::team_whiteboard_file_location,
-            team_desktop::whiteboard::team_preview_whiteboard_file,
             team_desktop::recycle::team_list_recycled_assets,
             team_desktop::recycle::team_recycle_assets,
             team_desktop::recycle::team_restore_recycled_assets,
@@ -1393,6 +1358,7 @@ fn main() {
             local_explorer_new::local_explorer_create_item,
             local_explorer::local_explorer_selection,
             local_explorer_details::local_explorer_entry_details,
+            local_explorer_details::local_explorer_hover_details,
             local_explorer::local_explorer_places,
             desktop_shortcut::create_desktop_shortcut,
             local_explorer::local_explorer_drive_details,
@@ -1405,9 +1371,10 @@ fn main() {
             local_explorer_paste::local_explorer_preview_paste,
             local_explorer_paste::local_explorer_resolve_paste,
             thumbnail_desktop::local_explorer_thumbnail,
+            thumbnail_desktop::local_explorer_mesh_thumbnail_data,
+            thumbnail_desktop::store_local_explorer_mesh_thumbnail,
             thumbnail_desktop::local_explorer_folder_thumbnail,
             thumbnail_desktop::local_explorer_file_icon,
-            asset_catalog_export::export_offline_asset_catalog,
             local_explorer::open_local_file,
             local_explorer::reveal_local_file,
             take_shell_folder_launches,
@@ -1430,10 +1397,14 @@ fn main() {
             thumbnail_desktop::build_thumbnail_cache,
             thumbnail_cache_limit::get_thumbnail_cache_limit,
             thumbnail_cache_limit::set_thumbnail_cache_limit,
+            thumbnail_cache_limit::folder_thumbnail_cache_usage,
+            thumbnail_cache_limit::clear_folder_thumbnail_cache,
             thumbnail_desktop::store_model_thumbnail,
             thumbnail_desktop::store_video_thumbnail,
             reveal_asset,
             asset_video::asset_video_source,
+            asset_video::local_explorer_video_source,
+            asset_video::local_explorer_video_thumbnail_source,
             asset_video::generate_system_video_thumbnail,
             asset_video::open_asset_video,
             native_drag::start_asset_drag,
@@ -1501,9 +1472,12 @@ fn main() {
             team_desktop::team_reconnect_nas,
             team_desktop::team_disconnect,
             team_desktop::team_cached_catalog,
+            team_desktop::material_favorites::material_favorites_cached,
+            team_desktop::material_favorites::material_favorites_refresh,
             team_desktop::team_catalog,
             team_desktop::team_set_folder_visibility,
             team_desktop::team_set_mount,
+            team_desktop::team_thumbnail_cache_settings,
             team_desktop::team_set_thumbnail_cache_root,
             team_desktop::team_trust_thumbnail_cache_root,
             team_desktop::team_thumbnail_cache_usage,

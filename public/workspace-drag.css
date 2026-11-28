@@ -33,11 +33,6 @@
   pointer-events: none;
 }
 
-.asset-drag-preview {
-  top: 0;
-  left: 0;
-  object-fit: contain;
-}
 
 #selection-marquee { border: 1px solid #a9b5ff; background: #8a9afb35; }
 
@@ -83,7 +78,6 @@
 }
 
 .dcc-drop-dock > button { gap: 7px; white-space: nowrap; }
-.assets-over-whiteboard .dcc-drop-dock { display: none; }
 
 .files-drop-overlay {
   position: fixed;

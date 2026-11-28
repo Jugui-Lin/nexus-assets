@@ -1,7 +1,5 @@
 import {initExplorerAssetDisclosure} from './local-explorer-asset-disclosure.js';
 
-const referenceTypes = new Map([['collection','合集'],['whiteboard','白板']]);
-
 export function initExplorerAssetReferences({before,references,openReference}) {
   return initExplorerAssetDisclosure({
     before,className:'file-explorer-asset-references',title:'用在哪里',listLabel:'资产引用',
@@ -9,13 +7,10 @@ export function initExplorerAssetReferences({before,references,openReference}) {
     available:record => record.canReadReferences !== false,
     load:references,
     describe(reference) {
-      const type = reference.kind === 'whiteboard' && reference.team ? '团队白板' : referenceTypes.get(reference.kind);
-      if (!type || !reference.id || !reference.name) return null;
-      const location = reference.total > 1 ? `引用 ${reference.position} / ${reference.total}` : '';
+      if (reference.kind !== 'collection' || !reference.id || !reference.name) return null;
       return {
-        title:reference.name,note:reference.cardTitle,caption:[type,location].filter(Boolean).join(' · '),
-        action:reference.itemId ? '定位' : '打开',
-        actionLabel:(reference.itemId ? '定位' : '打开') + type + '「' + reference.name + '」' + (location ? ' ' + location : ''),
+        title:reference.name,caption:'合集',action:'打开',
+        actionLabel:'打开合集「' + reference.name + '」',
       };
     },
     run:openReference,

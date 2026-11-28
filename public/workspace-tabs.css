@@ -309,7 +309,6 @@
   outline: none;
 }
 .workspace-pane-deck[data-workspace-split] .browser-scroll { padding: 5px 5px 10px; }
-.workspace-pane-deck[data-workspace-split][data-split-axis="rows"] :is(#workspace-whiteboard, [data-pane-source="workspace-whiteboard"]) { min-height: 150px; }
 .workspace-asset-controls { flex: 0 0 auto; min-width: 0; }
 .workspace-pane-deck:not([data-pane-local-controls]) .workspace-pane-asset-preview,
 .workspace-pane-asset-preview .asset-filter-panel { display: none; }

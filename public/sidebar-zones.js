@@ -3,6 +3,7 @@ import {dockPanel, findDockGroup, loadSidebarLayout, panelNames, saveSidebarLayo
 const headingClickDelay = 450;
 const dragThreshold = 7;
 const splitGap = 8;
+const organizeTabs = panelNames.slice(1);
 const options = {
   center:'合并标签页', top:'吸附到上方', bottom:'吸附到下方', left:'吸附到左侧', right:'吸附到右侧',
 };
@@ -54,6 +55,9 @@ export function initSidebarZones(preferences = localStorage) {
   let suppressClick = false;
   let pendingClick;
   let menuTrigger = null;
+  let organizeHost = null;
+  let quickAccessOnly = false;
+  let organizeActive = preferredOrganizerTab();
 
   const dockTree = document.createElement('div');
   dockTree.className = 'sidebar-dock-tree';
@@ -69,25 +73,31 @@ export function initSidebarZones(preferences = localStorage) {
 
   const save = () => saveSidebarLayout(layout.tree, layout.collapsed, preferences);
 
-  function renderGroup(view) {
+  function preferredOrganizerTab() {
+    const {active} = findDockGroup(layout.tree, 'shortcuts');
+    return organizeTabs.includes(active) ? active : 'shortcuts';
+  }
+
+  function renderGroup(view, inFiles = false) {
     const {tabs, active} = view;
-    const tabbed = tabs.length > 1;
+    const tabbed = tabs.length > 1 || inFiles && quickAccessOnly;
     const group = document.createElement('div');
     group.className = 'sidebar-dock-group';
     group.dataset.dockGroup = active;
     group.toggleAttribute('data-tabbed', tabbed);
-    groupViews.set(group, view);
+    if (inFiles) group.classList.add('sidebar-file-organize-group');
+    else groupViews.set(group, view);
     if (tabbed) {
       const bar = document.createElement('div');
       bar.className = 'sidebar-dock-tabs';
       const list = document.createElement('div');
       list.className = 'sidebar-dock-tablist';
-      if (tabs.length === 3 && !tabs.includes('folder')) {
+      if (inFiles || tabs.length === 3 && !tabs.includes('folder')) {
         group.id = 'sidebar-organize-pane';
         list.id = 'organize-tabs';
       }
       list.setAttribute('role', 'tablist');
-      list.setAttribute('aria-label', '侧栏分区');
+      list.setAttribute('aria-label', inFiles ? '素材整理' : '侧栏分区');
       list.append(...tabs.map(name => zones[name].tab));
       bar.append(list);
       group.append(bar);
@@ -95,7 +105,7 @@ export function initSidebarZones(preferences = localStorage) {
     for (const name of tabs) {
       const zone = zones[name];
       const selected = name === active;
-      const collapsed = maximized !== name && Boolean(layout.collapsed[name]);
+      const collapsed = !inFiles && maximized !== name && Boolean(layout.collapsed[name]);
       zone.pane.hidden = !selected;
       zone.pane.toggleAttribute('data-tabbed-panel', tabbed);
       const labelledBy = tabbed ? zone.tab.id : zone.toggle?.id;
@@ -105,6 +115,7 @@ export function initSidebarZones(preferences = localStorage) {
       else zone.pane.removeAttribute('role');
       zone.toggle?.setAttribute('aria-expanded', String(!collapsed));
       zone.content.hidden = collapsed;
+      zone.tab.title = inFiles ? '' : '拖动或右键调整标签位置';
       zone.tab.setAttribute('aria-selected', String(selected));
       zone.tab.tabIndex = selected ? 0 : -1;
       group.append(zone.pane);
@@ -156,16 +167,26 @@ export function initSidebarZones(preferences = localStorage) {
     }
   }
 
-  function render() {
-    const focused = panes.contains(document.activeElement) ? document.activeElement : null;
-    for (const element of dockTree.querySelectorAll('.sidebar-pane-scroll')) {
+  function rememberScroll(root) {
+    for (const element of root.querySelectorAll('.sidebar-pane-scroll')) {
       if (!element.closest('[hidden]')) scrollPositions.set(element, [element.scrollTop, element.scrollLeft]);
     }
+  }
+
+  function render() {
+    const active = document.activeElement;
+    const focused = panes.contains(active) || organizeHost?.contains(active) ? active : null;
+    rememberScroll(dockTree);
+    if (organizeHost) rememberScroll(organizeHost);
     groupViews.clear();
     splitViews.clear();
     const group = maximized && findDockGroup(layout.tree, maximized);
-    const include = name => !group || group.tabs.includes(name);
+    const include = name => organizeHost ? name === 'folder' : !group || group.tabs.includes(name);
     dockTree.replaceChildren(renderTree(visibleDockLayout(layout.tree, include)));
+    if (organizeHost) {
+      const organizer = quickAccessOnly ? {tabs:['shortcuts'], active:'shortcuts'} : {tabs:organizeTabs, active:organizeActive};
+      organizeHost.replaceChildren(renderGroup(organizer, true));
+    }
     renderShares();
     for (const {active} of groupViews.values()) {
       const tab = zones[active].tab;
@@ -259,6 +280,18 @@ export function initSidebarZones(preferences = localStorage) {
   }
 
   function selectTab(name, focus = false) {
+    if (organizeHost && organizeTabs.includes(name)) {
+      if (quickAccessOnly) {
+        if (focus && name === 'shortcuts') focusHeader(name);
+        return;
+      }
+      if (organizeActive !== name) {
+        organizeActive = name;
+        render();
+      }
+      if (focus) focusHeader(name);
+      return;
+    }
     const group = findDockGroup(layout.tree, name);
     if (group.active !== name || layout.collapsed[name]) {
       if (maximized && group.tabs.includes(maximized)) maximized = name;
@@ -288,20 +321,22 @@ export function initSidebarZones(preferences = localStorage) {
     zone.tab.className = 'sidebar-dock-tab';
     zone.tab.id = name === 'folder' ? 'sidebar-folder-tab' : `organize-${name}-tab`;
     zone.tab.textContent = zone.label;
-    zone.tab.title = '拖动或右键调整标签位置';
     zone.tab.dataset.dockZone = name;
     zone.tab.setAttribute('role', 'tab');
     zone.tab.setAttribute('aria-controls', zone.pane.id);
     zone.tab.addEventListener('click', () => selectTab(name));
-    zone.tab.addEventListener('dblclick', () => toggleMaximized(name));
+    zone.tab.addEventListener('dblclick', () => {
+      if (!organizeHost || !organizeTabs.includes(name)) toggleMaximized(name);
+    });
     zone.tab.addEventListener('keydown', event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const tabs = findDockGroup(layout.tree, name).tabs;
+      if (organizeHost && quickAccessOnly && name === 'shortcuts') return;
+      const tabs = organizeHost && organizeTabs.includes(name) ? organizeTabs : findDockGroup(layout.tree, name).tabs;
       const offset = event.key === 'ArrowLeft' ? -1 : 1;
       const next = {Home:tabs[0], End:tabs.at(-1)}[event.key] ??
         tabs[(tabs.indexOf(name) + offset + tabs.length) % tabs.length];
-      selectTab(next, true);
+      selectTab(next,true);
     });
 
     function collapse() {
@@ -513,14 +548,32 @@ export function initSidebarZones(preferences = localStorage) {
       endResize(false);
       maximized = null;
       scrollPositions.clear();
-      for (const element of dockTree.querySelectorAll('.sidebar-pane-scroll')) {
-        element.scrollTop = 0;
-        element.scrollLeft = 0;
+      for (const root of [dockTree, organizeHost]) {
+        for (const element of root?.querySelectorAll('.sidebar-pane-scroll') || []) {
+          element.scrollTop = 0;
+          element.scrollLeft = 0;
+        }
       }
       Object.assign(layout, loadSidebarLayout(preferences));
+      organizeActive = preferredOrganizerTab();
+      render();
+    },
+    setOrganizeHost(host, {quickAccessOnly:onlyShortcuts = false} = {}) {
+      const onlyQuickAccess = Boolean(host && onlyShortcuts);
+      if (host === organizeHost && onlyQuickAccess === quickAccessOnly) return;
+      if (organizeHost && host !== organizeHost) {
+        rememberScroll(organizeHost);
+        organizeHost.replaceChildren();
+      }
+      organizeHost = host;
+      quickAccessOnly = onlyQuickAccess;
       render();
     },
     show(name) {
+      if (organizeHost && organizeTabs.includes(name)) {
+        selectTab(name);
+        return;
+      }
       const group = findDockGroup(layout.tree, name);
       if (!group) return;
       const restore = maximized && !group.tabs.includes(maximized);

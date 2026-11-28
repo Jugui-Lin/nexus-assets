@@ -1,12 +1,10 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Nexus · 资产工作台</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/team.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/workspace-layout.css"><link rel="stylesheet" href="/workspace-drag.css"><link rel="stylesheet" href="/workspace-navigation.css"><link rel="stylesheet" href="/asset-compare.css"><link rel="stylesheet" href="/workbench.css"><link rel="stylesheet" href="/asset-masonry.css"><link rel="stylesheet" href="/dcc-connections.css"><link rel="stylesheet" href="/quick-filters.css"><link rel="stylesheet" href="/sidebar-zones.css"><link rel="stylesheet" href="/creative-subscriptions.css"><link rel="stylesheet" href="/browser-sites.css"><link rel="stylesheet" href="/asset-recycle.css"><link rel="stylesheet" href="/asset-filter-toolbar.css"><link rel="stylesheet" href="/workspace-tabs.css"><link rel="stylesheet" href="/local-explorer-base.css"><link rel="stylesheet" href="/whiteboard.css"><link rel="stylesheet" href="/whiteboard-projects.css"><link rel="stylesheet" href="/asset-type-preferences.css"><link rel="stylesheet" href="/asset-ai.css"><link rel="stylesheet" href="/dotin-themes.css"><link rel="stylesheet" href="/local-explorer-shell.css"><link rel="stylesheet" href="/local-explorer-columns.css"><link rel="stylesheet" href="/local-explorer-assets.css"><link rel="stylesheet" href="/local-explorer-preferences.css"><link rel="stylesheet" href="/window-controls.css"><script src="/appearance.js"></script><link rel="stylesheet" href="/nas-folder-sync.css"></head>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Nexus · 资产工作台</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/team.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/workspace-layout.css"><link rel="stylesheet" href="/workspace-drag.css"><link rel="stylesheet" href="/workspace-navigation.css"><link rel="stylesheet" href="/asset-compare.css"><link rel="stylesheet" href="/workbench.css"><link rel="stylesheet" href="/asset-masonry.css"><link rel="stylesheet" href="/dcc-connections.css"><link rel="stylesheet" href="/quick-filters.css"><link rel="stylesheet" href="/sidebar-zones.css"><link rel="stylesheet" href="/asset-recycle.css"><link rel="stylesheet" href="/asset-filter-toolbar.css"><link rel="stylesheet" href="/workspace-tabs.css"><link rel="stylesheet" href="/local-explorer-base.css"><link rel="stylesheet" href="/asset-type-preferences.css"><link rel="stylesheet" href="/asset-ai.css"><link rel="stylesheet" href="/dotin-themes.css"><link rel="stylesheet" href="/local-explorer-shell.css"><link rel="stylesheet" href="/local-explorer-columns.css"><link rel="stylesheet" href="/local-explorer-assets.css"><link rel="stylesheet" href="/local-explorer-preferences.css"><link rel="stylesheet" href="/window-controls.css"><link rel="stylesheet" href="/file-workspace-integration.css"><link rel="stylesheet" href="/file-team-organizer.css"><link rel="stylesheet" href="/file-material-view.css"><link rel="stylesheet" href="/file-material-toolbar.css"><link rel="stylesheet" href="/file-material-favorites.css"><script src="/appearance.js"></script><link rel="stylesheet" href="/nas-folder-sync.css"></head>
 <body>
 <svg class="icon-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
 <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
 <symbol id="i-masonry" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="11" rx="1.5"/><rect x="14" y="3" width="7" height="6" rx="1.5"/><rect x="3" y="18" width="7" height="3" rx="1.5"/><rect x="14" y="13" width="7" height="8" rx="1.5"/></symbol>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v11h14V9m-9 11v-6h4v6"/></symbol>
-<symbol id="i-whiteboard" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 21 2-3m6 3-2-3M7 13l4-4 3 3 3-3"/></symbol>
-<symbol id="i-rss" viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></symbol>
 <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 9 5v8l-9 5-9-5V8l9-5Zm0 10 9-5M12 13 3 8m9 5v8M7.5 5.5l9 5"/></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
 <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/></symbol>
@@ -90,7 +88,6 @@
       </div>
       <div id="workspace-new-tab-options" popover aria-label="新建标签页">
         <button type="button" data-new-tab="files" autofocus><svg aria-hidden="true"><use href="#i-folder"/></svg>文件夹标签页</button>
-        <button type="button" data-new-tab="whiteboard"><svg aria-hidden="true"><use href="#i-whiteboard"/></svg>白板</button>
         <hr>
         <button type="button" data-new-tab="current"><svg aria-hidden="true"><use href="#i-stack"/></svg>复制当前标签</button>
         <button type="button" data-new-tab="all"><svg aria-hidden="true"><use href="#i-grid"/></svg>全部资产</button>
@@ -107,7 +104,7 @@
           <summary class="explorer-icon-button" id="file-workspace-settings" title="设置与工具" aria-label="设置与工具"><svg aria-hidden="true"><use href="#i-list"/></svg></summary>
         </details>
         <button type="button" class="local-explorer-asset-switch" data-workspace-mode="files" aria-pressed="false"><svg aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
-        <button type="button" class="local-explorer-asset-switch" data-workspace-mode="assets" aria-pressed="false" data-explorer-assets data-explorer-action="close"><svg aria-hidden="true"><use href="#i-stack"/></svg>资产库</button>
+        <button type="button" class="local-explorer-asset-switch" data-workspace-mode="assets" aria-pressed="false" data-explorer-assets data-explorer-action="close"><svg aria-hidden="true"><use href="#i-stack"/></svg>素材工作区</button>
       </div>
       <div class="nexus-window-controls" data-window-controls role="group" aria-label="窗口操作" hidden></div>
     </header>
@@ -116,15 +113,9 @@
     <nav id="workspace-tools-nav" aria-label="工作区工具">
       <button type="button" id="open-file-workspace" class="nav-item hidden" title="文件浏览" aria-label="文件浏览" aria-controls="file-workspace"><svg aria-hidden="true"><use href="#i-folder"/></svg><span class="folder-label">文件</span></button>
       <button type="button" data-view="all" class="nav-item active" title="全部资产" aria-label="全部资产"><svg aria-hidden="true"><use href="#i-grid"/></svg><span class="folder-label">全部资产</span><span id="all-count" class="nav-count">0</span></button>
-      <button type="button" data-view="subscriptions" class="nav-item" title="创作订阅" aria-label="创作订阅"><svg aria-hidden="true"><use href="#i-rss"/></svg><span class="folder-label">创作订阅</span></button>
-      <button type="button" id="open-site-navigation" data-view="sites" class="nav-item" title="站点导航" aria-label="站点导航"><svg aria-hidden="true"><use href="#i-link"/></svg><span class="folder-label">站点导航</span></button>
-      <button type="button" data-view="whiteboard" class="nav-item" title="白板" aria-label="白板" aria-controls="workspace-whiteboard"><svg aria-hidden="true"><use href="#i-whiteboard"/></svg><span class="folder-label">白板</span></button>
     </nav>
     <div class="top-actions">
-      <div id="team-sync-controls" class="team-sync-controls hidden"><span id="team-sync-status" role="status"></span><button id="team-refresh" type="button" class="icon-button" title="立即同步团队库" aria-label="立即同步团队库"><span aria-hidden="true">↻</span></button></div>
-      <div id="online-members" class="online-avatars hidden" role="group" aria-label="在线团队成员"></div>
-      <button id="team-asset-messages" class="icon-button hidden" type="button" title="团队消息" aria-label="团队消息" aria-haspopup="dialog" aria-controls="team-asset-messages-dialog"><svg aria-hidden="true"><use href="#i-mail"/></svg><span id="team-asset-message-count" aria-live="polite"></span></button>
-      <button id="workspace-settings" type="button" class="button subtle" aria-label="切换工作空间" aria-haspopup="dialog" aria-controls="workspace-switcher" aria-expanded="false"><span class="live-dot"></span><span id="workspace-badge">个人库</span><svg><use href="#i-chevron"/></svg></button>
+      <button id="workspace-settings" type="button" class="button subtle" data-workspace-team-settings title="团队设置" aria-label="团队设置" aria-haspopup="dialog" aria-controls="team-dialog"><svg aria-hidden="true"><use href="#i-person"/></svg><span id="workspace-badge">团队设置</span></button>
       <details id="top-tools" class="top-tools">
         <summary class="icon-button" title="设置与工具" aria-label="设置与工具"><svg aria-hidden="true"><use href="#i-settings"/></svg></summary>
         <div class="top-tools-panel workspace-tools-panel">
@@ -153,19 +144,15 @@
             </div>
           </details>
           <details class="workspace-tools-section" name="workspace-tools-sections" data-workspace-tools-section="assets">
-            <summary><svg aria-hidden="true"><use href="#i-grid"/></svg>资产库与团队<svg class="workspace-tools-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <summary><svg aria-hidden="true"><use href="#i-grid"/></svg>素材与团队<svg class="workspace-tools-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
             <div class="workspace-tools-section-actions">
               <button id="asset-type-preferences" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="asset-type-preferences-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-grid"/></svg>资产类型偏好</button>
-              <button id="catalog-health" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="catalog-health-dialog" hidden><svg aria-hidden="true"><use href="#i-info"/></svg>个人库健康检查…</button>
-              <button id="asset-inventory" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="asset-inventory-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-notes"/></svg>资产清单与标注…</button>
               <button id="open-asset-duplicate-review" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="asset-duplicate-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-compare"/></svg>按日期检查重复…</button>
-              <button id="shot-dashboard" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="shot-dashboard-dialog" hidden><svg aria-hidden="true"><use href="#i-grid"/></svg>镜头交付看板…</button>
-              <button id="thumbnail-settings" type="button" class="nav-item hidden" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-picture"/></svg>缩略图设置</button>
+              <button id="thumbnail-settings" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="thumbnail-dialog"><svg aria-hidden="true"><use href="#i-picture"/></svg>缩略图设置</button>
               <button id="team-folder-settings" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="team-dialog"><svg aria-hidden="true"><use href="#i-link"/></svg>团队文件夹设置</button>
               <button id="show-hidden-folders" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="removed-folders-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-folder"/></svg>已移除的文件夹…</button>
               <button id="team-profile-option" type="button" class="nav-item hidden" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-person"/></svg>我的团队资料</button>
               <button id="open-recycle-bin" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="recycle-bin-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-trash"/></svg>回收站</button>
-              <button type="button" class="nav-item" data-open-temporary-basket aria-haspopup="dialog" aria-controls="temporary-asset-basket"><svg aria-hidden="true"><use href="#i-stack"/></svg>素材</button>
             </div>
           </details>
           <details class="workspace-tools-section" name="workspace-tools-sections" data-workspace-tools-section="sources">
@@ -298,7 +285,7 @@
       </div>
       <div id="asset-search-field" class="search asset-search" role="search" aria-label="搜索资产" hidden>
         <select id="asset-search-scope" class="asset-search-scope" aria-label="资产搜索范围" hidden>
-          <option value="location">当前目录</option><option value="library">当前库</option><option value="workspace">全部库</option>
+          <option value="location">当前文件夹</option><option value="library">当前素材目录</option><option value="workspace">全部素材</option>
         </select>
         <input id="search" type="search" placeholder="搜索名称、路径、标签或备注…" aria-label="搜索资产"><kbd>/</kbd>
       </div>
@@ -369,7 +356,7 @@
     <div class="results-line">
       <div><span id="result-count">0</span> 项资产
         <select id="asset-search-results-scope" class="asset-search-scope asset-search-results-scope" aria-label="搜索结果范围" hidden>
-          <option value="location">当前目录</option><option value="library">当前库</option><option value="workspace">全部库</option>
+          <option value="location">当前文件夹</option><option value="library">当前素材目录</option><option value="workspace">全部素材</option>
         </select>
         <span id="active-filter"></span>
         <button id="show-linked-asset-selection" type="button" class="text-button asset-browse-exit" hidden>查看文件夹选区</button>
@@ -430,79 +417,6 @@
       </section>
       <button id="clear-filters" type="button" class="button subtle">清除筛选</button><button id="view-removed-folders" type="button" class="button subtle hidden">查看已移除的文件夹</button>
     </div>
-    <section id="creative-subscriptions" class="hidden" aria-label="创作订阅">
-      <div id="creator-overview">
-        <div class="creative-toolbar">
-          <label class="search creative-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="creator-search" type="search" placeholder="搜索创作者…" aria-label="搜索创作者"></label>
-          <select id="creator-platform" aria-label="按平台筛选创作者"><option value="">全部平台</option></select>
-          <span id="creator-library-status" class="creator-library-status" role="status">本机订阅</span>
-          <div class="creative-toolbar-actions">
-            <button id="creator-merge-local" type="button" class="button subtle hidden" title="将缺少的本机订阅添加到团队共享订阅">合并本机订阅</button>
-            <button id="creator-refresh" type="button" class="button subtle"><svg aria-hidden="true"><use href="#i-refresh"/></svg>刷新订阅</button>
-            <button id="creator-add" type="button" class="button primary"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加订阅</button>
-          </div>
-        </div>
-        <div id="creator-cards" class="creator-cards" aria-label="已订阅的创作者"></div>
-        <p id="creator-list-empty" class="creative-empty hidden"></p>
-        <section id="creator-video-references" aria-labelledby="creator-video-reference-heading">
-          <div class="creator-reference-toolbar">
-            <h2 id="creator-video-reference-heading">疑难杂点</h2>
-            <div class="creator-reference-actions">
-              <label class="search creative-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" placeholder="搜索视频引用…" aria-label="搜索视频引用" autocomplete="off"></label>
-              <button id="creator-reference-export" type="button" class="button subtle" title="导出当前显示的视频参考和个人资料" disabled><svg aria-hidden="true"><use href="#i-download"/></svg>导出清单</button>
-              <button id="creator-reference-add-button" type="button" class="button subtle" aria-expanded="false" aria-controls="creator-reference-form"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加视频</button>
-            </div>
-          </div>
-          <p id="creator-reference-team-status" class="creator-library-status creator-reference-team-status" role="status" hidden></p>
-          <form id="creator-reference-form" class="creator-reference-form" aria-label="添加视频引用" hidden>
-            <label class="search creative-search"><svg aria-hidden="true"><use href="#i-link"/></svg><input type="text" inputmode="url" maxlength="2048" placeholder="粘贴视频网址…" aria-label="视频网址" aria-describedby="creator-video-reference-status" autocomplete="off" spellcheck="false"></label>
-            <button type="submit" class="button subtle">添加</button>
-            <button type="button" class="icon-button" aria-label="取消添加" title="取消添加"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
-          </form>
-          <p id="creator-video-reference-status" role="status"></p>
-          <p id="creator-reference-search-empty" class="creative-empty creator-reference-search-empty" hidden>没有匹配的视频引用。</p>
-          <ul class="creator-reference-list" aria-label="已引用的网页视频" hidden></ul>
-        </section>
-      </div>
-      <section id="creator-detail" class="hidden" aria-labelledby="creator-detail-title">
-        <button id="creator-back" type="button" class="text-button"><svg aria-hidden="true"><use href="#i-chevron"/></svg>返回创作者</button>
-        <div class="creator-detail-header">
-          <div class="creator-identity"><span id="creator-detail-mark" class="creator-mark" aria-hidden="true"></span><div class="creator-identity-copy"><h2 id="creator-detail-title" tabindex="-1"></h2><p id="creator-detail-platform"></p><p id="creator-detail-bio" class="creator-bio" hidden></p></div></div>
-          <div class="creative-toolbar-actions">
-            <button id="creator-open-home" type="button" class="button subtle"><svg aria-hidden="true"><use href="#i-drag-out"/></svg>打开主页</button>
-            <button id="creator-edit" type="button" class="button subtle">编辑订阅</button>
-            <button id="creator-detail-refresh" type="button" class="button subtle"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>刷新作品</span></button>
-          </div>
-        </div>
-        <p id="creator-detail-sync-status" class="creator-sync-line" role="status"></p>
-        <div class="creative-toolbar creative-works-toolbar">
-          <label class="search creative-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="creator-work-search" type="search" placeholder="筛选作品…" aria-label="筛选作品"></label>
-          <span id="creator-work-status" role="status"></span>
-          <span id="creator-detail-library-status" class="creator-library-status" role="status" hidden></span>
-          <div class="creator-work-views" role="group" aria-label="作品显示方式">
-            <button type="button" class="icon-button" data-work-layout="list" aria-label="列表" title="列表" aria-pressed="true"><svg aria-hidden="true"><use href="#i-list"/></svg></button>
-            <button type="button" class="icon-button" data-work-layout="cards" aria-label="卡片" title="卡片" aria-pressed="false"><svg aria-hidden="true"><use href="#i-grid"/></svg></button>
-          </div>
-        </div>
-        <div id="creator-work-skeleton" class="creator-work-skeleton hidden" aria-hidden="true"><i></i><i></i><i></i></div>
-        <ul id="creator-works" class="creator-works" aria-label="创作者作品"></ul>
-        <p id="creator-work-empty" class="creative-empty hidden"></p>
-      </section>
-    </section>
-    <section id="site-navigation" class="hidden" aria-label="站点导航">
-      <div class="browser-home-actions">
-        <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="browser-site-filter" type="search" autocomplete="off" placeholder="筛选站点…" aria-label="筛选站点"></label>
-        <button id="browser-capture-open" class="button subtle" type="button" aria-haspopup="dialog" aria-controls="browser-capture-dialog" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>网页采集</button>
-        <form id="browser-site-quick-form" class="browser-site-quick-form">
-          <label class="search browser-site-quick-add"><svg aria-hidden="true"><use href="#i-link"/></svg><input id="browser-site-quick-url" type="text" inputmode="url" maxlength="2048" placeholder="粘贴网址创建" aria-label="粘贴网址创建站点，输入网址后按 Enter" aria-describedby="browser-site-quick-status" autocomplete="off" spellcheck="false"></label>
-          <p id="browser-site-quick-status" role="status"></p>
-        </form>
-        <span id="browser-site-team-status" role="status" hidden></span>
-      </div>
-      <div id="browser-sites"></div>
-      <p id="browser-empty" hidden>没有匹配的站点。</p>
-    </section>
-    <section id="workspace-whiteboard" class="hidden" aria-label="白板"></section>
     <section id="jobs-view" class="hidden"><div class="section-heading"><h2>导入记录</h2><span>只有 DCC 返回成功，任务才标记为完成</span></div><div id="job-list"></div></section>
     </div>
     </section>
@@ -597,17 +511,14 @@
             <button type="button" data-file-view-option="extensions" aria-pressed="true"><svg aria-hidden="true"><use href="#i-check"/></svg>文件扩展名</button>
             <button type="button" data-file-view-option="hidden" aria-pressed="false"><svg aria-hidden="true"><use href="#i-check"/></svg>隐藏的项目</button>
             <button type="button" data-file-view-option="sequences" aria-pressed="true"><svg aria-hidden="true"><use href="#i-check"/></svg>堆叠序列帧</button>
-            <button type="button" data-file-view-option="unindexed" aria-pressed="false"><svg aria-hidden="true"><use href="#i-check"/></svg>未入库标记</button>
-            <button type="button" data-explorer-asset-action="load" hidden><svg aria-hidden="true"><use href="#i-stack"/></svg>显示资产状态</button>
           </div>
         </div>
       </details>
       <button type="button" id="open-file-workspace-preferences" class="explorer-icon-button" title="文件夹设置" aria-label="文件夹设置" aria-haspopup="dialog" aria-controls="file-workspace-preferences-dialog"><svg aria-hidden="true"><use href="#i-settings"/></svg></button>
       <button type="button" class="explorer-icon-button" data-explorer-command-search title="文件夹命令搜索（Ctrl+Shift+P）" aria-label="文件夹命令搜索" aria-haspopup="dialog" aria-controls="explorer-command-search" aria-keyshortcuts="Control+Shift+P"><svg aria-hidden="true"><use href="#i-sparkles"/></svg></button>
-      <button type="button" data-explorer-asset-action="locate" title="在资产库中查看" aria-label="在资产库中查看" disabled><svg aria-hidden="true"><use href="#i-locate"/></svg><span>在资产库中查看</span></button>
-      <button type="button" class="explorer-icon-button" data-explorer-asset-action="favorite" title="添加到资产收藏" aria-label="添加到资产收藏" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#i-star"/></svg></button>
-      <button type="button" data-explorer-asset-action="collect" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-stack"/></svg><span>加入合集</span></button>
-      <button type="button" data-explorer-asset-action="pane" title="素材" aria-controls="folder-assets-pane" aria-expanded="false"><svg aria-hidden="true"><use href="#i-stack"/></svg><span>素材</span></button>
+      <button type="button" data-explorer-asset-action="locate" title="在素材工作区查看" aria-label="在素材工作区查看" disabled><svg aria-hidden="true"><use href="#i-locate"/></svg><span>在素材工作区查看</span></button>
+      <button type="button" class="local-explorer-asset-switch" id="file-asset-workspace-switch" aria-controls="file-asset-workspace" hidden>文件列表</button>
+      <button type="button" data-explorer-asset-action="load" aria-controls="file-asset-dock" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-stack"/></svg><span>展开素材工作区</span></button>
     </div>
     <div class="local-explorer-bar">
       <nav class="local-explorer-nav" aria-label="文件夹导航">
@@ -634,16 +545,46 @@
       </form>
       <div class="local-explorer-search">
         <select data-explorer-search-scope aria-label="搜索范围" hidden>
-          <option value="folder">当前目录</option><option value="library">当前资产库</option><option value="both">两者</option>
+          <option value="folder">当前目录</option><option value="library">素材工作区</option><option value="both">目录和素材</option>
         </select>
         <input type="search" data-explorer-search aria-label="搜索当前位置" placeholder="搜索当前位置" autocomplete="off" spellcheck="false">
         <svg aria-hidden="true"><use href="#i-search"/></svg>
       </div>
     </div>
     <div class="local-explorer-body">
-      <nav class="local-explorer-sidebar" aria-label="常用位置">
-        <div class="local-explorer-places" data-explorer-places></div>
-      </nav>
+      <div class="local-explorer-sidebar-column">
+        <nav id="file-explorer-places-tree" class="local-explorer-sidebar" aria-label="常用位置">
+          <div class="local-explorer-places" data-explorer-places></div>
+        </nav>
+        <button type="button" class="local-explorer-asset-dock-divider" data-explorer-dock-divider role="separator" aria-orientation="horizontal" aria-controls="file-explorer-places-tree file-asset-dock" aria-label="调整素材整理面板高度" title="上下拖动调整高度，双击恢复默认"></button>
+        <section id="file-asset-dock" data-file-asset-dock aria-label="素材整理面板" hidden>
+          <div class="file-team-tabs" role="tablist" aria-label="素材整理">
+            <button type="button" id="file-team-tags-tab" role="tab" aria-controls="file-team-tags" data-file-team-tab="tags">标签</button>
+            <button type="button" id="file-team-favorites-tab" role="tab" aria-controls="file-team-favorites" data-file-team-tab="favorites">收藏</button>
+            <button type="button" id="file-team-shortcuts-tab" role="tab" aria-controls="file-team-shortcuts" data-file-team-tab="shortcuts">快速访问</button>
+          </div>
+          <p data-file-team-status class="file-team-status" role="status" hidden></p>
+          <section id="file-team-tags" class="file-team-page" role="tabpanel" aria-labelledby="file-team-tags-tab" hidden>
+            <form class="file-team-tag-form" data-file-team-tag-form>
+              <input type="text" name="tag" aria-label="所选文件的标签" placeholder="为所选文件添加标签" maxlength="128" required>
+              <button type="submit" class="button subtle">添加</button>
+            </form>
+            <div class="file-team-chips" data-file-team-selection-tags></div>
+            <div class="file-team-chips" data-file-team-tags></div>
+            <div class="file-team-list" data-file-team-matches></div>
+          </section>
+          <section id="file-team-favorites" class="file-team-page" role="tabpanel" aria-labelledby="file-team-favorites-tab" hidden>
+            <button type="button" class="button subtle" data-file-team-favorite>收藏所选文件</button>
+            <div class="file-team-list" data-file-team-favorites></div>
+          </section>
+          <section id="file-team-shortcuts" class="file-team-page" role="tabpanel" aria-labelledby="file-team-shortcuts-tab">
+            <div class="file-team-pin-heading"><span>团队快速访问</span><button type="button" class="button subtle" data-file-team-pin-current>固定当前目录</button></div>
+            <div class="file-team-list" data-file-team-pin-drop aria-label="团队快速访问拖放区"></div>
+            <div class="file-team-pin-heading">本机快速访问</div>
+            <div id="file-local-shortcuts"></div>
+          </section>
+        </section>
+      </div>
       <button type="button" class="local-explorer-sidebar-divider" data-explorer-sidebar-divider role="separator" aria-orientation="vertical" aria-label="调整文件夹侧栏宽度" aria-keyshortcuts="Enter Backspace" title="左右拖动调整侧栏宽度，Enter 精确设置"></button>
       <div class="local-explorer-content">
         <p class="local-explorer-status" role="status" hidden></p>
@@ -659,7 +600,7 @@
         <div class="local-explorer-listing" hidden>
           <div id="explorer-file-content" class="local-explorer-table-scroll" tabindex="-1" aria-label="文件内容" aria-keyshortcuts="F6 Shift+F6 F8 Shift+F8">
             <section class="local-explorer-catalog-search" data-explorer-catalog-search aria-labelledby="file-explorer-catalog-heading" hidden>
-              <header><h2 id="file-explorer-catalog-heading">资产库结果</h2><p data-explorer-catalog-status role="status"></p></header>
+              <header><h2 id="file-explorer-catalog-heading">素材结果</h2><p data-explorer-catalog-status role="status"></p></header>
               <ul data-explorer-catalog-results></ul>
             </section>
             <div class="local-explorer-drives" data-explorer-drives hidden></div>
@@ -678,40 +619,6 @@
           </div>
         </div>
       </div>
-      <aside id="folder-assets-pane" class="local-explorer-side-pane" aria-labelledby="folder-assets-pane-title" hidden>
-        <header class="local-explorer-side-heading">
-          <h2 id="folder-assets-pane-title">素材</h2>
-          <button type="button" class="explorer-icon-button" data-folder-assets-close aria-label="关闭素材" title="关闭素材"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
-        </header>
-        <div class="folder-assets-scope">
-          <select data-folder-assets-scope aria-label="查找入库素材的范围"><option value="folder">当前目录及子目录</option><option value="library">整个资产库</option></select>
-          <button type="button" data-folder-assets-open-view class="button subtle" aria-keyshortcuts="Control+Shift+L">资产视图</button>
-        </div>
-        <label class="folder-assets-search">
-          <svg aria-hidden="true"><use href="#i-search"/></svg>
-          <input type="search" data-folder-assets-search aria-label="按名称、原文件路径或标签搜索素材" title="按 Enter 定位第一项" placeholder="搜索名称、路径或标签…" autocomplete="off" spellcheck="false">
-        </label>
-        <p class="folder-assets-status" data-folder-assets-status role="status"></p>
-        <p class="folder-assets-status folder-assets-feedback" data-folder-assets-feedback role="status" hidden></p>
-        <div class="folder-assets-results" data-folder-assets-results aria-label="素材结果"></div>
-        <div class="material-selection" data-material-controls hidden>
-          <div class="material-selection-heading">
-            <span data-material-count aria-live="polite"></span>
-            <button type="button" class="text-button" data-material-command="up" title="上移暂存项" disabled>上移</button>
-            <button type="button" class="text-button" data-material-command="down" title="下移暂存项" disabled>下移</button>
-            <button type="button" class="text-button" data-material-command="clear">清空暂存</button>
-          </div>
-          <div class="material-selection-actions">
-            <button type="button" class="button subtle" data-material-command="preview" disabled>预览所选</button>
-            <button type="button" class="button subtle" data-material-command="board" disabled>添加到白板</button>
-            <button type="button" class="button subtle" data-material-command="c4d" disabled>发送到 C4D</button>
-          </div>
-          <div class="material-selection-actions" data-material-targets hidden>
-            <select class="text-field" aria-label="发送目标"></select>
-            <button type="button" class="button primary" disabled>发送所选</button>
-          </div>
-        </div>
-      </aside>
       <aside id="file-explorer-inspector" class="local-explorer-side-pane" aria-labelledby="file-explorer-inspector-title" hidden>
         <header class="local-explorer-side-heading">
           <h2 id="file-explorer-inspector-title">预览窗格</h2>
@@ -734,9 +641,94 @@
               </dd>
             </dl>
           </div>
+          <div class="file-material-detail-actions" data-file-inspector-actions hidden>
+            <button type="button" class="button subtle" data-file-inspector-open>打开文件</button>
+            <button type="button" class="button subtle" data-file-inspector-send>发送到 Cinema 4D…</button>
+          </div>
           <p data-file-inspector-status role="status"></p>
         </div>
       </aside>
+      <section id="file-asset-workspace" aria-label="素材工作区" hidden>
+        <div class="file-material-toolbar" id="file-material-toolbar" role="group" aria-label="素材筛选与视图">
+          <div class="file-material-tools" role="group" aria-label="筛选条件">
+            <button type="button" class="asset-filter-trigger" data-material-tool="type" popovertarget="file-material-panel-type" aria-label="类型" title="类型"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>类型</span></button>
+            <button type="button" class="asset-filter-trigger" data-material-tool="tag" popovertarget="file-material-panel-tag" aria-label="标签" title="标签"><svg aria-hidden="true"><use href="#i-tag"/></svg><span>标签</span></button>
+            <button type="button" class="asset-filter-trigger" data-material-tool="rating" popovertarget="file-material-panel-rating" aria-label="评分" title="评分"><svg aria-hidden="true"><use href="#i-star"/></svg><span>评分</span></button>
+            <button type="button" class="asset-filter-trigger" data-material-tool="format" popovertarget="file-material-panel-format" aria-label="格式" title="格式"><svg aria-hidden="true"><use href="#i-notes"/></svg><span>格式</span></button>
+            <button type="button" class="asset-filter-trigger" data-material-tool="sort" popovertarget="file-material-panel-sort" aria-label="排序" title="排序"><svg aria-hidden="true"><use href="#i-list"/></svg><span>排序</span></button>
+            <button type="button" class="asset-filter-trigger file-material-icon-tool" data-material-tool="more-filters" popovertarget="file-material-panel-more-filters" aria-label="更多筛选" title="更多筛选"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="file-material-tools file-material-tools-end" role="group" aria-label="素材操作">
+            <label class="file-material-subfolders"><input type="checkbox" data-material-subfolders><span>包含子文件夹</span></label>
+            <span class="file-material-subfolders-status" data-material-subfolders-status role="status" hidden></span>
+            <button type="button" class="asset-filter-trigger" data-material-tool="favorites" aria-label="收藏" title="收藏" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span>收藏</span><small data-material-favorite-count></small></button>
+            <button type="button" class="asset-filter-trigger" data-material-tool="recent" aria-label="最近文件" title="最近修改的文件" aria-pressed="false"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近文件</span></button>
+            <button type="button" class="asset-filter-trigger" data-material-tool="jobs" aria-label="导入任务" title="导入任务" aria-haspopup="dialog" aria-controls="file-material-jobs-dialog"><svg aria-hidden="true"><use href="#i-download"/></svg><span>导入任务</span></button>
+            <button type="button" class="asset-filter-trigger file-material-icon-tool file-material-outlined-tool" data-material-tool="search" popovertarget="file-material-panel-search" aria-label="搜索素材" title="搜索素材"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
+            <button type="button" class="asset-filter-trigger" data-material-tool="view" popovertarget="file-material-panel-view" aria-label="视图" title="视图"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>视图</span></button>
+            <button type="button" class="asset-filter-trigger file-material-icon-tool file-material-outlined-tool" data-material-tool="info" aria-label="预览窗格" title="预览窗格" aria-pressed="false" aria-controls="file-explorer-inspector"><svg aria-hidden="true"><use href="#i-info"/></svg></button>
+            <button type="button" class="asset-filter-trigger file-material-connection-tool" data-material-tool="connections" aria-label="DCC 连接中心" title="DCC 连接中心" aria-haspopup="dialog" aria-controls="connections-dialog"><svg aria-hidden="true"><use href="#i-link"/></svg><small data-material-connection-count></small></button>
+            <button type="button" class="asset-filter-trigger file-material-icon-tool" data-material-tool="more" popovertarget="file-material-panel-more" aria-label="更多素材操作" title="更多素材操作"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
+          </div>
+          <div id="file-material-panel-type" class="file-material-popover file-material-filter-panel" data-material-panel="type" popover aria-label="筛选类型">
+            <div class="asset-filter-options file-material-filter-options" data-material-type></div>
+          </div>
+          <div id="file-material-panel-tag" class="file-material-popover file-material-filter-panel" data-material-panel="tag" popover aria-label="筛选标签">
+            <label class="asset-filter-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" data-material-tag aria-label="搜索标签" placeholder="搜索标签…" maxlength="100" autofocus></label>
+            <div class="asset-filter-options file-material-filter-options" data-material-tag-options></div>
+            <div class="asset-filter-panel-actions asset-filter-selection-help">
+              <span>左键包含 · 右键排除</span><button type="button" class="text-button" data-material-clear="tag">清除</button>
+            </div>
+            <button type="button" class="asset-filter-option" data-material-action="edit-tags"><svg aria-hidden="true"><use href="#i-tag"/></svg>编辑团队标签</button>
+          </div>
+          <div id="file-material-panel-rating" class="file-material-popover file-material-filter-panel" data-material-panel="rating" popover aria-label="筛选评分">
+            <div class="asset-filter-options file-material-filter-options" data-material-rating></div>
+            <div class="asset-filter-panel-actions">
+              <label class="asset-toolbar-field"><span>所选文件</span><select data-material-rate-value aria-label="设置所选文件评分" disabled>
+                <option value="0">清除评分</option><option value="1">★ 1</option><option value="2">★ 2</option><option value="3">★ 3</option><option value="4">★ 4</option><option value="5">★ 5</option>
+              </select></label>
+              <button type="button" class="text-button" data-material-action="rate-selection" disabled>应用评分</button>
+            </div>
+          </div>
+          <div id="file-material-panel-format" class="file-material-popover file-material-filter-panel" data-material-panel="format" popover aria-label="筛选格式">
+            <label class="asset-filter-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" data-material-format aria-label="搜索格式" placeholder="搜索格式…" maxlength="100" autofocus></label>
+            <div class="asset-filter-options file-material-filter-options" data-material-format-options></div>
+            <div class="asset-filter-panel-actions asset-filter-selection-help">
+              <span>左键包含 · 右键排除</span><button type="button" class="text-button" data-material-clear="format">清除</button>
+            </div>
+          </div>
+          <div id="file-material-panel-sort" class="file-material-popover file-material-filter-panel" data-material-panel="sort" popover aria-label="素材排序">
+            <div class="asset-filter-options file-material-filter-options" data-material-sort></div>
+          </div>
+          <div id="file-material-panel-more-filters" class="file-material-popover file-material-filter-panel" data-material-panel="more-filters" popover aria-label="更多素材筛选">
+            <button type="button" class="asset-filter-option" data-material-quick-filter="files-only" aria-pressed="false"><svg aria-hidden="true"><use href="#i-notes"/></svg>只显示文件</button>
+            <button type="button" class="asset-filter-option" data-material-quick-filter="tagged" aria-pressed="false"><svg aria-hidden="true"><use href="#i-tag"/></svg>有标签</button>
+            <button type="button" class="asset-filter-option" data-material-action="reset"><svg aria-hidden="true"><use href="#i-undo"/></svg>清除筛选</button>
+          </div>
+          <div id="file-material-panel-search" class="file-material-popover file-material-popover-end" data-material-panel="search" popover aria-label="搜索素材">
+            <label class="asset-toolbar-field"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" data-material-search aria-label="搜索文件名" placeholder="搜索当前文件夹…" maxlength="255" autofocus></label>
+          </div>
+          <div id="file-material-panel-view" class="file-material-popover file-material-popover-end" data-material-panel="view" popover aria-label="素材视图设置">
+            <div class="asset-toolbar-view-modes" role="group" aria-label="素材显示方式">
+              <button type="button" data-material-view="grid" aria-pressed="true"><svg aria-hidden="true"><use href="#i-grid"/></svg>网格</button>
+              <button type="button" data-material-view="masonry" aria-pressed="false"><svg aria-hidden="true"><use href="#i-masonry"/></svg>瀑布流</button>
+              <button type="button" data-material-view="details" aria-pressed="false"><svg aria-hidden="true"><use href="#i-list"/></svg>列表</button>
+            </div>
+            <label class="asset-toolbar-field"><span>缩略图尺寸</span><select data-material-density aria-label="缩略图尺寸"><option value="small">小缩略图</option><option value="medium" selected>标准缩略图</option><option value="large">大缩略图</option><option value="extra-large">超大缩略图</option></select></label>
+            <label class="asset-toolbar-field"><span>缩略图显示</span><select data-material-fit aria-label="缩略图显示"><option value="contain">完整显示</option><option value="cover">居中裁切</option><option value="scale-down">原比例</option></select></label>
+          </div>
+          <div id="file-material-panel-more" class="file-material-popover file-material-popover-end" data-material-panel="more" popover aria-label="更多素材操作">
+            <button type="button" class="asset-toolbar-menu-item" data-material-action="show-favorites"><svg aria-hidden="true"><use href="#i-star"/></svg>打开收藏侧栏</button>
+            <button type="button" class="asset-toolbar-menu-item" data-material-action="select-visible"><svg aria-hidden="true"><use href="#i-grid"/></svg>选择已显示项</button>
+            <button type="button" class="asset-toolbar-menu-item" data-material-action="open-folder"><svg aria-hidden="true"><use href="#i-drag-out"/></svg>在资源管理器中打开</button>
+          </div>
+        </div>
+        <div class="file-material-scope-empty" data-material-scope-empty hidden>
+          <span data-material-scope-message role="status"></span>
+          <button type="button" class="text-button" data-material-clear-scope-filters hidden>清除筛选</button>
+        </div>
+        <section id="file-material-favorites-page" hidden></section>
+      </section>
     </div>
     <footer class="local-explorer-list-footer">
       <span class="local-explorer-count" aria-live="polite" tabindex="-1"></span>
@@ -752,7 +744,6 @@
     <div data-explorer-drop-hint role="status" hidden></div>
   </section>
 </main>
-<dialog id="temporary-asset-basket" class="modal materials-dialog" aria-labelledby="folder-assets-pane-title"></dialog>
 <dialog id="explorer-c4d-send" class="modal compact-dialog" aria-labelledby="explorer-c4d-send-title">
   <div class="modal-header"><h2 id="explorer-c4d-send-title">发送到 Cinema 4D</h2></div>
   <form id="explorer-c4d-send-form">
@@ -848,7 +839,7 @@
       <label class="folder-preferences-location" for="file-workspace-start-workspace">
         <span>启动工作区</span>
         <select id="file-workspace-start-workspace" aria-describedby="file-workspace-start-hint">
-          <option value="assets">资产库</option>
+          <option value="assets">素材工作区</option>
           <option value="files">文件夹</option>
         </select>
       </label>
@@ -930,7 +921,7 @@
 </dialog>
 <dialog id="workspace-layout-presets-dialog" class="modal compact-dialog" aria-labelledby="workspace-layout-presets-title">
   <div class="modal-header"><h2 id="workspace-layout-presets-title">资产工作空间布局快照</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
-  <form id="workspace-layout-presets-create" class="shot-dashboard-form">
+  <form id="workspace-layout-presets-create" class="workspace-layout-presets-form">
     <input id="workspace-layout-presets-name" class="text-field" aria-label="布局名称" placeholder="布局名称，如发审" type="text" maxlength="48" required autofocus>
     <button type="submit" class="button subtle">保存当前布局</button>
     <label class="folder-preferences-choice"><input id="workspace-layout-presets-search" type="checkbox">记住搜索关键字</label>
@@ -960,108 +951,6 @@
     <p class="modal-description" data-favorite-expiry-status role="status"></p>
     <div class="modal-footer"><button class="button primary" type="submit">保存收藏</button></div>
   </form>
-</dialog>
-<dialog id="shot-dashboard-dialog" class="modal shot-dashboard-dialog" aria-labelledby="shot-dashboard-title">
-  <div class="modal-header"><h2 id="shot-dashboard-title">镜头交付看板</h2><button type="button" class="icon-button" id="shot-dashboard-close" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
-  <form id="shot-dashboard-create" class="shot-dashboard-form">
-    <input id="shot-dashboard-code" class="text-field" type="text" placeholder="镜头号，如 SH010" aria-label="镜头号" maxlength="48" required autofocus>
-    <button type="submit" class="button primary">添加镜头</button>
-  </form>
-  <div id="shot-dashboard-list" aria-label="镜头" class="shot-dashboard-list"></div>
-  <div id="shot-dashboard-panel" hidden>
-    <div id="shot-dashboard-references"></div>
-    <div class="shot-dashboard-form">
-      <select id="shot-dashboard-kind" class="text-field" aria-label="关联类型"><option value="scene">C4D 工程</option><option value="preview">当前样片</option></select>
-      <input id="shot-dashboard-query" class="text-field" type="search" placeholder="在资产库搜索要关联的文件" aria-label="搜索要关联的资产">
-    </div>
-    <div id="shot-dashboard-candidates" class="shot-dashboard-candidates" aria-label="匹配资产"></div>
-    <h3>送审版本</h3>
-    <div id="shot-dashboard-versions"></div>
-    <form id="shot-dashboard-lock-form" class="shot-dashboard-form">
-      <input id="shot-dashboard-version" class="text-field" type="text" placeholder="版号，如 V04" aria-label="送审版号" maxlength="48" required>
-      <button id="shot-dashboard-lock" type="submit" class="button subtle" disabled>保存并锁定样片…</button>
-    </form>
-  </div>
-  <p id="shot-dashboard-status" class="modal-description" role="status"></p>
-</dialog>
-<dialog id="asset-inventory-dialog" class="modal asset-inventory-dialog" aria-labelledby="asset-inventory-title">
-  <div class="modal-header"><h2 id="asset-inventory-title">资产清单与标注</h2><button type="button" class="icon-button" data-inventory-close aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
-  <div data-inventory-options>
-    <label class="field-label">操作
-      <select class="text-field" data-inventory-mode autofocus><option value="csv">导出资产清单</option><option value="html">导出离线 HTML 目录</option><option value="import">从表格更新标签、备注或评分</option><option value="favorites">导出收藏为 Markdown</option></select>
-    </label>
-    <div data-inventory-export>
-      <label class="field-label" data-inventory-source-field>导出范围
-        <select class="text-field" data-inventory-source><option value="visible">当前资产结果</option><option value="marked">所选资产</option></select>
-      </label>
-      <div data-inventory-csv-fields>
-        <ul class="asset-inventory-fields" data-inventory-fields aria-label="导出字段与列顺序"></ul>
-        <div class="asset-inventory-inline">
-          <label class="field-label">分隔符
-            <select class="text-field" data-inventory-separator><option value="comma">逗号（CSV）</option><option value="semi">分号（CSV）</option><option value="tab">制表符（TSV）</option></select>
-          </label>
-          <label class="folder-preferences-choice"><input type="checkbox" data-inventory-spreadsheet-safe checked>防止表格将文字识别为公式</label>
-        </div>
-      </div>
-      <div class="asset-inventory-inline" data-inventory-favorite-fields hidden>
-        <label class="folder-preferences-choice"><input type="checkbox" data-inventory-favorite-path>附路径</label>
-        <label class="folder-preferences-choice"><input type="checkbox" data-inventory-favorite-notes>附备注</label>
-      </div>
-      <label class="field-label" data-inventory-path-field>路径格式
-        <select class="text-field" data-inventory-path-mode><option value="absolute">绝对路径</option><option value="relative">相对项目根目录</option></select>
-      </label>
-      <p class="modal-description" data-inventory-html-options hidden>目录页和封面会存到项目根目录下的新文件夹。使用相对链接打开原文件，移动时请保留项目目录结构。</p>
-      <p data-inventory-summary class="modal-description"></p>
-    </div>
-    <div data-inventory-import hidden>
-      <label class="field-label">表格文件 <input type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" data-inventory-file></label>
-      <div data-inventory-maps hidden>
-        <div class="asset-inventory-maps">
-          <label class="field-label">用什么匹配
-            <select class="text-field" data-inventory-match-mode><option value="id">资产编号</option><option value="path">原件路径</option><option value="name">资产名称</option><option value="external">已关联的外部编号</option></select>
-          </label>
-          <label class="field-label">匹配列<select class="text-field" data-inventory-match-column></select></label>
-          <label class="field-label">标签列<select class="text-field" data-inventory-map-tags></select></label>
-          <label class="field-label">备注列<select class="text-field" data-inventory-map-notes></select></label>
-          <label class="field-label">评分列<select class="text-field" data-inventory-map-rating></select></label>
-          <label class="field-label" data-inventory-external-field>记住外部编号列<select class="text-field" data-inventory-external-column></select></label>
-        </div>
-        <div class="asset-inventory-inline">
-          <label class="folder-preferences-choice"><input type="checkbox" data-inventory-clear>空单元格清空相应字段</label>
-          <label class="folder-preferences-choice"><input type="checkbox" data-inventory-unescape>还原 Nexus 导出的防公式前缀</label>
-        </div>
-      </div>
-      <button type="button" class="button subtle" data-inventory-preview-action disabled>预览会更改的资料</button>
-    </div>
-    <div class="asset-inventory-inline">
-      <label class="field-label asset-inventory-root">项目根目录（用于相对路径）<input class="text-field" type="text" data-inventory-root maxlength="4096" spellcheck="false"></label>
-      <button type="button" class="button subtle" data-inventory-pick>选择目录…</button>
-    </div>
-  </div>
-  <div data-inventory-preview hidden>
-    <ul class="asset-inventory-rows" data-inventory-rows aria-label="表格更新预览"></ul>
-    <div class="asset-inventory-inline" data-inventory-pagination>
-      <button type="button" class="button subtle" data-inventory-step="-1">上一页</button>
-      <span data-inventory-page></span>
-      <button type="button" class="button subtle" data-inventory-step="1">下一页</button>
-    </div>
-  </div>
-  <p class="modal-description" data-inventory-status role="status"></p>
-  <div class="modal-footer">
-    <button type="button" class="button subtle" data-inventory-stop hidden>停止剩余更新</button>
-    <button type="button" class="button subtle" data-inventory-open-html hidden>打开目录页</button>
-    <button type="button" class="button primary" data-inventory-apply>导出文件</button>
-  </div>
-</dialog>
-<dialog id="catalog-health-dialog" class="modal catalog-health-dialog" aria-labelledby="catalog-health-title">
-  <div class="modal-header"><h2 id="catalog-health-title">个人库健康检查</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
-  <p id="catalog-health-status" class="modal-description" role="status"></p>
-  <div id="catalog-health-results" hidden></div>
-  <div class="modal-footer">
-    <label class="folder-preferences-choice"><input id="catalog-health-include-paths" type="checkbox">报告包含本机路径</label>
-    <button id="catalog-health-recheck" type="button" class="button subtle">重新检查</button>
-    <button id="catalog-health-export" type="button" class="button primary" disabled>保存报告</button>
-  </div>
 </dialog>
 <dialog id="file-preference-transfer-dialog" class="modal" aria-labelledby="file-preference-transfer-title">
   <div class="modal-header"><h2 id="file-preference-transfer-title">文件夹与标签页设置</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
@@ -1139,26 +1028,6 @@
     <div class="modal-footer"><button type="button" class="button subtle close-modal" autofocus>取消</button><button id="recycle-assets-submit" type="submit" class="button primary">移到回收站</button></div>
   </form>
 </dialog>
-<dialog id="creator-player-dialog" class="modal creator-player-dialog" aria-labelledby="creator-player-title">
-  <header class="creator-player-header">
-    <div class="creator-player-heading">
-      <h2 id="creator-player-title"></h2>
-      <p id="creator-player-meta"></p>
-    </div>
-    <div class="creator-player-actions">
-      <button id="creator-player-page" type="button" class="icon-button creator-player-page" aria-label="在浏览器打开" title="在浏览器打开"><svg aria-hidden="true"><use href="#i-drag-out"/></svg><span>在浏览器打开</span></button>
-      <button id="creator-player-theater" type="button" class="icon-button" aria-label="影院模式" aria-pressed="false" title="影院模式" hidden><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
-      <button type="button" class="icon-button close-modal" aria-label="关闭播放器" title="关闭播放器" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg></button>
-    </div>
-  </header>
-  <div id="creator-player-stage" class="creator-player-stage">
-    <div id="creator-player-view"></div>
-    <div id="creator-player-feedback" class="creator-player-feedback" hidden>
-      <p id="creator-player-status" role="status"></p>
-      <button id="creator-player-retry" type="button" class="button subtle" hidden>重试</button>
-    </div>
-  </div>
-</dialog>
 <dialog id="browser-capture-dialog" class="modal browser-capture-dialog" aria-labelledby="browser-capture-title">
   <div class="modal-header">
     <h2 id="browser-capture-title">网页采集</h2>
@@ -1205,26 +1074,6 @@
     <p id="browser-capture-empty" class="browser-capture-empty">正在读取采集记录…</p>
     <ol id="browser-capture-recent" class="browser-capture-recent"></ol>
   </section>
-</dialog>
-<dialog id="creative-subscription-dialog" class="modal compact-dialog" aria-labelledby="creative-subscription-title">
-  <form id="creative-subscription-form">
-    <div class="modal-header"><h2 id="creative-subscription-title">添加订阅</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
-    <p id="creator-editor-library" class="modal-description">粘贴公开主页或订阅源，Nexus 会自动填写可识别的信息。</p>
-    <label class="field-label" for="creator-url">订阅链接</label>
-    <input id="creator-url" class="text-field" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="粘贴公开主页或 RSS / Atom 链接" required>
-    <p id="creator-profile-status" class="muted" role="status" hidden></p>
-    <label class="field-label" for="creator-name">订阅名称 <span>可修改</span></label>
-    <input id="creator-name" class="text-field" maxlength="120" placeholder="自动识别，也可以手动填写">
-    <label class="field-label" for="creator-feed-url">RSS / Atom 地址 <span>可选</span></label>
-    <input id="creator-feed-url" class="text-field" type="url" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="留空时查找公开订阅源">
-    <p id="creator-form-status" class="team-dialog-status" role="status"></p>
-    <div id="creator-remove-confirm" class="creator-remove-confirm hidden" role="group" aria-label="确认移除订阅">
-      <p id="creator-remove-description">从本机订阅列表移除此创作者？</p>
-      <button id="creator-remove-cancel" type="button" class="button subtle">返回</button>
-      <button id="creator-remove-submit" type="button" class="button danger">确认移除</button>
-    </div>
-    <div class="modal-footer creative-form-actions"><button id="creator-remove" type="button" class="text-button hidden">移除订阅</button><button type="button" class="button subtle close-modal">取消</button><button id="creator-save" type="submit" class="button primary">添加订阅</button></div>
-  </form>
 </dialog>
 <dialog id="import-dialog" class="modal" aria-labelledby="import-title">
   <form id="import-form">
@@ -1319,6 +1168,14 @@
       <p class="import-note">超过上限时优先清理最久未读取的本机缩略图。</p>
       <p id="thumbnail-cache-limit-status" class="import-note" role="status"></p>
     </fieldset>
+    <fieldset id="thumbnail-folder-cache" class="smart-import-section" hidden>
+      <legend>缓存文件夹</legend>
+      <p id="thumbnail-folder-cache-description" class="import-note">所选目录的文件列表和缩略图可在重启后继续使用。「更新索引」会重新读取原目录，包含子文件夹。素材工作区的刷新读取本机缓存。</p>
+      <ul id="thumbnail-folder-cache-list" aria-label="已开启缓存的文件夹"></ul>
+      <p id="thumbnail-folder-cache-empty" class="import-note" hidden>尚未选择缓存文件夹。</p>
+      <button id="thumbnail-folder-cache-add" type="button" class="button subtle">添加文件夹…</button>
+      <p id="thumbnail-folder-cache-status" class="import-note" role="status"></p>
+    </fieldset>
     <div id="thumbnail-progress" class="progress-box hidden" role="status"></div>
     <div class="modal-footer"><button type="button" id="stop-thumbnails" class="button subtle hidden">停止</button><button type="button" id="save-thumbnail-size" class="button subtle">保存尺寸</button><button type="submit" id="generate-thumbnails" class="button primary">批量生成</button></div>
   </form>
@@ -1390,6 +1247,13 @@
   </div>
   <div id="dcc-cards" class="dcc-cards"></div>
   <p id="bridge-sync-status" role="status"></p>
+</dialog>
+<dialog id="file-material-jobs-dialog" class="modal file-material-jobs-dialog" aria-labelledby="file-material-jobs-title">
+  <div class="modal-header">
+    <h2 id="file-material-jobs-title">导入任务</h2>
+    <button type="button" class="icon-button close-modal" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+  <div data-material-job-list></div>
 </dialog>
 <dialog id="about-dialog" class="modal compact-dialog" aria-labelledby="about-title">
   <div class="modal-header"><h2 id="about-title">关于 Nexus</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
@@ -1634,60 +1498,6 @@
     <button id="folder-browser-use" class="button primary" type="button" disabled>使用当前文件夹</button>
   </div>
 </dialog>
-<div id="workspace-switcher" class="workspace-switcher hidden" role="dialog" aria-label="切换工作空间">
-  <div class="workspace-switcher-head">
-    <label class="workspace-switcher-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="workspace-search" placeholder="搜索工作空间…" aria-label="搜索工作空间"></label>
-    <button type="button" id="close-workspace-switcher" class="icon-button" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
-  </div>
-  <div id="workspace-choices" class="workspace-choices" aria-label="工作空间列表"></div>
-  <p class="workspace-switcher-hint">个人库用于本机整理，团队库用于共享素材和协作。 <button type="button" class="text-button" data-workspace-guide="workspace" data-workspace-guide-context="选择工作空间" aria-controls="workspace-guide-dialog" aria-haspopup="dialog">使用场景</button></p>
-  <p id="workspace-switcher-status" role="status"></p>
-  <div id="workspace-switcher-actions" class="workspace-switcher-actions">
-    <button id="import-button" type="button" data-workspace-action="import" aria-haspopup="dialog" aria-controls="import-dialog"><svg aria-hidden="true"><use href="#i-download"/></svg><span id="import-button-label">导入资产</span></button>
-    <button type="button" data-workspace-action="create"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建个人库…</button>
-    <button type="button" data-workspace-action="open"><svg aria-hidden="true"><use href="#i-folder"/></svg>打开其他个人库…</button>
-    <button type="button" data-workspace-action="team"><svg aria-hidden="true"><use href="#i-link"/></svg>创建或加入团队…</button>
-    <button type="button" data-workspace-action="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg>工作空间设置…</button>
-  </div>
-  <form id="workspace-quick-create" class="workspace-quick-create hidden">
-    <label class="field-label" for="workspace-create-name">个人库名称</label>
-    <input type="text" id="workspace-create-name" class="text-field" maxlength="90" required>
-    <p id="workspace-create-location" class="workspace-create-location">选择一个空文件夹存放数据库和缩略图缓存。素材目录可稍后分别导入或链接。</p>
-    <div class="workspace-settings-actions"><button type="button" data-workspace-action="cancel-create" class="button subtle">取消</button><button type="submit" class="button primary" aria-describedby="workspace-create-location">选择数据目录…</button></div>
-  </form>
-</div>
-<dialog id="workspace-dialog" class="modal workspace-dialog" aria-labelledby="workspace-dialog-title">
-  <div class="modal-header"><h2 id="workspace-dialog-title">工作空间设置</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
-  <section class="workspace-settings-row">
-    <div><h3><label for="workspace-opening-view">打开资产库时</label></h3><p>启动 Nexus 或切换资产库时显示的页面。</p></div>
-    <select id="workspace-opening-view" class="text-field"><option value="favorites">我的收藏</option><option value="all">全部资产</option></select>
-  </section>
-  <section class="workspace-settings-row">
-    <h3><label for="creator-work-default-layout">创作者作品默认视图</label></h3>
-    <select id="creator-work-default-layout" class="text-field"><option value="cards">卡片</option><option value="list">列表</option></select>
-  </section>
-  <section class="workspace-settings-row">
-    <div>
-      <h3 id="workspace-current-name">个人工作空间</h3>
-      <p>数据目录 <span id="workspace-current-path"></span></p>
-      <p id="workspace-current-storage" hidden>数据库 <code>nexus.sqlite3</code> · 缩略图缓存 <code>thumbnail-cache</code>、<code>indexed-thumbnails</code></p>
-    </div>
-    <button id="workspace-migrate" type="button" class="button subtle">迁移数据库…</button>
-  </section>
-  <section class="workspace-settings-row">
-    <div><h3>团队工作空间</h3><p>连接团队服务，访问共享资产和元数据。</p></div>
-    <button id="workspace-team" type="button" class="button subtle">团队连接设置</button>
-  </section>
-  <p id="workspace-status" role="status"></p>
-</dialog>
-<dialog id="explorer-index-folder-dialog" class="modal compact-dialog" aria-labelledby="explorer-index-folder-title" aria-describedby="explorer-index-folder-description">
-  <form method="dialog">
-    <div class="modal-header"><h2 id="explorer-index-folder-title">索引此文件夹？</h2></div>
-    <p id="explorer-index-folder-path" class="explorer-index-folder-path"></p>
-    <p id="explorer-index-folder-description" class="modal-description"></p>
-    <div class="modal-footer"><button class="button subtle" value="cancel" autofocus>取消</button><button class="button primary" value="index">索引并打开</button></div>
-  </form>
-</dialog>
 <dialog id="discard-workspace-dialog" class="modal compact-dialog" aria-labelledby="discard-workspace-title">
   <form method="dialog">
     <div class="modal-header"><h2 id="discard-workspace-title">放弃未保存的编辑？</h2></div>
@@ -1727,10 +1537,14 @@
   </form>
 </dialog>
 <dialog id="team-dialog" class="modal">
-  <div class="modal-header"><h2>团队工作空间</h2><button class="icon-button close-modal" title="关闭"><svg><use href="#i-close"/></svg></button></div>
+  <div class="modal-header"><h2>团队设置</h2><button class="icon-button close-modal" title="关闭"><svg><use href="#i-close"/></svg></button></div>
+  <div class="team-dialog-presence" aria-label="团队同步与在线成员">
+      <div id="team-sync-controls" class="team-sync-controls hidden"><span id="team-sync-status" role="status"></span><button id="team-refresh" type="button" class="icon-button" title="立即同步团队" aria-label="立即同步团队"><span aria-hidden="true">↻</span></button></div>
+      <div id="online-members" class="online-avatars hidden" role="group" aria-label="在线团队成员"></div>
+      <button id="team-asset-messages" class="icon-button hidden" type="button" title="团队消息" aria-label="团队消息" aria-haspopup="dialog" aria-controls="team-asset-messages-dialog"><svg aria-hidden="true"><use href="#i-mail"/></svg><span id="team-asset-message-count" aria-live="polite"></span></button>
+  </div>
   <div class="team-workspace-actions">
-    <button id="team-go-personal" class="button subtle">个人资产库</button>
-    <button id="team-open-existing" class="button primary hidden">进入团队</button>
+    <button id="team-open-existing" class="button primary hidden">连接已配置团队</button>
     <button id="team-disconnect" class="button subtle hidden">断开连接</button>
   </div>
   <div class="team-setup-modes" role="group" aria-label="团队入口">
@@ -1790,27 +1604,6 @@
     <p class="team-storage-help">索引和元数据保存在团队服务的数据目录。链接素材时，原件保留在各自的 NAS 共享目录。</p>
     <div class="team-library-heading"><h3>团队素材目录</h3><button id="team-link-directory" class="button subtle" type="button">链接素材目录…</button></div>
     <div id="team-library-list"></div>
-    <section class="team-form team-thumbnail-storage" aria-labelledby="team-thumbnail-storage-title">
-      <h3 id="team-thumbnail-storage-title">团队共享缩略图缓存</h3>
-      <p id="team-thumbnail-cache-help" class="team-storage-help"></p>
-      <div class="team-thumbnail-storage-row">
-        <div class="team-thumbnail-cache-locations">
-          <p id="team-thumbnail-cache-path" dir="ltr" hidden></p>
-          <div class="team-thumbnail-cache-caption">
-            <span>本机默认缓存</span>
-            <small id="team-thumbnail-cache-local-usage" role="status"></small>
-          </div>
-          <bdi id="team-thumbnail-cache-local-path" dir="ltr"></bdi>
-        </div>
-        <div class="team-library-actions">
-          <button id="team-thumbnail-cache-pick" type="button" class="button subtle">选择文件夹…</button>
-          <button id="team-thumbnail-cache-reset" type="button" class="button subtle hidden">恢复默认</button>
-          <button id="team-thumbnail-cache-trust" type="button" class="button subtle hidden">允许此共享路径</button>
-        </div>
-      </div>
-      <p id="team-thumbnail-cache-mode" class="team-storage-help"></p>
-      <p id="team-thumbnail-cache-status" class="team-dialog-status" role="status"></p>
-    </section>
     <form id="team-publish-form" class="team-form hidden">
       <h3>发布团队库</h3>
       <label class="field-label" for="team-publish-name">资产库名称</label>
@@ -1820,6 +1613,28 @@
       <p id="team-publish-progress" class="modal-description" role="status">发布相对路径和元数据，素材保留在共享目录。</p>
       <div class="team-workspace-actions"><button id="team-publish-save" class="button primary">扫描并发布</button></div>
     </form>
+  </section>
+  <section id="team-thumbnail-cache-settings" class="team-form team-thumbnail-storage hidden" aria-labelledby="team-thumbnail-storage-title">
+    <h3 id="team-thumbnail-storage-title">团队共享缩略图缓存</h3>
+    <p id="team-thumbnail-cache-help" class="team-storage-help"></p>
+    <div class="team-thumbnail-storage-row">
+      <div class="team-thumbnail-cache-locations">
+        <p id="team-thumbnail-cache-path" dir="ltr" hidden></p>
+        <div class="team-thumbnail-cache-caption">
+          <span>本机默认缓存</span>
+          <small id="team-thumbnail-cache-local-usage" role="status"></small>
+        </div>
+        <bdi id="team-thumbnail-cache-local-path" dir="ltr"></bdi>
+      </div>
+      <div class="team-library-actions">
+        <button id="team-thumbnail-cache-pick" type="button" class="button subtle">选择文件夹…</button>
+        <button id="team-thumbnail-cache-reset" type="button" class="button subtle hidden">恢复默认</button>
+        <button id="team-thumbnail-cache-trust" type="button" class="button subtle hidden">允许此共享路径</button>
+      </div>
+    </div>
+    <p id="team-thumbnail-cache-mode" class="team-storage-help"></p>
+    <p id="team-thumbnail-cache-status" class="team-dialog-status" role="status"></p>
+    <button id="team-folder-list-cache-settings" type="button" class="text-button" aria-haspopup="dialog" aria-controls="thumbnail-dialog">管理文件列表缓存</button>
   </section>
   <p id="team-dialog-status" class="team-dialog-status" role="status"></p>
 </dialog>

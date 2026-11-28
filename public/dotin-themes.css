@@ -63,10 +63,7 @@ html:not([data-theme]) :is(.top-tools-panel, .asset-filter-panel, .asset-menu, .
 }
 
 html:not([data-theme]) :is(.nav-item, .icon-button, .folder-toggle, .sidebar-dock-tab, .asset-filter-trigger,
-  .asset-filter-option, .asset-menu button, .workspace-choice, .workspace-switcher-actions button, .folder-browser-row):hover,
-html:not([data-theme]) .browser-site-card :is(.browser-site, .browser-site-action):hover {
-  background-color: var(--workspace-hover);
-}
+  .asset-filter-option, .asset-menu button, .folder-browser-row):hover,
 
 html:not([data-theme]) :is(.nav-item.active, .tag-filter.active, .workspace-tab[data-active],
   .type-tabs button[aria-pressed="true"], .sidebar-dock-tab[aria-selected="true"], .view-switch .active,
@@ -85,7 +82,7 @@ html:not([data-theme]) :is(.folder-children, .tag-children, .metadata, .send-pan
   border-color: var(--line);
 }
 
-html:not([data-theme]) :is(.text-button, .reveal-button, .workspace-choice-current) { color: var(--accent); }
+html:not([data-theme]) :is(.text-button, .reveal-button) { color: var(--accent); }
 html:not([data-theme]) :is(.primary:not(.danger), .card-check[aria-pressed="true"]) { color: #17242e; }
 html:not([data-theme]) input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
 
@@ -101,7 +98,6 @@ html:not([data-theme]) .asset-card:is(.selected, .checked) {
 
 html:not([data-theme]) .asset-card.checked { background-color: var(--accent-dark); }
 html:not([data-theme]) .asset-card:hover { border-color: var(--accent); }
-html:not([data-theme]) .whiteboard-shell { background-color: var(--bg); }
 
 html[data-theme="dotin-light"] {
   color-scheme: light;
@@ -207,7 +203,7 @@ html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.nav-count, .
 
 html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.nav-count, .tag-filter, .asset-tags span, .asset-search) { color: var(--muted); }
 
-html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.icon-button, .nav-item, .folder-toggle, .folder-browser-row, .workspace-choice, .workspace-switcher-actions button, .sidebar-dock-tab, .asset-filter-trigger, .asset-filter-option, .asset-menu button, .asset-quick-toggle, .browser-site-card .browser-site, .browser-site-card .browser-site-action):is(:hover, :focus-visible) {
+html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.icon-button, .nav-item, .folder-toggle, .folder-browser-row, .sidebar-dock-tab, .asset-filter-trigger, .asset-filter-option, .asset-menu button, .asset-quick-toggle):is(:hover, :focus-visible) {
   background-color: var(--dotin-hover);
   color: var(--text);
 }
@@ -222,7 +218,7 @@ html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.folder-child
 
 html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.workspace-panel-toggle, .workspace-folder-button, .asset-search-toggle, .asset-filter-mark, .asset-title-row .icon-button, .asset-quick-toggle) { border-color: var(--dotin-control-line); }
 
-html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.text-button, .reveal-button, .workspace-choice-current, #workspace-status) { color: var(--accent); }
+html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.text-button, .reveal-button) { color: var(--accent); }
 
 html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) .breadcrumb button { color: var(--muted); }
 html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) .breadcrumb button:hover { color: var(--accent); }
@@ -259,7 +255,7 @@ html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.primary, .ca
   filter: none;
 }
 
-html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.top-tools-panel, .workspace-switcher, .asset-menu, .asset-filter-panel, .online-avatar-details) {
+html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.top-tools-panel, .asset-menu, .asset-filter-panel, .online-avatar-details) {
   background-color: var(--panel);
   border-color: var(--dotin-control-line);
   color: var(--text);
@@ -354,7 +350,7 @@ html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.toast:not(.e
   color: var(--text);
 }
 
-html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.workspace-choice-icon, .dcc-logo, .creator-mark, .team-profile-avatar, .browser-site-mark) {
+html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.dcc-logo, .team-profile-avatar) {
   background: var(--accent-dark);
   border-color: var(--line);
   color: var(--accent);
@@ -376,19 +372,9 @@ html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.creator-play
 
 html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) .quick-video-buffered > span { background: var(--dotin-control-line); }
 
-html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.browser-site-confirm p, .browser-capture-feedback[data-error="true"], [data-state="failed"] .browser-capture-state, .workspace-search-error, #browser-site-form-status, #browser-site-remove, #browser-site-confirm-remove) { color: var(--dotin-danger); }
+html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) :is(.browser-capture-feedback[data-error="true"], [data-state="failed"] .browser-capture-state, .workspace-search-error) { color: var(--dotin-danger); }
 
-html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) #browser-site-save {
-  background: var(--dotin-red);
-  border-color: var(--dotin-red);
-  color: var(--dotin-on-red);
-}
 
-html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) #browser-site-save:hover:not(:disabled) {
-  background: var(--dotin-red-hover);
-  border-color: var(--dotin-red-hover);
-  filter: none;
-}
 
 html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) #selection-marquee {
   border-color: var(--dotin-focus);
@@ -408,4 +394,3 @@ html:is([data-theme="dotin-light"], [data-theme="dotin-dark"]) .workspace-home-c
 /* Semantic colors with sufficient contrast on the lighter surfaces. */
 html[data-theme="dotin-light"] .card-favorite.is-favorite svg,
 html[data-theme="dotin-light"] #detail-favorite.is-favorite svg { color: #8b550b; fill: #f4b95b; }
-html[data-theme="dotin-light"] .whiteboard-item[data-kind="text"] { color: color-mix(in srgb, var(--board-fill) 35%, #171717); }

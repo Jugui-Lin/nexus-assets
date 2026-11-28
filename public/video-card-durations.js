@@ -14,7 +14,7 @@ export function initVideoCardDurations({grid, scope, lookup, measure, onDuration
   });
 
   function identify(badge) {
-    const asset = lookup(badge.dataset.videoDuration);
+    const asset = lookup(badge.dataset.videoDuration,badge);
     if (!asset) return null;
     const key = JSON.stringify([scope(), asset.id, asset.path, asset.modified, asset.size]);
     return {asset, key};

@@ -1,5 +1,6 @@
 const widthKey = 'nexus-file-sidebar-width-v1';
 const widthProperty = '--explorer-sidebar-width';
+const dockHeightKey = 'nexus-file-asset-dock-height-v1';
 const minimum = 128;
 const maximum = 480;
 
@@ -34,11 +35,126 @@ export function createExplorerSidebarWidth(storage = localStorage) {
   };
 }
 
+function initAssetDockHeight(root) {
+  const divider = root.querySelector('[data-explorer-dock-divider]');
+  const dock = root.querySelector('#file-asset-dock');
+  const column = dock.parentElement;
+  const view = root.ownerDocument.defaultView;
+  const defaultMax = Number.parseFloat(view.getComputedStyle(root.ownerDocument.documentElement).fontSize) * 24;
+  let preferred = null;
+  let drag;
+  try {
+    const saved = Number(view.localStorage.getItem(dockHeightKey));
+    if (saved > 0 && saved < 1) preferred = saved;
+  } catch {}
+
+  function bounds() {
+    const available = column.clientHeight - divider.offsetHeight;
+    const min = Math.min(96,Math.floor(available / 2));
+    return {available,min,max:available - min};
+  }
+
+  function render() {
+    if (dock.hidden) return;
+    const {available,min,max} = bounds();
+    if (available <= 0) return;
+    const requested = preferred === null ? Math.min(available * .44,defaultMax) : available * preferred;
+    const height = Math.max(min,Math.min(max,Math.round(requested)));
+    dock.style.setProperty('--file-asset-dock-height',height + 'px');
+    divider.setAttribute('aria-valuemin',String(min));
+    divider.setAttribute('aria-valuemax',String(max));
+    divider.setAttribute('aria-valuenow',String(height));
+    divider.setAttribute('aria-valuetext',height + ' 像素');
+  }
+
+  function setHeight(height) {
+    const {available,min,max} = bounds();
+    if (available <= 0) return;
+    preferred = Math.max(min,Math.min(max,height)) / available;
+    render();
+  }
+
+  function persist() {
+    try {
+      if (preferred === null) view.localStorage.removeItem(dockHeightKey);
+      else view.localStorage.setItem(dockHeightKey,String(preferred));
+    } catch {}
+  }
+
+  function finish(cancel = false) {
+    if (!drag) return;
+    const {pointer,previous} = drag;
+    drag = null;
+    divider.removeAttribute('data-resizing');
+    if (divider.hasPointerCapture(pointer)) divider.releasePointerCapture(pointer);
+    if (cancel) {
+      preferred = previous;
+      render();
+    } else persist();
+  }
+
+  divider.addEventListener('pointerdown',event => {
+    if (event.button !== 0 || drag || dock.hidden) return;
+    event.preventDefault();
+    for (const animation of dock.getAnimations()) animation.finish();
+    divider.focus({preventScroll:true});
+    divider.setPointerCapture(event.pointerId);
+    drag = {pointer:event.pointerId,y:event.clientY,start:dock.offsetHeight,previous:preferred};
+    divider.setAttribute('data-resizing','');
+  });
+  divider.addEventListener('pointermove',event => {
+    if (drag?.pointer !== event.pointerId) return;
+    if (event.pointerType === 'mouse' && !event.buttons) finish();
+    else setHeight(drag.start + drag.y - event.clientY);
+  });
+  divider.addEventListener('pointerup',event => { if (drag?.pointer === event.pointerId) finish(); });
+  for (const type of ['pointercancel','lostpointercapture']) {
+    divider.addEventListener(type,event => { if (drag?.pointer === event.pointerId) finish(true); });
+  }
+  view.addEventListener('blur',() => finish());
+
+  function reset() {
+    preferred = null;
+    render();
+    persist();
+  }
+
+  divider.addEventListener('dblclick',reset);
+  divider.addEventListener('keydown',event => {
+    if (event.key === 'Escape' && drag) {
+      event.preventDefault();
+      finish(true);
+      return;
+    }
+    if (event.key === 'Backspace') {
+      event.preventDefault();
+      reset();
+      return;
+    }
+    const {min,max} = bounds();
+    const height = Number(divider.getAttribute('aria-valuenow')) || dock.offsetHeight;
+    const step = event.ctrlKey ? 1 : event.shiftKey ? 48 : 16;
+    const next = {ArrowUp:height + step,ArrowDown:height - step,Home:min,End:max}[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    setHeight(next);
+    persist();
+  });
+
+  new view.ResizeObserver(render).observe(column);
+  new view.MutationObserver(() => {
+    if (dock.hidden) finish();
+    else render();
+  }).observe(dock,{attributes:true,attributeFilter:['hidden']});
+  render();
+}
+
 export function initExplorerSidebar(root,sharedWidth = createExplorerSidebarWidth()) {
   const body = root.querySelector('.local-explorer-body');
   const sidebar = root.querySelector('.local-explorer-sidebar');
   const divider = root.querySelector('[data-explorer-sidebar-divider]');
   const owner = root.ownerDocument;
+  initAssetDockHeight(root);
   let drag;
   function render() {
     const {min,max} = sharedWidth.bounds();

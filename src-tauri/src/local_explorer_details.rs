@@ -2,15 +2,20 @@ use crate::{folder_browser, local_explorer::validate_file_path};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
+    fs,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const MAX_DETAIL_PATHS: usize = 50;
 const MAX_DETAIL_COLUMNS: usize = 32;
 const MAX_PATH_LENGTH: usize = 32_768;
 const DETAIL_TIMEOUT: Duration = Duration::from_secs(5);
+const HOVER_CHILD_LIMIT: usize = 4;
+const HOVER_ENTRY_LIMIT: usize = 2_500;
+const HOVER_WORK_BUDGET: Duration = Duration::from_millis(850);
+static HOVER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 static DETAIL_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Serialize)]
@@ -35,6 +40,124 @@ pub(crate) async fn local_explorer_entry_details(
         Ok(read_details(paths, &columns, cancelled))
     })
     .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FolderHoverDetails {
+    size: Option<u64>,
+    folders: Vec<String>,
+    files: Vec<String>,
+    more_folders: bool,
+    more_files: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn local_explorer_hover_details(
+    path: String,
+    include_hidden: bool,
+) -> Result<FolderHoverDetails, String> {
+    let directory = Path::new(&path);
+    if path.len() > MAX_PATH_LENGTH {
+        return Err("文件夹路径过长".into());
+    }
+    validate_file_path(directory)?;
+    folder_browser::read_with_slots(
+        &HOVER_SLOTS,
+        Duration::from_millis(1500),
+        move |cancelled| read_folder_hover(Path::new(&path), include_hidden, cancelled),
+    )
+    .await
+}
+
+fn read_folder_hover(
+    root: &Path,
+    _include_hidden: bool,
+    cancelled: &AtomicBool,
+) -> Result<FolderHoverDetails, String> {
+    let metadata = fs::symlink_metadata(root).map_err(|error| error.to_string())?;
+    if !metadata.is_dir() || is_directory_link(&metadata) {
+        return Err("此位置无法读取文件夹信息".into());
+    }
+    let mut details = FolderHoverDetails {
+        size: Some(0),
+        folders: Vec::new(),
+        files: Vec::new(),
+        more_folders: false,
+        more_files: false,
+    };
+    let started = Instant::now();
+    let mut directories = vec![root.to_path_buf()];
+    let mut visited = 0;
+    'scan: while let Some(directory) = directories.pop() {
+        if cancelled.load(Ordering::Acquire) || started.elapsed() >= HOVER_WORK_BUDGET {
+            details.size = None;
+            break;
+        }
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if directory == root => return Err(error.to_string()),
+            Err(_) => {
+                details.size = None;
+                continue;
+            }
+        };
+        for entry in entries {
+            if visited >= HOVER_ENTRY_LIMIT
+                || cancelled.load(Ordering::Acquire)
+                || started.elapsed() >= HOVER_WORK_BUDGET
+            {
+                details.size = None;
+                break 'scan;
+            }
+            visited += 1;
+            let Ok((entry, metadata)) =
+                entry.and_then(|entry| entry.metadata().map(|metadata| (entry, metadata)))
+            else {
+                details.size = None;
+                continue;
+            };
+            #[cfg(windows)]
+            let visible = crate::local_explorer::visible_windows_entry(&metadata, _include_hidden);
+            #[cfg(not(windows))]
+            let visible = true;
+            if directory == root && visible {
+                let (names, more) = if metadata.is_dir() {
+                    (&mut details.folders, &mut details.more_folders)
+                } else {
+                    (&mut details.files, &mut details.more_files)
+                };
+                if names.len() < HOVER_CHILD_LIMIT {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                } else {
+                    *more = true;
+                }
+            }
+            if metadata.is_dir() && !is_directory_link(&metadata) {
+                directories.push(entry.path());
+            } else if metadata.is_file() {
+                details.size = details
+                    .size
+                    .and_then(|size| size.checked_add(metadata.len()));
+            }
+        }
+    }
+    details.folders.sort_unstable();
+    details.files.sort_unstable();
+    Ok(details)
+}
+
+fn is_directory_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 fn read_details(

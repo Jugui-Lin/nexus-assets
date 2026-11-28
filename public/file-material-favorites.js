@@ -1,0 +1,393 @@
+import {matchFolderAddress} from './folder-address.js';
+import {fileMaterialPathKey} from './file-material-ratings.js';
+
+const thumbnailSizes = {small:128,medium:256,large:384,'extra-large':512};
+const star = '收藏';
+const syncInterval = 60_000;
+const retryInterval = 10_000;
+
+function normalizeFavorite(record,shared) {
+  const path = matchFolderAddress(record?.path,[])?.path || null;
+  const id = typeof record?.id === 'string' && record.id;
+  const key = fileMaterialPathKey(record?.canonicalPath) || fileMaterialPathKey(path) || (id && 'legacy:'+id);
+  if (!key || !path && (shared || !id)) return null;
+  const basename = path?.split(/[\\/]/).at(-1);
+  const ext = basename?.lastIndexOf('.') > 0 ? basename.slice(basename.lastIndexOf('.') + 1) : '';
+  return {...record,path,key,shared,favorite:true,name:record.name || basename || '未命名素材',
+    ext:String(record.ext || ext).slice(0,12).toLowerCase()};
+}
+
+function mergeFavorites(snapshot,legacy) {
+  const entries = new Map();
+  for (const record of legacy) {
+    const entry = normalizeFavorite(record,false);
+    if (entry && !entries.has(entry.key)) entries.set(entry.key,entry);
+  }
+  for (const record of snapshot?.files || []) {
+    if (!record.favorite) continue;
+    const entry = normalizeFavorite(record,true);
+    if (!entry) continue;
+    const indexed = entries.get(entry.key);
+    entries.set(entry.key,indexed ? {...indexed,...entry,id:indexed.id,legacyId:indexed.id} : entry);
+  }
+  return [...entries.values()];
+}
+
+export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbnail,openEntry,removeFavorite,
+  onBack,onCount = () => {},onSelectionChange = () => {},notify = () => {}}) {
+  const doc = host.ownerDocument;
+  const create = (tag,className,label) => {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    if (label) node.textContent = label;
+    return node;
+  };
+  function svg(name) {
+    const node = doc.createElementNS('http://www.w3.org/2000/svg','svg');
+    const use = doc.createElementNS(node.namespaceURI,'use');
+    use.setAttribute('href','#i-'+name);
+    node.setAttribute('aria-hidden','true');
+    node.append(use);
+    return node;
+  }
+  function button(className,label,icon) {
+    const node = create('button',className);
+    node.type = 'button';
+    node.setAttribute('aria-label',label);
+    node.title = label;
+    if (icon) node.append(svg(icon));
+    return node;
+  }
+
+  host.classList.add('file-material-favorites');
+  host.setAttribute('aria-label',star);
+  host.hidden = true;
+  const bar = create('header','file-material-favorites-heading');
+  if (onBack) {
+    const back = button('icon-button','返回当前文件夹','arrow');
+    back.addEventListener('click',onBack);
+    bar.append(back);
+  }
+  bar.append(create('h2','',star));
+  const count = create('span','file-material-favorites-count');
+  count.setAttribute('aria-live','polite');
+  bar.append(count);
+  const status = create('p','file-material-favorites-status');
+  status.setAttribute('role','status');
+  const grid = create('div','file-material-favorites-grid');
+  grid.setAttribute('role','list');
+  host.append(bar,status,grid);
+
+  let visible = false;
+  let search = '';
+  let currentSize = 'medium';
+  let legacy = [];
+  let scope;
+  let loadRequest;
+  let organizerRequest;
+  let organizerUnavailable = false;
+  let syncAfter = 0;
+  let remoteLoaded = false;
+  let failed = false;
+  let loadVersion = 0;
+  let pendingMessage = false;
+  let pendingTimer;
+  let renderVersion = 0;
+  let renderedCards;
+  let queued = [];
+  let active = 0;
+  let previews = new AbortController();
+  let visibleEntries = [];
+  let facetEntries = [];
+  let facetSignature;
+  let filter;
+  let compare;
+  let previousCount = null;
+  let selectedEntry = null;
+  let cards = new Map();
+  const cardEntries = new WeakMap();
+  const observer = new IntersectionObserver(entries => {
+    for (const item of entries) if (item.isIntersecting) {
+      observer.unobserve(item.target);
+      const preview = pending.get(item.target);
+      if (preview) queued.push(preview);
+    }
+    pump();
+  },{root:host,rootMargin:'120px'});
+  const pending = new WeakMap();
+  const thumbnailCache = new Map();
+  const entryChanges = new EventTarget();
+
+  function previewKey(entry,size) {
+    return JSON.stringify([entry.key,entry.id,entry.modified,size]);
+  }
+
+  function remember(key,url) {
+    thumbnailCache.set(key,url);
+    if (thumbnailCache.size > 160) thumbnailCache.delete(thumbnailCache.keys().next().value);
+  }
+  function imageInto(target,url) {
+    if (!url) return;
+    const image = create('img');
+    image.alt = '';
+    image.decoding = 'async';
+    image.addEventListener('load',() => { target.dataset.hasThumbnail = ''; },{once:true});
+    image.addEventListener('error',() => { image.remove(); delete target.dataset.hasThumbnail; },{once:true});
+    image.src = url;
+    target.append(image);
+  }
+  function pump() {
+    while (visible && readThumbnail && active < 3 && queued.length) {
+      const {entry,target,version,size} = queued.shift();
+      if (!target.isConnected || version !== renderVersion) continue;
+      const key = previewKey(entry,size);
+      if (thumbnailCache.has(key)) {
+        imageInto(target,thumbnailCache.get(key));
+        continue;
+      }
+      const {signal} = previews;
+      active++;
+      Promise.resolve().then(() => signal.aborted ? null : readThumbnail(entry,{size,signal}))
+        .then(value => {
+          const url = typeof value === 'string' ? value : value?.url;
+          if (signal.aborted || !visible || version !== renderVersion) return;
+          if (url) remember(key,url);
+          imageInto(target,url);
+        }).catch(() => {}).finally(() => {
+          active--;
+          pump();
+        });
+    }
+  }
+  function select(entry) {
+    const previous = selectedEntry;
+    selectedEntry = entry;
+    for (const current of [previous,entry]) {
+      if (!current) continue;
+      const card = cards.get(current.key);
+      const selected = current.key === entry?.key;
+      card?.toggleAttribute('data-selected',selected);
+      card?.querySelector('.file-material-favorite-trigger').setAttribute('aria-pressed',String(selected));
+    }
+    if (previous?.key !== entry?.key || previous?.path !== entry?.path ||
+        previous?.id !== entry?.id || previous?.shared !== entry?.shared) onSelectionChange(entry);
+  }
+  function activate(entry) {
+    select(entry);
+    Promise.resolve().then(() => openEntry(entry)).catch(handleError);
+  }
+  function render() {
+    if (!visible) return;
+    const snapshot = organizer.getSnapshot();
+    const entries = mergeFavorites(snapshot,legacy);
+    const incomplete = Boolean(loadRequest || organizerRequest || failed || scope?.configured && organizerUnavailable);
+    const total = entries.length || (incomplete ? undefined : 0);
+    if (total !== previousCount) {
+      previousCount = total;
+      onCount(previousCount);
+    }
+    facetEntries = search ? entries.filter(entry => {
+      const text = [entry.name,entry.path,entry.ext,...(entry.tags || [])].join(' ').toLowerCase();
+      return search.split(/\s+/).every(term => text.includes(term));
+    }) : entries;
+    const nextFacetSignature = JSON.stringify(facetEntries);
+    if (nextFacetSignature !== facetSignature) {
+      facetSignature = nextFacetSignature;
+      entryChanges.dispatchEvent(new Event('change'));
+    }
+    visibleEntries = facetEntries.slice();
+    if (filter) visibleEntries = visibleEntries.filter(filter);
+    if (compare) visibleEntries.sort(compare);
+    count.hidden = total === undefined;
+    count.textContent = count.hidden ? '' : visibleEntries.length+' 项';
+    const syncing = Boolean(loadRequest || organizerRequest);
+    status.hidden = visibleEntries.length > 0 || (total === undefined && syncing && !pendingMessage);
+    status.textContent = total === undefined ? syncing ? '正在同步收藏…' : '收藏暂时无法同步'
+      : entries.length ? '没有匹配的收藏' : '暂无收藏';
+    const size = thumbnailSizes[currentSize];
+    const nextCards = JSON.stringify([size,visibleEntries]);
+    if (nextCards === renderedCards) return;
+    renderedCards = nextCards;
+    observer.disconnect();
+    previews.abort();
+    previews = new AbortController();
+    queued = [];
+    const version = ++renderVersion;
+    const content = doc.createDocumentFragment();
+    cards = new Map();
+    for (const entry of visibleEntries) {
+      const card = create('article','file-material-favorite');
+      card.setAttribute('role','listitem');
+      card.dataset.favoriteKey = entry.key;
+      if (entry.path) card.dataset.favoritePath = entry.path;
+      cards.set(entry.key,card);
+      cardEntries.set(card,entry);
+      const open = button('file-material-favorite-trigger','选择 '+entry.name);
+      open.setAttribute('aria-pressed','false');
+      open.title = entry.path || entry.name;
+      const preview = create('span','file-material-favorite-preview');
+      preview.append(svg('stack'));
+      if (entry.ext) preview.append(create('small','file-material-favorite-format',entry.ext.toUpperCase()));
+      const caption = create('span','file-material-favorite-caption');
+      const name = create('span','file-material-favorite-name',entry.name);
+      const directory = entry.path?.replace(/[\\/][^\\/]+$/,'') || '文件位置未挂载';
+      const location = create('small','file-material-favorite-location',directory);
+      location.title = directory;
+      caption.append(name,location);
+      open.append(preview,caption);
+      open.addEventListener('click',() => select(entry));
+      open.addEventListener('dblclick',() => activate(entry));
+      open.addEventListener('keydown',event => {
+        if (!['Enter',' '].includes(event.key) || event.repeat) return;
+        event.preventDefault();
+        event.stopPropagation();
+        activate(entry);
+      });
+      card.append(open);
+      const favorite = entry.shared && removeFavorite
+        ? button('file-material-favorite-star','取消收藏 '+entry.name,'star')
+        : create('span','file-material-favorite-star');
+      if (favorite.tagName === 'BUTTON') favorite.addEventListener('click',async () => {
+        favorite.disabled = true;
+        try { await removeFavorite(entry); }
+        catch (error) { handleError(error); }
+        finally { favorite.disabled = false; }
+      });
+      else favorite.append(svg('star'));
+      card.append(favorite);
+      const launch = button('file-material-favorite-open','打开 '+entry.name,'drag-out');
+      launch.addEventListener('click',() => activate(entry));
+      card.append(launch);
+      content.append(card);
+      if (readThumbnail) {
+        const url = thumbnailCache.get(previewKey(entry,size));
+        if (url) imageInto(preview,url);
+        else pending.set(preview,{target:preview,entry,version,size});
+      }
+    }
+    grid.replaceChildren(content);
+    select(visibleEntries.find(entry => entry.key === selectedEntry?.key) || null);
+    for (const preview of grid.querySelectorAll('.file-material-favorite-preview'))
+      if (pending.has(preview)) observer.observe(preview);
+  }
+  function handleError(error) {
+    notify(String(error?.message || error || '无法打开收藏'),true);
+  }
+  function warmOrganizer() {
+    if (organizer.getSnapshot() || !organizer.refresh || organizerRequest) return;
+    const version = loadVersion;
+    organizerRequest = Promise.resolve().then(() => organizer.refresh()).catch(() => {}).finally(() => {
+      if (version !== loadVersion) return;
+      organizerRequest = undefined;
+      organizerUnavailable = !organizer.getSnapshot();
+      render();
+    });
+  }
+  function refresh() {
+    if (!loadLegacy || loadRequest || Date.now() < syncAfter) return;
+    const version = loadVersion;
+    failed = false;
+    loadRequest = Promise.resolve().then(async () => {
+      const local = await loadLegacy({refresh:false});
+      if (version !== loadVersion) return;
+      const sameScope = scope && scope.configured === local.configured &&
+        scope.teamId === local.teamId && scope.memberId === local.memberId;
+      scope = {configured:local.configured,teamId:local.teamId,memberId:local.memberId};
+      if (!sameScope) remoteLoaded = false;
+      if (!remoteLoaded) legacy = local.entries;
+      render();
+      if (!scope.configured) return;
+      const remote = await loadLegacy({refresh:true,teamId:scope.teamId,memberId:scope.memberId});
+      if (version !== loadVersion) return;
+      scope = {configured:remote.configured,teamId:remote.teamId,memberId:remote.memberId};
+      legacy = remote.entries;
+      remoteLoaded = true;
+    }).catch(() => {
+      if (version === loadVersion) failed = true;
+    }).finally(() => {
+      if (version !== loadVersion) return;
+      syncAfter = Date.now() + (failed ? retryInterval : syncInterval);
+      loadRequest = undefined;
+      render();
+    });
+  }
+  organizer.subscribe(() => {
+    if (organizer.getSnapshot()) organizerUnavailable = false;
+    if (visible) render();
+  });
+  return {
+    reset() {
+      loadVersion++;
+      scope = loadRequest = organizerRequest = undefined;
+      organizerUnavailable = failed = remoteLoaded = false;
+      legacy = [];
+      syncAfter = 0;
+      thumbnailCache.clear();
+      renderedCards = undefined;
+      select(null);
+      if (visible) {
+        warmOrganizer();
+        refresh();
+        render();
+      } else {
+        previousCount = null;
+        onCount(undefined);
+      }
+    },
+    setVisible(next) {
+      if (visible === next) return;
+      visible = next;
+      host.hidden = !next;
+      if (visible) {
+        pendingMessage = false;
+        pendingTimer = setTimeout(() => {
+          pendingMessage = true;
+          render();
+        },300);
+        warmOrganizer();
+        refresh();
+        render();
+      } else {
+        clearTimeout(pendingTimer);
+        renderVersion++;
+        renderedCards = undefined;
+        observer.disconnect();
+        previews.abort();
+        queued = [];
+        select(null);
+      }
+    },
+    isVisible() { return visible; },
+    getSelectedEntry() { return visible ? selectedEntry : null; },
+    entryForElement(element) {
+      return visible ? cardEntries.get(element?.closest?.('[data-favorite-key]')) || null : null;
+    },
+    getVisibleEntries() { return visible ? visibleEntries.slice() : []; },
+    getFacetEntries() { return visible ? facetEntries.slice() : []; },
+    subscribeEntries(listener) {
+      entryChanges.addEventListener('change',listener);
+      return () => entryChanges.removeEventListener('change',listener);
+    },
+    setSearch(query) {
+      const next = query.trim().toLowerCase();
+      if (next !== search) {
+        search = next;
+        render();
+      }
+    },
+    setFilter(predicate,sort) {
+      filter = predicate;
+      compare = sort;
+      render();
+    },
+    setDisplay({view,size,fit} = {}) {
+      if (view) host.dataset.favoriteView = view;
+      if (fit) host.dataset.favoriteFit = fit;
+      if (size && size !== currentSize && thumbnailSizes[size]) {
+        currentSize = size;
+        host.dataset.favoriteSize = size;
+        render();
+      }
+    },
+  };
+}

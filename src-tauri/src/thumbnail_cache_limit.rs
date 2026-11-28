@@ -1,7 +1,184 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 use tauri::State;
 
-use crate::AppState;
+use crate::{
+    folder_deletion::is_link,
+    local_explorer::{material_cache_usage, validate_file_path},
+    workspace_data::workspace_data_directory,
+    AppState,
+};
+
+pub(super) const FOLDER_CACHE: &str = "explorer-folder-thumbnail-cache";
+const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FolderUsage {
+    path: String,
+    used_bytes: u64,
+    listing_bytes: u64,
+    complete: bool,
+}
+
+fn hash_name(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn record_name(name: &OsStr, indexed: bool) -> bool {
+    let Some((key, extension)) = name.to_str().and_then(|name| name.rsplit_once('.')) else {
+        return false;
+    };
+    hash_name(key)
+        && if indexed {
+            extension == "preview"
+        } else {
+            matches!(extension, "png" | "svg" | "webp" | "video-size")
+        }
+}
+
+pub(super) fn folder_cache_directory(
+    root: &Path,
+    folder: &str,
+    create: bool,
+) -> Result<Option<PathBuf>, String> {
+    let source = Path::new(folder);
+    validate_file_path(source)?;
+    let key = nexus_core::clean_path(source);
+    #[cfg(windows)]
+    let key = key.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    #[cfg(not(windows))]
+    let key = key.trim_end_matches('/');
+    let hash: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    workspace_data_directory(root, &[FOLDER_CACHE, &hash], create)
+}
+
+fn for_each_entry(
+    path: &Path,
+    complete: &mut bool,
+    mut visit: impl FnMut(fs::DirEntry, &mut bool),
+) {
+    match fs::read_dir(path) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => visit(entry, complete),
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(_) => *complete = false,
+                }
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => *complete = false,
+    }
+}
+
+fn folder_records(path: &Path, complete: &mut bool, mut visit: impl FnMut(&Path, u64, &mut bool)) {
+    for_each_entry(path, complete, |entry, complete| {
+        if !record_name(&entry.file_name(), false) {
+            return;
+        }
+        let path = entry.path();
+        match fs::symlink_metadata(&path) {
+            Ok(meta)
+                if meta.is_file()
+                    && !is_link(&meta)
+                    && (1..=MAX_RECORD_BYTES).contains(&meta.len()) =>
+            {
+                visit(&path, meta.len(), complete);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => *complete = false,
+        }
+    });
+}
+
+fn folder_usage(root: &Path, path: String, clear: bool) -> FolderUsage {
+    let mut usage = FolderUsage {
+        path,
+        used_bytes: 0,
+        listing_bytes: 0,
+        complete: true,
+    };
+    match material_cache_usage(root, &usage.path, clear) {
+        Ok(bytes) => usage.listing_bytes = bytes,
+        Err(_) => usage.complete = false,
+    }
+    let directory = match folder_cache_directory(root, &usage.path, false) {
+        Ok(Some(directory)) => directory,
+        Ok(None) => return usage,
+        Err(_) => {
+            usage.complete = false;
+            return usage;
+        }
+    };
+    if clear {
+        folder_records(&directory, &mut usage.complete, |file, _, complete| {
+            if !matches!(folder_cache_directory(root, &usage.path, false), Ok(Some(current)) if current == directory)
+            {
+                *complete = false;
+                return;
+            }
+            if fs::remove_file(file).is_err_and(|error| error.kind() != ErrorKind::NotFound) {
+                *complete = false;
+            }
+        });
+    }
+    match folder_cache_directory(root, &usage.path, false) {
+        Ok(Some(current)) => folder_records(&current, &mut usage.complete, |_, bytes, _| {
+            usage.used_bytes = usage.used_bytes.saturating_add(bytes);
+        }),
+        Ok(None) => {}
+        Err(_) => usage.complete = false,
+    }
+    usage
+}
+
+#[tauri::command]
+pub(super) async fn folder_thumbnail_cache_usage(
+    state: State<'_, AppState>,
+    folders: Vec<String>,
+) -> Result<Vec<FolderUsage>, String> {
+    let root = state.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let _guard = windows::lock_maintenance();
+        folders
+            .into_iter()
+            .map(|path| folder_usage(&root, path, false))
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(super) async fn clear_folder_thumbnail_cache(
+    state: State<'_, AppState>,
+    folder: String,
+) -> Result<FolderUsage, String> {
+    let root = state.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let _guard = windows::lock_maintenance();
+        folder_usage(&root, folder, true)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
 
 #[cfg(windows)]
 const DEFAULT_GIB: u32 = 5;
@@ -70,7 +247,10 @@ pub(super) fn start(root: std::path::PathBuf) {
 
 #[cfg(windows)]
 mod windows {
-    use super::{Status, DEFAULT_GIB, MAX_GIB};
+    use super::{
+        for_each_entry, hash_name, record_name, Status, DEFAULT_GIB, FOLDER_CACHE, MAX_GIB,
+        MAX_RECORD_BYTES,
+    };
     use crate::{folder_deletion::is_link, workspace_data::workspace_data_directory, workspaces};
     use ::windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDriveTypeW};
     use nexus_core::{
@@ -94,7 +274,6 @@ mod windows {
 
     const CONFIG: &str = "local-thumbnail-cache-limit.json";
     const TEAM_CACHE: &str = "team-thumbnail-cache";
-    const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
     const GIB: u64 = 1024 * 1024 * 1024;
     const READ_INTERVAL: Duration = Duration::from_secs(60);
     const SWEEP_INTERVAL: Duration = Duration::from_secs(40);
@@ -112,7 +291,7 @@ mod windows {
     #[derive(PartialEq, Eq)]
     struct Tracking {
         flat: HashSet<String>,
-        team: Option<String>,
+        namespaced: HashSet<String>,
     }
 
     struct Layout {
@@ -186,25 +365,6 @@ mod windows {
         clean_path(path).to_lowercase()
     }
 
-    fn hash_name(name: &str) -> bool {
-        name.len() == 64
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    }
-
-    fn record_name(name: &OsStr, indexed: bool) -> bool {
-        let Some((key, extension)) = name.to_str().and_then(|name| name.rsplit_once('.')) else {
-            return false;
-        };
-        hash_name(key)
-            && if indexed {
-                extension == "preview"
-            } else {
-                matches!(extension, "png" | "svg" | "webp" | "video-size")
-            }
-    }
-
     impl Layout {
         fn read(root: &Path) -> Result<Self, String> {
             let app_root = local_data_root(root);
@@ -233,10 +393,13 @@ mod windows {
                     .flat()
                     .map(|(root, name)| path_key(&root.join(name)))
                     .collect(),
-                team: self
+                namespaced: self
                     .app_root
-                    .as_ref()
-                    .map(|root| path_key(&root.join(TEAM_CACHE))),
+                    .iter()
+                    .flat_map(|root| {
+                        [TEAM_CACHE, FOLDER_CACHE].map(|name| path_key(&root.join(name)))
+                    })
+                    .collect(),
             });
             let mut current = TRACKING.lock().unwrap_or_else(|error| error.into_inner());
             let changed = *current != next;
@@ -256,16 +419,19 @@ mod windows {
                 }
             }
             if let Some(root) = &self.app_root {
-                if let Some(team) = safe_directory(root, &[TEAM_CACHE], complete) {
-                    for_each_entry(&team, complete, |entry, complete| {
+                for base in [TEAM_CACHE, FOLDER_CACHE] {
+                    let Some(directory) = safe_directory(root, &[base], complete) else {
+                        continue;
+                    };
+                    for_each_entry(&directory, complete, |entry, complete| {
                         let name = entry.file_name();
                         let Some(name) = name.to_str().filter(|name| hash_name(name)) else {
                             return;
                         };
-                        if let Some(path) = safe_directory(root, &[TEAM_CACHE, name], complete) {
+                        if let Some(path) = safe_directory(root, &[base, name], complete) {
                             directories.push(Directory {
                                 root: root.clone(),
-                                components: vec![TEAM_CACHE.into(), name.into()],
+                                components: vec![base.into(), name.into()],
                                 path,
                             });
                         }
@@ -283,26 +449,6 @@ mod windows {
                 *complete = false;
                 None
             }
-        }
-    }
-
-    fn for_each_entry(
-        path: &Path,
-        complete: &mut bool,
-        mut visit: impl FnMut(fs::DirEntry, &mut bool),
-    ) {
-        match fs::read_dir(path) {
-            Ok(entries) => {
-                for entry in entries {
-                    match entry {
-                        Ok(entry) => visit(entry, complete),
-                        Err(error) if error.kind() == ErrorKind::NotFound => {}
-                        Err(_) => *complete = false,
-                    }
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(_) => *complete = false,
         }
     }
 
@@ -404,15 +550,13 @@ mod windows {
         if tracks.flat.contains(&path_key(directory)) {
             return true;
         }
-        tracks.team.as_ref().is_some_and(|team| {
-            directory
-                .file_name()
-                .and_then(OsStr::to_str)
-                .is_some_and(hash_name)
-                && directory
-                    .parent()
-                    .is_some_and(|parent| path_key(parent) == *team)
-        })
+        directory
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(hash_name)
+            && directory
+                .parent()
+                .is_some_and(|parent| tracks.namespaced.contains(&path_key(parent)))
     }
 
     fn record_access(path: &Path, meta: &Metadata) {
@@ -450,7 +594,7 @@ mod windows {
         }
     }
 
-    fn lock_maintenance() -> MutexGuard<'static, ()> {
+    pub(super) fn lock_maintenance() -> MutexGuard<'static, ()> {
         MAINTENANCE
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -594,5 +738,45 @@ mod windows {
             write_limit(root, Some(0)).unwrap();
             assert!(read_limit(root).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn size_and_clear_are_isolated_to_generated_records_for_the_requested_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let first = source.path().join("first").to_str().unwrap().to_owned();
+        let second = source.path().join("second").to_str().unwrap().to_owned();
+        let first_cache = folder_cache_directory(data.path(), &first, true)
+            .unwrap()
+            .unwrap();
+        let second_cache = folder_cache_directory(data.path(), &second, true)
+            .unwrap()
+            .unwrap();
+        assert_ne!(first_cache, second_cache);
+        let name = format!("{}.png", "a".repeat(64));
+        let sidecar = format!("{}.video-size", "b".repeat(64));
+        fs::write(first_cache.join(&name), b"first").unwrap();
+        fs::write(first_cache.join(&sidecar), b"17").unwrap();
+        fs::write(first_cache.join("unknown.png"), b"preserve").unwrap();
+        fs::write(second_cache.join(&name), b"second").unwrap();
+        let legacy = workspace_data_directory(data.path(), &["explorer-thumbnail-cache"], true)
+            .unwrap()
+            .unwrap();
+        fs::write(legacy.join(&name), b"legacy").unwrap();
+        assert_eq!(
+            folder_usage(data.path(), first.clone(), false).used_bytes,
+            7
+        );
+        let result = folder_usage(data.path(), first, true);
+        assert!(result.complete);
+        assert_eq!(result.used_bytes, 0);
+        assert!(first_cache.join("unknown.png").is_file());
+        assert_eq!(folder_usage(data.path(), second, false).used_bytes, 6);
+        assert!(legacy.join(name).is_file());
     }
 }

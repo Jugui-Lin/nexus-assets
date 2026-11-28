@@ -151,6 +151,7 @@
 }
 .sidebar-dock-tab:hover { background: var(--card); }
 .sidebar-dock-tab[aria-selected="true"] { background: var(--accent-dark); color: var(--accent); }
+.sidebar-file-organize-group .sidebar-dock-tab { cursor: pointer; touch-action: manipulation; }
 [data-tabbed-panel] .sidebar-pane-heading .sidebar-zone-toggle { display: none; }
 .sidebar-organize-pane[data-tabbed-panel] > .sidebar-pane-heading { display: none; }
 [data-tabbed-panel] > .sidebar-pane-heading {

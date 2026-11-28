@@ -24,14 +24,12 @@ use uuid::Uuid;
 
 #[path = "nexus-team/asset_messages.rs"]
 mod asset_messages;
-#[path = "nexus-team/browser_sites.rs"]
-mod browser_sites;
-#[path = "nexus-team/creative_subscriptions.rs"]
-mod creative_subscriptions;
-#[path = "nexus-team/creative_video_references.rs"]
-mod creative_video_references;
 #[path = "nexus-team/organization.rs"]
 mod organization;
+#[path = "nexus-team/file_organizer.rs"]
+mod file_organizer;
+#[path = "nexus-team/watch_file_moves.rs"]
+mod watch_file_moves;
 #[path = "nexus-team/asset_recycle.rs"]
 mod asset_recycle;
 #[path = "nexus-team/baidu_cloud.rs"]
@@ -40,10 +38,6 @@ mod baidu_cloud;
 mod sources;
 #[path = "nexus-team/quick_access.rs"]
 mod quick_access;
-#[path = "nexus-team/whiteboard.rs"]
-mod whiteboard;
-#[path = "nexus-team/whiteboard_presence.rs"]
-mod whiteboard_presence;
 
 #[derive(Clone)]
 struct Store(Arc<Mutex<Connection>>);
@@ -340,14 +334,11 @@ fn open_store(dir: &FilePath) -> Result<Connection, Box<dyn std::error::Error>> 
          ) WITHOUT ROWID;",
     )?;
     baidu_cloud::init_schema(&conn)?;
-    browser_sites::init_schema(&conn)?;
-    creative_subscriptions::init_schema(&conn)?;
-    creative_video_references::init_schema(&conn)?;
     asset_messages::init_schema(&conn)?;
     organization::init_schema(&conn)?;
+    file_organizer::init_schema(&conn)?;
     asset_recycle::init_schema(&conn)?;
     quick_access::init_schema(&conn)?;
-    whiteboard::init_schema(&conn)?;
     Ok(conn)
 }
 
@@ -1701,33 +1692,55 @@ fn reconcile_watch_moves(
         {
             continue;
         }
-        let Some((ext, kind)) = asset_format(&file.relative_path) else {
-            continue;
-        };
         let data = conn
             .query_row("SELECT data FROM assets WHERE id=?1", [id], |row| {
                 row.get(0)
             })
             .map_err(db_error)?;
-        let mut asset = parse_asset(data, file.size, file.modified)?;
-        asset.relative_path = file.relative_path.clone();
-        asset.ext = ext;
-        asset.kind = kind.into();
-        asset.revision += 1;
-        changes += conn
-            .execute(
-                "UPDATE assets SET relative=?2,size=?3,modified=?4,data=?5 WHERE id=?1",
-                params![
-                    id,
-                    file.relative_path,
-                    file.size,
-                    file.modified,
-                    serde_json::to_string(&asset).expect("asset is serializable")
-                ],
-            )
-            .map_err(db_error)?;
+        let asset = parse_asset(data, file.size, file.modified)?;
+        changes += relocate_watched_asset(conn, asset, &file.relative_path)?;
     }
     Ok(changes)
+}
+
+fn relocate_watched_asset(
+    conn: &Connection,
+    mut asset: SharedAsset,
+    relative: &str,
+) -> Result<usize, ApiError> {
+    let Some((ext, kind)) = asset_format(relative) else {
+        return Ok(0);
+    };
+    let default_name = |path: &str| {
+        FilePath::new(path)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(200)
+            .collect::<String>()
+    };
+    if asset.name == default_name(&asset.relative_path) {
+        if let Ok(name) = valid_name(&default_name(relative)) {
+            asset.name = name;
+        }
+    }
+    asset.relative_path = relative.into();
+    asset.ext = ext;
+    asset.kind = kind.into();
+    asset.revision += 1;
+    conn.execute(
+        "UPDATE assets SET relative=?2,size=?3,modified=?4,data=?5,available=1 WHERE id=?1",
+        params![
+            asset.id,
+            relative,
+            asset.size,
+            asset.modified,
+            serde_json::to_string(&asset).expect("asset is serializable")
+        ],
+    )
+    .map_err(db_error)
 }
 
 fn save_watch_identities(
@@ -2108,14 +2121,11 @@ fn router(
         .merge(sources.routes(Arc::clone(&refresh)))
         .merge(baidu.routes())
         .merge(asset_messages::routes())
-        .merge(browser_sites::routes())
-        .merge(creative_subscriptions::routes())
-        .merge(creative_video_references::routes())
         .merge(organization::routes())
+        .merge(file_organizer::routes())
+        .merge(watch_file_moves::routes())
         .merge(asset_recycle::routes())
         .merge(quick_access::routes())
-        .merge(whiteboard::routes())
-        .merge(whiteboard_presence::routes())
         .route(
             "/v1/tags",
             post(create_tag)
@@ -2203,14 +2213,16 @@ async fn address_join(
 
 async fn service_info(State(store): State<Store>, headers: HeaderMap) -> ApiResult<Value> {
     with_member(store, headers, |conn, member| {
-        let team_id: String = conn
-            .query_row("SELECT id FROM team WHERE singleton=1", [], |row| {
-                row.get(0)
+        let (team_id, team_name): (String, String) = conn
+            .query_row("SELECT id,name FROM team WHERE singleton=1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
             })
             .map_err(db_error)?;
         Ok(json!({
             "teamId": team_id,
+            "teamName": team_name,
             "memberId": member.id,
+            "memberName": member.name,
             "role": member.role,
             "serverVersion": env!("CARGO_PKG_VERSION")
         }))
@@ -2613,11 +2625,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(unix, windows))]
     fn complete_watch_moves_preserve_existing_asset_and_metadata() {
         let fixture = tempfile::tempdir().unwrap();
         let mount = fixture.path().join("mount");
         let source = mount.join("old/椅子.obj");
-        let target = mount.join("new/椅子.obj");
+        let target = mount.join("new/已改名的椅子.obj");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&source, "v 0 0 0\n").unwrap();
@@ -2637,14 +2650,10 @@ mod tests {
         assert_eq!(registered_revision, revision(&db));
         let root = nexus_core::clean_path(&std::fs::canonicalize(&mount).unwrap());
         let scan = || {
-            let mut scan = scan_team_tree(&mount, |_| {}).unwrap();
+            let scan = scan_team_tree(&mount, |_| {}).unwrap();
             assert_eq!(scan.skipped, 0);
             assert_eq!(scan.files.len(), 1);
-            // The watched NAS scanner provides the identity on Unix. This fixture exercises the
-            // same reconciliation on Windows, where std metadata does not expose a stable ID.
-            scan.files[0]
-                .file_identity
-                .get_or_insert_with(|| "fixture-file-identity".into());
+            assert!(scan.files[0].file_identity.is_some());
             scan
         };
         let mut first_scan = scan();
@@ -2678,7 +2687,8 @@ mod tests {
             Some(1)
         );
         let moved = read_asset(&db);
-        assert_eq!(moved.relative_path, "new/椅子.obj");
+        assert_eq!(moved.relative_path, "new/已改名的椅子.obj");
+        assert_eq!(moved.name, "已改名的椅子");
         assert_eq!(moved.id, original.id);
         assert_eq!(moved.tags, original.tags);
         assert_eq!(moved.notes, original.notes);

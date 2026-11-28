@@ -612,11 +612,6 @@ export function initWorkspaceTabs({
       ensureScope();
       return Boolean(tabById(id));
     },
-    findWhiteboardProjectTab(projectId) {
-      ensureScope();
-      return panes.flatMap(pane => pane.tabs).find(tab => tab !== shown &&
-        tab.snapshot?.criteria?.view === 'whiteboard' && tab.snapshot?.whiteboardProject === projectId)?.id ?? null;
-    },
     getTabCount() {
       return panes.reduce((count,pane) => count + pane.tabs.length,0);
     },
@@ -650,11 +645,10 @@ export function initWorkspaceTabs({
       resetScope('全部资产');
       goHome();
     },
-    async restoreDetachedTab(payload, restoreProject) {
+    async restoreDetachedTab(payload) {
       ensureScope();
       if (!shown || !payload?.page?.criteria || payload.scope !== scope) return false;
       if (restore(payload.page) === false) return false;
-      if (payload.page.whiteboardProject && !await restoreProject(payload.page.whiteboardProject)) return false;
       shown.snapshot = capture();
       return true;
     },

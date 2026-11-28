@@ -149,12 +149,7 @@ fn build_workspace_window(app: &AppHandle, label: &str) -> tauri::Result<Webview
     let builder = builder.decorations(false).shadow(true);
     let window = builder.build()?;
     #[cfg(windows)]
-    {
-        super::configure_main_window_frame(&window);
-        if let Err(error) = super::youtube_player::install(&window, &app.config().identifier) {
-            eprintln!("Could not initialize the YouTube player: {error}");
-        }
-    }
+    super::configure_main_window_frame(&window);
     Ok(window)
 }
 

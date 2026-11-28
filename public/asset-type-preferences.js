@@ -22,6 +22,15 @@ const builtInFormats = {
 const formatKinds = new Map(Object.entries(builtInFormats)
   .flatMap(([kind, formats]) => formats.split(' ').map(ext => [ext, kind])));
 
+// Keep these additional workspace formats in sync with material_kind() in local_explorer.rs.
+const workspaceFormats = new Map(Object.entries({
+  model:'skp usdz', scene:'aep nk', texture:'avif heic heif jxl', video:'mxf', audio:'aif ogg',
+}).flatMap(([kind, formats]) => formats.split(' ').map(ext => [ext,kind])));
+
+export function workspaceMaterialKind(ext) {
+  return formatKinds.get(ext) || workspaceFormats.get(ext) || 'other';
+}
+
 function validKind(kind) {
   return Object.hasOwn(defaultLabels, kind);
 }

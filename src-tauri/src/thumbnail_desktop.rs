@@ -1,6 +1,8 @@
 use crate::{
-    asset_cover, lock_db, team_covers, team_desktop::{Desktop, IndexedTeamPreview},
-    workspace_data::workspace_data_directory, AppState,
+    asset_cover, lock_db, team_covers,
+    team_desktop::{Desktop, IndexedTeamPreview},
+    workspace_data::workspace_data_directory,
+    AppState,
 };
 use base64::Engine;
 use nexus_core::{thumbnail_cache, thumbnail_cache::ThumbnailState, Asset};
@@ -43,8 +45,67 @@ pub(super) async fn local_explorer_thumbnail(
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
+    persist: Option<bool>,
+    cache_folder: Option<String>,
 ) -> Result<Option<String>, String> {
-    explorer::read(state.inner().clone(), path, checked_size(Some(size))?).await
+    explorer::read(
+        state.inner().clone(),
+        path,
+        checked_size(Some(size))?,
+        persist.unwrap_or(true),
+        cache_folder,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn local_explorer_mesh_thumbnail_data(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    size: u32,
+    persist: Option<bool>,
+    cache_folder: Option<String>,
+) -> Result<Option<Value>, String> {
+    explorer::read_mesh(
+        state.root.clone(),
+        path,
+        checked_size(Some(size))?,
+        persist.unwrap_or(true),
+        cache_folder,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn store_local_explorer_mesh_thumbnail(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    size: u32,
+    cache_key: String,
+    data_url: String,
+    persist: Option<bool>,
+    cache_folder: Option<String>,
+) -> Result<(), String> {
+    if persist == Some(false) {
+        return Ok(());
+    }
+    const WEBP_PREFIX: &str = "data:image/webp;base64,";
+    if data_url.len() > WEBP_PREFIX.len() + MAX_RENDERED_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Err("缩略图数据超过大小限制".into());
+    }
+    if !data_url.starts_with(WEBP_PREFIX) {
+        return Err("缩略图格式无效".into());
+    }
+    explorer::store_mesh(
+        state.root.clone(),
+        path,
+        checked_size(Some(size))?,
+        cache_key,
+        data_url,
+        WEBP_PREFIX.len(),
+        cache_folder,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -52,8 +113,17 @@ pub(super) async fn render_sequence_frame_preview(
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
+    persist: Option<bool>,
+    cache_folder: Option<String>,
 ) -> Result<Option<String>, String> {
-    explorer::read_render_frame(state.inner().clone(), path, checked_size(Some(size))?).await
+    explorer::read_render_frame(
+        state.inner().clone(),
+        path,
+        checked_size(Some(size))?,
+        persist.unwrap_or(true),
+        cache_folder,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -61,8 +131,17 @@ pub(super) async fn local_explorer_folder_thumbnail(
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
+    persist: Option<bool>,
+    cache_folder: Option<String>,
 ) -> Result<Option<String>, String> {
-    explorer::read_folder(state.inner().clone(), path, checked_size(Some(size))?).await
+    explorer::read_folder(
+        state.inner().clone(),
+        path,
+        checked_size(Some(size))?,
+        persist.unwrap_or(true),
+        cache_folder,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -112,7 +191,10 @@ pub(super) fn read_original_pixels(asset: &Asset) -> Result<Option<OriginalImage
         return Ok(None);
     }
     let path = Path::new(&asset.path);
-    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
     let format = match ext.to_ascii_lowercase().as_str() {
         "png" => ImageFormat::Png,
         "jpg" | "jpeg" | "jfif" => ImageFormat::Jpeg,
@@ -130,7 +212,10 @@ pub(super) fn read_original_pixels(asset: &Asset) -> Result<Option<OriginalImage
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     File::open(path)
-        .and_then(|file| file.take(MAX_ORIGINAL_IMAGE_BYTES + 1).read_to_end(&mut bytes))
+        .and_then(|file| {
+            file.take(MAX_ORIGINAL_IMAGE_BYTES + 1)
+                .read_to_end(&mut bytes)
+        })
         .map_err(|error| format!("无法读取原图（{error}）"))?;
     if bytes.len() as u64 > MAX_ORIGINAL_IMAGE_BYTES {
         return Err(too_large());
@@ -142,8 +227,11 @@ pub(super) fn read_original_pixels(asset: &Asset) -> Result<Option<OriginalImage
         .into_dimensions()
         .map_err(|error| format!("无法读取原图像素尺寸（{error}）"))?;
     let (width, height) = dimensions;
-    if width == 0 || height == 0 || width.max(height) > MAX_ORIGINAL_IMAGE_EDGE ||
-        u64::from(width) * u64::from(height) > MAX_ORIGINAL_IMAGE_PIXELS {
+    if width == 0
+        || height == 0
+        || width.max(height) > MAX_ORIGINAL_IMAGE_EDGE
+        || u64::from(width) * u64::from(height) > MAX_ORIGINAL_IMAGE_PIXELS
+    {
         return Err("原图像素尺寸超过 100% 预览范围，已保留缩放预览".into());
     }
     Ok(Some((format.to_mime_type().to_owned(), bytes, dimensions)))
@@ -175,7 +263,11 @@ fn team_shared_cache_directory(
     workspace_data_directory(root, &[".nexus", "thumbnail-cache", namespace], create)
 }
 
-fn local_team_cache_directory(root: &Path, namespace: &str, create: bool) -> Result<Option<PathBuf>, String> {
+fn local_team_cache_directory(
+    root: &Path,
+    namespace: &str,
+    create: bool,
+) -> Result<Option<PathBuf>, String> {
     workspace_data_directory(root, &[TEAM_LOCAL_CACHE_DIRECTORY, namespace], create)
 }
 
@@ -186,7 +278,10 @@ pub(super) struct TeamThumbnailCacheUsage {
     pub(super) complete: bool,
 }
 
-pub(super) fn local_team_cache_usage(root: &Path, namespaces: &HashSet<String>) -> TeamThumbnailCacheUsage {
+pub(super) fn local_team_cache_usage(
+    root: &Path,
+    namespaces: &HashSet<String>,
+) -> TeamThumbnailCacheUsage {
     let mut usage = TeamThumbnailCacheUsage {
         path: nexus_core::clean_path(&root.join(TEAM_LOCAL_CACHE_DIRECTORY)),
         bytes: 0,
@@ -202,16 +297,21 @@ pub(super) fn local_team_cache_usage(root: &Path, namespaces: &HashSet<String>) 
             }
         };
         match entries {
-            Ok(entries) => for entry in entries {
-                match entry.and_then(|entry| fs::symlink_metadata(entry.path())) {
-                    Ok(metadata) if metadata.is_file() && !crate::folder_deletion::is_link(&metadata) => {
-                        usage.bytes = usage.bytes.saturating_add(metadata.len());
+            Ok(entries) => {
+                for entry in entries {
+                    match entry.and_then(|entry| fs::symlink_metadata(entry.path())) {
+                        Ok(metadata)
+                            if metadata.is_file()
+                                && !crate::folder_deletion::is_link(&metadata) =>
+                        {
+                            usage.bytes = usage.bytes.saturating_add(metadata.len());
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => usage.complete = false,
                     }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => usage.complete = false,
                 }
-            },
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => usage.complete = false,
         }
@@ -229,7 +329,9 @@ fn read_team_indexed_thumbnail(
         return Some(image);
     }
     if let Ok(Some(directory)) = local_team_cache_directory(local_root, &preview.namespace, false) {
-        if let Ok(Some(image)) = thumbnail_cache::read_team_original_from_index(asset, &directory, size) {
+        if let Ok(Some(image)) =
+            thumbnail_cache::read_team_original_from_index(asset, &directory, size)
+        {
             return Some(image);
         }
     }
@@ -239,7 +341,11 @@ fn read_team_indexed_thumbnail(
     let (mime, bytes) = read_thumbnail_index(asset, &directory, size)
         .ok()
         .flatten()
-        .or_else(|| thumbnail_cache::read_team_original_from_index(asset, &directory, size).ok().flatten())?;
+        .or_else(|| {
+            thumbnail_cache::read_team_original_from_index(asset, &directory, size)
+                .ok()
+                .flatten()
+        })?;
     store_thumbnail_index(asset, local_root, size, &mime, &bytes);
     Some((mime, bytes))
 }
@@ -375,7 +481,10 @@ impl PreviewSource {
         &self,
         write: impl Fn(&Path, Option<&Path>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let unified = self.team.as_ref().is_some_and(|team| team.unified_root_configured);
+        let unified = self
+            .team
+            .as_ref()
+            .is_some_and(|team| team.unified_root_configured);
         if unified {
             if let Some(directory) = self.preferred_browse_cache() {
                 if let Ok(result) = write(&directory, Some(&directory)) {
@@ -385,7 +494,10 @@ impl PreviewSource {
             return write(&self.write_directory(false)?, None);
         }
         let directory = self.write_directory(true)?;
-        let selected = self.team.as_ref().is_some_and(|team| team.shared_root.is_some());
+        let selected = self
+            .team
+            .as_ref()
+            .is_some_and(|team| team.shared_root.is_some());
         write(&directory, selected.then_some(directory.as_path()))
     }
 
@@ -403,7 +515,8 @@ impl PreviewSource {
 
     fn cached_thumbnail(&self, directory: &Path, size: u32) -> Option<(String, Vec<u8>)> {
         let image = thumbnail_cache::read_with_video_fallback(&self.asset, directory, size)
-            .ok().flatten()?;
+            .ok()
+            .flatten()?;
         self.cache_indexed_thumbnail(image.size, &image.mime, &image.bytes);
         Some((image.mime, image.bytes))
     }
@@ -434,9 +547,10 @@ impl PreviewSource {
             return Ok(None);
         }
         let directory = self.write_directory(false)?;
-        let image = thumbnail_cache::read_or_generate_sidecar(&self.asset, &directory, size, || {
-            self.preferred_browse_cache()
-        })?;
+        let image =
+            thumbnail_cache::read_or_generate_sidecar(&self.asset, &directory, size, || {
+                self.preferred_browse_cache()
+            })?;
         if let Some((mime, bytes)) = &image {
             self.cache_indexed_thumbnail(size, mime, bytes);
         }
@@ -460,9 +574,10 @@ impl PreviewSource {
                 return Ok(Some(image));
             }
         }
-        let image = thumbnail_cache::read_or_generate_preferring(&self.asset, &local, size, || {
-            self.preferred_browse_cache()
-        })?;
+        let image =
+            thumbnail_cache::read_or_generate_preferring(&self.asset, &local, size, || {
+                self.preferred_browse_cache()
+            })?;
         if let Some((mime, bytes)) = &image {
             self.cache_indexed_thumbnail(size, mime, bytes);
         }
@@ -470,10 +585,21 @@ impl PreviewSource {
     }
 
     fn cache_indexed_thumbnail(&self, size: u32, mime: &str, bytes: &[u8]) {
-        self.cache_indexed_thumbnail_at(size, mime, bytes, self.preferred_browse_cache().as_deref());
+        self.cache_indexed_thumbnail_at(
+            size,
+            mime,
+            bytes,
+            self.preferred_browse_cache().as_deref(),
+        );
     }
 
-    fn cache_indexed_thumbnail_at(&self, size: u32, mime: &str, bytes: &[u8], shared: Option<&Path>) {
+    fn cache_indexed_thumbnail_at(
+        &self,
+        size: u32,
+        mime: &str,
+        bytes: &[u8],
+        shared: Option<&Path>,
+    ) {
         if let Some(team) = &self.team {
             let mut indexed = self.asset.clone();
             indexed.path.clone_from(&team.relative_path);
@@ -573,10 +699,20 @@ pub(super) async fn build_thumbnail_cache(
                 label = source.asset.name.clone();
                 source.write_batch_thumbnail(|directory, shared| {
                     let status = thumbnail_cache::generate(&source.asset, directory, size)?;
-                    let indexed = source.team.as_ref().is_some_and(|team| team.shared_root.is_some() || team.unified_root_configured);
-                    if indexed && matches!(status.state, ThumbnailState::Cached | ThumbnailState::Generated | ThumbnailState::Image)
+                    let indexed = source.team.as_ref().is_some_and(|team| {
+                        team.shared_root.is_some() || team.unified_root_configured
+                    });
+                    if indexed
+                        && matches!(
+                            status.state,
+                            ThumbnailState::Cached
+                                | ThumbnailState::Generated
+                                | ThumbnailState::Image
+                        )
                     {
-                        if let Ok(Some((mime, bytes))) = thumbnail_cache::read(&source.asset, directory, size) {
+                        if let Ok(Some((mime, bytes))) =
+                            thumbnail_cache::read(&source.asset, directory, size)
+                        {
                             source.cache_indexed_thumbnail_at(size, &mime, &bytes, shared);
                         }
                     }
@@ -746,7 +882,10 @@ mod tests {
         assert_eq!(mime, "image/png");
         assert_eq!(dimensions, (1920, 42));
         assert_eq!(bytes, fs::read(&path).unwrap());
-        assert_eq!(read_original_pixels(&preview.asset).unwrap().unwrap().1, bytes);
+        assert_eq!(
+            read_original_pixels(&preview.asset).unwrap().unwrap().1,
+            bytes
+        );
     }
 
     #[test]
@@ -756,14 +895,22 @@ mod tests {
         RgbImage::new(24, 16).save(&path).unwrap();
         let preview = mounted_fixture(scratch.path(), scratch.path(), &path);
 
-        RgbImage::new(MAX_ORIGINAL_IMAGE_EDGE + 1, 1).save(&path).unwrap();
-        assert!(read_original_pixels(&preview.asset).unwrap_err().contains("像素尺寸"));
+        RgbImage::new(MAX_ORIGINAL_IMAGE_EDGE + 1, 1)
+            .save(&path)
+            .unwrap();
+        assert!(read_original_pixels(&preview.asset)
+            .unwrap_err()
+            .contains("像素尺寸"));
         fs::write(&path, b"not a PNG").unwrap();
-        assert!(read_original_pixels(&preview.asset).unwrap_err().contains("格式不符"));
+        assert!(read_original_pixels(&preview.asset)
+            .unwrap_err()
+            .contains("格式不符"));
         let file = File::options().write(true).open(&path).unwrap();
         file.set_len(MAX_ORIGINAL_IMAGE_BYTES + 1).unwrap();
         drop(file);
-        assert!(read_original_pixels(&preview.asset).unwrap_err().contains("24 MiB"));
+        assert!(read_original_pixels(&preview.asset)
+            .unwrap_err()
+            .contains("24 MiB"));
     }
 
     #[test]
@@ -844,7 +991,9 @@ mod tests {
         assert!(!scratch.path().join("team-thumbnail-cache").exists());
         let directory = preview.shared_directory(true).unwrap().unwrap();
         assert_eq!(
-            thumbnail_cache::generate(&preview.asset, &directory, 256).unwrap().state,
+            thumbnail_cache::generate(&preview.asset, &directory, 256)
+                .unwrap()
+                .state,
             ThumbnailState::Generated
         );
         assert!(preview.browse_shared_thumbnail(256).unwrap().is_some());
@@ -875,12 +1024,24 @@ mod tests {
             .join(".nexus")
             .join("thumbnail-cache")
             .join("fixture-library");
-        assert_eq!(read_thumbnail_index(&preview.asset, &expected_directory, 208).unwrap(), old_thumbnail);
-        assert!(thumbnail_cache::read(&preview.asset, &expected_directory, 208).unwrap().is_none());
+        assert_eq!(
+            read_thumbnail_index(&preview.asset, &expected_directory, 208).unwrap(),
+            old_thumbnail
+        );
+        assert!(
+            thumbnail_cache::read(&preview.asset, &expected_directory, 208)
+                .unwrap()
+                .is_none()
+        );
         let generated = preview.thumbnail(256).unwrap();
         assert_eq!(preview.write_directory(true).unwrap(), expected_directory);
-        assert_eq!(thumbnail_cache::read(&preview.asset, &expected_directory, 256).unwrap(), generated);
-        assert!(thumbnail_cache::read(&preview.asset, &legacy, 256).unwrap().is_none());
+        assert_eq!(
+            thumbnail_cache::read(&preview.asset, &expected_directory, 256).unwrap(),
+            generated
+        );
+        assert!(thumbnail_cache::read(&preview.asset, &legacy, 256)
+            .unwrap()
+            .is_none());
 
         let blocked_key = thumbnail_cache::inspect(&preview.asset, &expected_directory, 320)
             .unwrap()
@@ -889,15 +1050,25 @@ mod tests {
         fs::create_dir(expected_directory.join(format!("{blocked_key}.png"))).unwrap();
         let blocked_write_fallback = preview.thumbnail(320).unwrap();
         let local = preview.local_directory(false).unwrap().unwrap();
-        assert_eq!(thumbnail_cache::read(&preview.asset, &local, 320).unwrap(), blocked_write_fallback);
+        assert_eq!(
+            thumbnail_cache::read(&preview.asset, &local, 320).unwrap(),
+            blocked_write_fallback
+        );
 
         fs::create_dir(invalid.join(".nexus")).unwrap();
-        fs::write(invalid.join(".nexus").join("thumbnail-cache"), b"not a cache directory").unwrap();
+        fs::write(
+            invalid.join(".nexus").join("thumbnail-cache"),
+            b"not a cache directory",
+        )
+        .unwrap();
         preview.team.as_mut().unwrap().shared_root = Some(invalid);
         assert!(preview.write_directory(true).is_err());
         assert_eq!(preview.browse_shared_thumbnail(208).unwrap(), old_thumbnail);
         let fallback = preview.thumbnail(360).unwrap();
-        assert_eq!(thumbnail_cache::read(&preview.asset, &local, 360).unwrap(), fallback);
+        assert_eq!(
+            thumbnail_cache::read(&preview.asset, &local, 360).unwrap(),
+            fallback
+        );
 
         preview.team.as_mut().unwrap().shared_root = None;
         assert_eq!(preview.write_directory(true).unwrap(), legacy);
@@ -914,9 +1085,13 @@ mod tests {
         RgbImage::new(640, 320).save(&source).unwrap();
         let mut preview = mounted_fixture(scratch.path(), &originals, &source);
 
-        let resolve = |preview: &PreviewSource| preview.write_batch_thumbnail(|directory, shared_index| {
-            Ok((directory.to_path_buf(), shared_index.map(Path::to_path_buf)))
-        }).unwrap();
+        let resolve = |preview: &PreviewSource| {
+            preview
+                .write_batch_thumbnail(|directory, shared_index| {
+                    Ok((directory.to_path_buf(), shared_index.map(Path::to_path_buf)))
+                })
+                .unwrap()
+        };
         let legacy = resolve(&preview).0;
         assert!(legacy.starts_with(originals.canonicalize().unwrap()));
         preview.team.as_mut().unwrap().unified_root_configured = true;
@@ -927,19 +1102,38 @@ mod tests {
         assert_eq!(resolve(&preview), (local.clone(), None));
 
         preview.team.as_mut().unwrap().shared_root = Some(shared.clone());
-        let expected = team_shared_cache_directory(&shared, "fixture-library", true).unwrap().unwrap();
-        assert_eq!(resolve(&preview), (expected.clone(), Some(expected.clone())));
-        let key = thumbnail_cache::inspect(&preview.asset, &expected, 320).unwrap().key.unwrap();
+        let expected = team_shared_cache_directory(&shared, "fixture-library", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resolve(&preview),
+            (expected.clone(), Some(expected.clone()))
+        );
+        let key = thumbnail_cache::inspect(&preview.asset, &expected, 320)
+            .unwrap()
+            .key
+            .unwrap();
         fs::create_dir(expected.join(format!("{key}.png"))).unwrap();
         let mut attempts = std::cell::RefCell::new(Vec::new());
-        let result = preview.write_batch_thumbnail(|directory, shared_index| {
-            attempts.borrow_mut().push((directory.to_path_buf(), shared_index.is_some()));
-            thumbnail_cache::generate(&preview.asset, directory, 320)
-        }).unwrap();
+        let result = preview
+            .write_batch_thumbnail(|directory, shared_index| {
+                attempts
+                    .borrow_mut()
+                    .push((directory.to_path_buf(), shared_index.is_some()));
+                thumbnail_cache::generate(&preview.asset, directory, 320)
+            })
+            .unwrap();
         assert_eq!(result.state, ThumbnailState::Generated);
-        assert_eq!(*attempts.get_mut(), vec![(expected, true), (local.clone(), false)]);
-        assert!(thumbnail_cache::read(&preview.asset, &local, 320).unwrap().is_some());
-        assert!(thumbnail_cache::read(&preview.asset, &legacy, 320).unwrap().is_none());
+        assert_eq!(
+            *attempts.get_mut(),
+            vec![(expected, true), (local.clone(), false)]
+        );
+        assert!(thumbnail_cache::read(&preview.asset, &local, 320)
+            .unwrap()
+            .is_some());
+        assert!(thumbnail_cache::read(&preview.asset, &legacy, 320)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -968,24 +1162,39 @@ mod tests {
         team.relative_path = "nested/texture.png".into();
         let thumbnail = writer.thumbnail(256).unwrap();
         let directory = writer.shared_directory(false).unwrap().unwrap();
-        let raw_thumbnail = thumbnail_cache::read_or_generate(&writer.asset, &directory, 320).unwrap();
+        let raw_thumbnail =
+            thumbnail_cache::read_or_generate(&writer.asset, &directory, 320).unwrap();
         let mut indexed = IndexedTeamPreview {
             asset: writer.asset.clone(),
             namespace: "fixture-library".into(),
             thumbnail_cache_root: Some(shared),
         };
         indexed.asset.path = "nested/texture.png".into();
-        assert_eq!(read_thumbnail_index(&indexed.asset, &directory, 256).unwrap(), thumbnail);
-        assert!(read_thumbnail_index(&indexed.asset, &directory, 320).unwrap().is_none());
+        assert_eq!(
+            read_thumbnail_index(&indexed.asset, &directory, 256).unwrap(),
+            thumbnail
+        );
+        assert!(read_thumbnail_index(&indexed.asset, &directory, 320)
+            .unwrap()
+            .is_none());
         fs::remove_file(texture).unwrap();
 
         indexed.namespace = "another-library".into();
         assert!(read_team_indexed_thumbnail(&indexed, &viewer, 256).is_none());
         indexed.namespace = "fixture-library".into();
-        assert_eq!(read_team_indexed_thumbnail(&indexed, &viewer, 256), thumbnail);
-        assert_eq!(read_team_indexed_thumbnail(&indexed, &viewer, 320), raw_thumbnail);
+        assert_eq!(
+            read_team_indexed_thumbnail(&indexed, &viewer, 256),
+            thumbnail
+        );
+        assert_eq!(
+            read_team_indexed_thumbnail(&indexed, &viewer, 320),
+            raw_thumbnail
+        );
         assert!(read_team_indexed_thumbnail(&indexed, &viewer, 512).is_none());
         indexed.thumbnail_cache_root = None;
-        assert_eq!(read_team_indexed_thumbnail(&indexed, &viewer, 256), thumbnail);
+        assert_eq!(
+            read_team_indexed_thumbnail(&indexed, &viewer, 256),
+            thumbnail
+        );
     }
 }

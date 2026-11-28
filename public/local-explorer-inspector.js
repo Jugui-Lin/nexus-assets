@@ -19,8 +19,8 @@ function sizeValue(value) {
   return number.format(value) + ' ' + units[unit];
 }
 
-export function initExplorerInspector({root,selected,selectedEntries,thumbnail,fileIcon,closeAssetPane,assetMetadata,
-  linkDetails,openLinkLocation}) {
+export function initExplorerInspector({root,selected,selectedEntries,thumbnail,materialThumbnail,folderThumbnail,
+  fileIcon,assetMetadata,linkDetails,openLinkLocation,isMaterial = () => false,openEntry,canSendEntry,sendEntry}) {
   const pane = root.querySelector('#file-explorer-inspector');
   const menu = root.querySelector('#file-workspace-view-menu');
   const options = [...menu.querySelectorAll('[data-file-side-pane]')];
@@ -30,6 +30,9 @@ export function initExplorerInspector({root,selected,selectedEntries,thumbnail,f
   const name = pane.querySelector('[data-file-inspector-name]');
   const details = pane.querySelector('[data-file-inspector-details]');
   const status = pane.querySelector('[data-file-inspector-status]');
+  const actions = pane.querySelector('[data-file-inspector-actions]');
+  const open = actions?.querySelector('[data-file-inspector-open]');
+  const send = actions?.querySelector('[data-file-inspector-send]');
   const visual = pane.querySelector('[data-file-inspector-visual]');
   const fallback = visual.querySelector('svg');
   const linkLabel = pane.querySelector('[data-file-inspector-link-label]');
@@ -68,13 +71,13 @@ export function initExplorerInspector({root,selected,selectedEntries,thumbnail,f
   });
 
   function metadataEntries() {
-    return selectedEntries?.() ?? [selected()].filter(Boolean);
+    return (selectedEntries?.() ?? [selected()]).filter(entry => entry?.path);
   }
 
-  async function displayImage(read,path,size,kind,version) {
+  async function displayImage(read,entry,size,kind,version) {
     if (!read || version !== generation) return false;
     try {
-      const source = await read({path,size});
+      const source = await read({path:entry.path,size},entry);
       if (version !== generation || typeof source !== 'string' || !source.startsWith('data:image/')) return false;
       const image = pane.ownerDocument.createElement('img');
       image.alt = '';
@@ -91,10 +94,12 @@ export function initExplorerInspector({root,selected,selectedEntries,thumbnail,f
 
   function refresh() {
     if (!mode) return;
+    const material = isMaterial();
+    title.textContent = material ? '资产详情' : titles[mode];
     const entry = selected();
     const entries = mode === 'details' ? metadataEntries() : [];
     if (mode === 'details') void metadata?.refresh(entries);
-    const next = JSON.stringify([mode,entry?.path,entry?.name,entry?.isDirectory,entry?.size,entry?.modified,entry?.created,entries.length]);
+    const next = JSON.stringify([mode,material,entry?.id,entry?.path,entry?.name,entry?.isDirectory,entry?.size,entry?.modified,entry?.created,entries.length]);
     if (next === rendered) return;
     rendered = next;
     const version = ++generation;
@@ -103,8 +108,13 @@ export function initExplorerInspector({root,selected,selectedEntries,thumbnail,f
     visual.querySelector('img')?.remove();
     fallback.hidden = false;
     content.hidden = !entry;
+    if (actions) {
+      actions.hidden = !(material && entry?.path && !entry.isDirectory && openEntry);
+      send.hidden = actions.hidden || !canSendEntry?.(entry);
+    }
     if (!entry) {
-      status.textContent = entries.length > 1 ? '已选 ' + entries.length + ' 个项目。' : '请选择一项文件或文件夹。';
+      status.textContent = entries.length > 1 ? '已选 ' + entries.length + ' 个项目。'
+        : material ? '选择一份素材，查看预览和导入选项。' : '请选择一项文件或文件夹。';
       return;
     }
 
@@ -117,26 +127,39 @@ export function initExplorerInspector({root,selected,selectedEntries,thumbnail,f
       : '';
 
     if (!preview) {
-      const extension = /[^.][.]([^.]+)$/.exec(entry.name)?.[1];
+      const extension = entry.ext || /[^.][.]([^.]+)$/.exec(entry.name)?.[1];
       values.type.textContent = entry.isDirectory ? '文件夹' : extension ? extension.toUpperCase() + ' 文件' : '文件';
       values.size.textContent = sizeValue(entry.size);
       values.modified.textContent = dateValue(entry.modified);
       values.created.textContent = dateValue(entry.created);
       values.path.textContent = entry.path || '—';
-      void readLinkTarget(entry.path,version);
+      if (entry.path && !entry.favorite) void readLinkTarget(entry.path,version);
     }
 
-    if (entry.isDirectory) return;
+    if (entry.isDirectory && !material) return;
     timer = setTimeout(async () => {
-      if (preview) {
-        const found = await displayImage(thumbnail,entry.path,256,'preview',version);
+      if (preview || material) {
+        const read = entry.isDirectory ? folderThumbnail : material && materialThumbnail ? materialThumbnail : thumbnail;
+        const found = await displayImage(read,entry,256,'preview',version);
         if (version !== generation) return;
-        status.textContent = found ? '' : '此文件暂无预览。';
+        if (preview) status.textContent = found ? '' : '此文件暂无预览。';
         if (found) return;
       }
-      await displayImage(fileIcon,entry.path,64,'icon',version);
+      if (entry.path && !entry.isDirectory && !entry.favorite) await displayImage(fileIcon,entry,64,'icon',version);
     },60);
   }
+
+  function runSelected(action) {
+    const entry = selected();
+    if (!action || !entry?.path || entry.isDirectory) return;
+    const version = generation;
+    void Promise.resolve().then(() => action(entry)).catch(failure => {
+      if (version === generation) status.textContent = String(failure?.message || failure);
+    });
+  }
+
+  open?.addEventListener('click',() => runSelected(openEntry));
+  send?.addEventListener('click',() => runSelected(sendEntry));
 
   function hide() {
     if (!mode) return;
@@ -156,11 +179,9 @@ export function initExplorerInspector({root,selected,selectedEntries,thumbnail,f
   }
 
   function showPane(next, focus = false) {
-    closeAssetPane?.();
     mode = next;
     if (mode !== 'details') metadata?.hide();
     pane.hidden = false;
-    title.textContent = titles[mode];
     for (const option of options) option.setAttribute('aria-pressed',String(option.dataset.fileSidePane === mode));
     refresh();
     if (focus) close.focus({preventScroll:true});

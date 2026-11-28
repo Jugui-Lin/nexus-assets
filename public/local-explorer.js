@@ -3,13 +3,14 @@ import {initExplorerAssets,initExplorerCatalogSearch} from './local-explorer-ass
 import {initExplorerAddressCompletion} from './local-explorer-address-completion.js';
 import {showExplorerBatchRename} from './local-explorer-batch-rename.js';
 import {initExplorerCommandSearch} from './local-explorer-command-search.js';
-import {createExplorerDirectorySelections,explorerShotCode,initExplorerProjectFilters} from './local-explorer-project-filters.js';
+import {createExplorerDirectorySelections,initExplorerProjectFilters} from './local-explorer-project-filters.js';
 import {showExplorerPasteConflicts} from './local-explorer-paste.js';
 import {explorerPathFormats,formatExplorerPaths} from './local-explorer-path-format.js';
 import {explorerShortcutAction,normalizeExplorerShortcuts} from './local-explorer-shortcuts.js';
 import {distinguishTabLabels} from './workspace-tab-labels.js';
 import {simplifyAssetQuery} from './asset-empty-search.js';
 import {groupExplorerRenderSequences,isExplorerRenderFrame} from './local-explorer-render-sequences.js';
+import {addMaterialVideoCard,isFileMaterialVideo} from './file-material-video.js';
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23',
@@ -27,11 +28,16 @@ const sidebarPinKey = 'nexus-file-workspace-sidebar-pins-v1';
 const tabSessionKey = 'nexus-file-workspace-tab-session-v1';
 const pendingShellPathKey = 'nexus-file-shell-pending-v1';
 const networkLocation = 'nexus:network';
-const treeWorkers = 3;
+const treeWorkers = 2;
+const treeRetryDelays = [180,450,900];
 const treeCacheLimit = 96;
 const initialPlaceWait = 120;
 const iconSizes = ['small','medium','large','extra-large'];
 const thumbnailSizes = {medium:128,large:192,'extra-large':256};
+const materialThumbnailSizes = {small:192,medium:256,large:384,'extra-large':512};
+const defaultMaterialDisplay = {view:'masonry',iconSize:'medium',fit:'contain'};
+const materialPageDistance = 480;
+const materialPageWindow = 5;
 const listViews = ['details','grid','list','tiles','content'];
 const sortFields = ['name','date','type','size','created'];
 const searchScopes = ['folder','library','both'];
@@ -83,6 +89,101 @@ function sizeText(size) {
 function dateText(milliseconds) {
   const date = new Date(milliseconds);
   return Number.isFinite(milliseconds) && Number.isFinite(date.getTime()) ? dateFormat.format(date) : '—';
+}
+
+function initEntryHover({root,scroller,tbody,element,entryAt,canShow,showHidden,hoverDetails}) {
+  const owner = root.ownerDocument;
+  const view = owner.defaultView;
+  const tooltip = element('div','local-explorer-hover-details');
+  tooltip.id = 'local-explorer-hover-details';
+  tooltip.setAttribute('role','tooltip');
+  tooltip.hidden = true;
+  root.append(tooltip);
+
+  let hovered;
+  let timer;
+
+  function clear() {
+    view.clearTimeout(timer);
+    hovered?.row.querySelector('.local-explorer-entry')?.removeAttribute('aria-describedby');
+    hovered = undefined;
+    tooltip.hidden = true;
+  }
+
+  function position() {
+    const gap = 14;
+    const inset = 6;
+    const {x,y} = hovered;
+    const {offsetWidth,offsetHeight} = tooltip;
+    const left = x + gap + offsetWidth <= view.innerWidth - inset ? x + gap : x - gap - offsetWidth;
+    const top = y + gap + offsetHeight <= view.innerHeight - inset ? y + gap : y - gap - offsetHeight;
+    tooltip.style.left = Math.max(inset,Math.min(left,view.innerWidth - offsetWidth - inset)) + 'px';
+    tooltip.style.top = Math.max(inset,Math.min(top,view.innerHeight - offsetHeight - inset)) + 'px';
+  }
+
+  function paint(entry,details,loading) {
+    const addLine = (label,value) => {
+      const line = element('div','local-explorer-hover-field');
+      line.append(element('span','local-explorer-hover-label',label + '：'),element('span','',value));
+      tooltip.append(line);
+    };
+    tooltip.replaceChildren(element('strong','local-explorer-hover-name',entry.name));
+    addLine('类型',fileType(entry));
+    addLine('修改日期',dateText(entry.modified));
+    const size = entry.isDirectory ? details?.size : entry.size;
+    addLine('大小',entry.isDirectory && !Number.isFinite(size) ? (loading ? '正在读取…' : '未统计') : sizeText(size));
+    if (details) {
+      const summarize = (names,more) => names.join('、') + (more ? (names.length ? '…' : '更多') : '');
+      addLine('文件夹',summarize(details.folders,details.moreFolders) || '—');
+      addLine('文件',summarize(details.files,details.moreFiles) || '—');
+    }
+    tooltip.hidden = false;
+    position();
+  }
+
+  async function show(request) {
+    if (hovered !== request || !request.row.isConnected || !canShow()) return;
+    const {entry} = request;
+    const load = entry.isDirectory && hoverDetails;
+    request.row.querySelector('.local-explorer-entry')?.setAttribute('aria-describedby',tooltip.id);
+    paint(entry,null,Boolean(load));
+    if (!load) return;
+    let details;
+    try { details = await load({path:entry.path,includeHidden:showHidden()}); }
+    catch { details = null; }
+    if (hovered !== request) return;
+    if (!request.row.isConnected || !canShow()) { clear(); return; }
+    paint(entry,details,false);
+  }
+
+  function point(event) {
+    const row = event.target.closest('tr[data-entry-index]:not([hidden])');
+    if (event.pointerType === 'touch' || event.buttons || !canShow() || !tbody.contains(row) ||
+        event.target.closest('[data-explorer-row-asset]')) { clear(); return; }
+    if (hovered?.row === row) {
+      if (tooltip.hidden) {
+        hovered.x = event.clientX;
+        hovered.y = event.clientY;
+      }
+      return;
+    }
+    clear();
+    const entry = entryAt(row);
+    if (!entry?.path) return;
+    const request = {row,entry,x:event.clientX,y:event.clientY};
+    hovered = request;
+    timer = view.setTimeout(() => void show(request),600);
+  }
+
+  scroller.addEventListener('pointerover',point);
+  scroller.addEventListener('pointermove',point);
+  scroller.addEventListener('pointerleave',clear);
+  scroller.addEventListener('scroll',clear,{passive:true});
+  owner.addEventListener('pointerdown',clear,true);
+  owner.addEventListener('keydown',clear,true);
+  view.addEventListener('blur',clear);
+  view.addEventListener('resize',clear);
+  return clear;
 }
 
 function pathKey(path) {
@@ -165,7 +266,7 @@ function createTab() {
   };
 }
 
-function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbnail,fileIcon},isActive) {
+function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbnail,fileIcon},isActive,onPreview) {
   const owner = tbody.ownerDocument;
   const Observer = owner.defaultView.IntersectionObserver;
   if (!(thumbnail || folderThumbnail || sequenceThumbnail || fileIcon) || !Observer) return () => {};
@@ -181,24 +282,25 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
   let currentSequenceSize = 0;
   let currentPreviews = true;
   let currentFirstRow;
+  let currentLastRow;
 
   function imageSource(value) {
     return typeof value === 'string' && value.startsWith('data:image/') ? value : null;
   }
 
-  async function filePreview({path,size,showPreviews}) {
+  async function filePreview({path,size,showPreviews,teamAssetId}) {
     let source = null;
     let icon = null;
     let cacheable = true;
     if (showPreviews && thumbnail) {
-      try { source = imageSource(await thumbnail({path,size:Math.max(size,128)})); }
+      try { source = imageSource(await thumbnail({path,size:Math.max(size,128),teamAssetId})); }
       catch { cacheable = false; }
     }
-    if (fileIcon) {
+    if (fileIcon && !(teamAssetId && source)) {
       try { icon = imageSource(await fileIcon({path,size:source ? 24 : size})); }
       catch { cacheable = false; }
     }
-    return {source:source || icon,badge:source ? icon : null,cacheable};
+    return {source:source || icon,badge:source ? icon : null,cacheable,cover:Boolean(source)};
   }
 
   async function folderPreview({path,size}) {
@@ -223,11 +325,11 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
     }
   }
 
-  function requestPreview({path,key,size,load,showPreviews,revision:requestedRevision}) {
+  function requestPreview({path,key,size,load,showPreviews,teamAssetId,revision:requestedRevision}) {
     if (cache.has(key)) return Promise.resolve(cache.get(key));
     const pending = inFlight.get(key);
     if (pending) return pending;
-    const work = Promise.resolve().then(() => load({path,size,showPreviews})).then(preview => {
+    const work = Promise.resolve().then(() => load({path,size,showPreviews,teamAssetId})).then(preview => {
       if (requestedRevision === revision && preview.cacheable !== false) cachePreview(key,preview);
       return preview;
     }).catch(() => undefined).finally(() => {
@@ -264,6 +366,7 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
       image.className = 'local-explorer-sequence-thumbnail';
       row.querySelector('.local-explorer-sequence-toggle').append(image);
       row.setAttribute('data-has-thumbnail','');
+      onPreview();
       return;
     }
     image.className = 'local-explorer-entry-thumbnail';
@@ -274,6 +377,7 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
     } else {
       const visual = owner.createElement('span');
       visual.className = 'local-explorer-file-thumbnail';
+      visual.toggleAttribute('data-cover-preview',preview.cover);
       visual.append(image);
       if (main && badge) {
         badge.className = 'local-explorer-file-badge';
@@ -282,6 +386,7 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
       button.insertBefore(visual,button.querySelector('.local-explorer-entry-name'));
     }
     row.setAttribute('data-has-thumbnail','');
+    onPreview();
   }
 
   function pump() {
@@ -306,17 +411,29 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
 
   return (entries,size = 0,refresh = false,folderSize = 0,showPreviews = true,sequenceSize = 0) => {
     const firstRow = tbody.firstElementChild;
-    if (!refresh && currentSize === size && currentFolderSize === folderSize && currentFirstRow === firstRow &&
-        currentPreviews === showPreviews && currentSequenceSize === sequenceSize) return;
+    const lastRow = tbody.lastElementChild;
+    const sameSettings = !refresh && currentSize === size && currentFolderSize === folderSize &&
+      currentPreviews === showPreviews && currentSequenceSize === sequenceSize;
+    if (sameSettings && currentFirstRow === firstRow && currentLastRow === lastRow) return;
     const removePreviews = currentPreviews && !showPreviews;
     currentSize = size;
     currentFolderSize = folderSize;
     currentSequenceSize = sequenceSize;
     currentFirstRow = firstRow;
+    currentLastRow = lastRow;
     currentPreviews = showPreviews;
-    observer.disconnect();
-    queued.clear();
-    candidates.clear();
+    if (!sameSettings) {
+      observer.disconnect();
+      queued.clear();
+      candidates.clear();
+    } else {
+      for (const row of candidates.keys()) {
+        if (row.parentNode === tbody) continue;
+        observer.unobserve(row);
+        queued.delete(row);
+        candidates.delete(row);
+      }
+    }
     if (refresh) {
       revision++;
       cache.clear();
@@ -332,14 +449,16 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
       if (!size && !folderSize && !sequenceSize) return;
     }
     for (const row of tbody.querySelectorAll('[data-entry-index], [data-sequence-cover-index]')) {
+      if (candidates.has(row)) continue;
       const isSequence = row.dataset.sequenceCoverIndex !== undefined;
       const entry = entries[Number(row.dataset.sequenceCoverIndex ?? row.dataset.entryIndex)];
       if (!entry) continue;
       const load = isSequence ? sequenceThumbnail && sequencePreview : entry.isDirectory ? folderThumbnail && folderPreview : filePreview;
       const previewSize = isSequence ? sequenceSize : entry.isDirectory ? folderSize : size;
       if (!load || !previewSize) continue;
-      candidates.set(row,{path:entry.path,isDirectory:entry.isDirectory,isSequence,size:previewSize,load,showPreviews,revision,
-        key:JSON.stringify([revision,pathKey(entry.path),entry.isDirectory,isSequence,entry.modified,entry.size,previewSize,showPreviews])});
+      candidates.set(row,{path:entry.path,isDirectory:entry.isDirectory,isSequence,size:previewSize,load,showPreviews,
+        teamAssetId:entry.teamAssetId,revision,
+        key:JSON.stringify([revision,pathKey(entry.path),entry.isDirectory,isSequence,entry.modified,entry.size,previewSize,showPreviews,entry.teamAssetId])});
       observer.observe(row);
     }
   };
@@ -354,6 +473,7 @@ function visibleEntryDetails(scroller,tbody,entryDetails,isActive,applyDetails) 
   let busy = false;
   let revision = 0;
   let previousFirstRow;
+  let previousLastRow;
   let previousColumns;
 
   async function pump() {
@@ -404,9 +524,11 @@ function visibleEntryDetails(scroller,tbody,entryDetails,isActive,applyDetails) 
 
   return (entries = [],columns = [],refresh = false) => {
     const firstRow = tbody.firstElementChild;
+    const lastRow = tbody.lastElementChild;
     const enabled = columns.join(',');
-    if (!refresh && previousFirstRow === firstRow && previousColumns === enabled) return;
+    if (!refresh && previousFirstRow === firstRow && previousLastRow === lastRow && previousColumns === enabled) return;
     previousFirstRow = firstRow;
+    previousLastRow = lastRow;
     previousColumns = enabled;
     observer.disconnect();
     queued.clear();
@@ -431,11 +553,12 @@ function visibleEntryDetails(scroller,tbody,entryDetails,isActive,applyDetails) 
 
 export function initLocalExplorer({
   root,tabBar,browse,open,reveal,contextMenu,computer,driveDetails,thumbnail,columns,
-  folderThumbnail,sequenceThumbnail,fileIcon,entryDetails,selectAllEntries,clipboard,pasteConflicts,fileAction,onOpenAssetLibrary,onOpenFiles,treeChildren,
-  onBrowseAssets,onAddToAssets,onOpenAssetPane,onOpenAssetDetails,onSelectionChange,onQuickPreview,onDetachTab,onInspectRenderSequence,onCompareExrChannels,
+  folderThumbnail,sequenceThumbnail,fileIcon,entryDetails,hoverDetails,selectAllEntries,clipboard,pasteConflicts,fileAction,onOpenAssetLibrary,onOpenFiles,treeChildren,
+  onBrowseAssets,onAddToAssets,onOpenAssetDetails,onSelectionChange,onFolderNavigation,onQuickPreview,onDetachTab,onInspectRenderSequence,onCompareExrChannels,
+  onOpenMaterialVideo,onCompareMaterialVideos,
   canCloseLastTab,
-  lookupAssets,onLoadAssets,onToggleFavorite,assetRating,assetComparison,onAddToCollection,onAddToBasket,onSendToC4d,onAddToWhiteboard,
-  canMoveIndexedFiles,onMoveIndexedFiles,onProjectDependencies,onCreateFolderShortcut,onInspectCleanup,onOpenShotBoard,searchAssets,assetSearchKey,
+  lookupAssets,onLoadAssets,onToggleFavorite,assetRating,assetComparison,onAddToCollection,onSendToC4d,
+  canMoveIndexedFiles,onMoveIndexedFiles,onProjectDependencies,onCreateFolderShortcut,onInspectCleanup,searchAssets,assetSearchKey,
   projectFiltersEnabled = false,
   detachedWindow = false,deferInitialTab = false,preferences,
   copy = text => navigator.clipboard.writeText(text),
@@ -443,10 +566,16 @@ export function initLocalExplorer({
   const panel = root?.querySelector('#local-explorer');
   if (!panel || !browse) {
     return {refresh:() => false,focusAddress:() => false,exit:() => false,openPath:() => false,openShellPath:() => false,
-      revealSource:() => false,revealSources:() => false,show:() => false,
+      revealSource:() => false,revealSources:() => false,locateMaterialFiles:() => false,show:() => false,
       restoreDetachedTab:() => false,
       getCurrentDirectory:() => null,getDirectorySearch:() => '',getFileActionDirectory:() => null,getSelectedPath:() => null,getSelectedEntry:() => null,
-      getSelectedEntries:() => [],getTabCount:() => 0,applyPreferences:() => {},clearRecentFolders:() => {},refreshAssetDetails:() => {},
+      getSelectedEntries:() => [],getVisibleFileEntries:() => [],getTabCount:() => 0,applyPreferences:() => {},clearRecentFolders:() => {},refreshAssetDetails:() => {},refreshPreviewCacheSettings:() => {},
+      setMaterialFolderView:(_active,moveContent) => moveContent?.(),setMaterialFormats:() => false,applyMaterialSort:() => false,
+      setMaterialSelectionFilter:() => false,setMaterialDisplay:() => false,
+      getMaterialIncludeSubfolders:() => false,canMaterialIncludeSubfolders:() => false,setMaterialIncludeSubfolders:() => false,
+      focusDirectorySearch:() => false,setDirectorySearch:() => false,selectVisibleMaterialRows:() => false,
+      getMaterialSort:() => ({sortBy:'name',descending:false}),
+      getMaterialDisplay:() => ({view:defaultMaterialDisplay.view,size:defaultMaterialDisplay.iconSize,fit:defaultMaterialDisplay.fit}),
       getTabIdentity:() => null,showTabIdentity:() => false,canDuplicateActive:() => false,duplicateActive:() => false,
       findManagedTab:() => null,setTabPinned:() => false,closeOtherTabs:() => false,canCloseOtherTabs:() => false,
       closeManagedTab:() => false,restoreClosedTab:() => false,hasClosedTabs:() => false,
@@ -510,10 +639,8 @@ export function initLocalExplorer({
   const assetButton = navigation.querySelector('[data-explorer-assets]');
   if (assetButton) buttons.set('close',assetButton);
   const browseAssetsButton = panel.querySelector('[data-explorer-asset-action="locate"]');
-  const openAssetPaneButton = panel.querySelector('[data-explorer-asset-action="pane"]');
   const favoriteAssetButton = panel.querySelector('[data-explorer-asset-action="favorite"]');
   const collectAssetsButton = panel.querySelector('[data-explorer-asset-action="collect"]');
-  const loadAssetsButton = panel.querySelector('[data-explorer-asset-action="load"]');
   const detailCache = new Map();
   let tab = createTab();
   const tabs = deferInitialTab ? [] : [tab];
@@ -565,13 +692,25 @@ export function initLocalExplorer({
   let marqueeFrame = 0;
   let suppressMarqueeClick = false;
   let transferRevision = 0;
+  let materialFolderView = null;
+  let materialIncludeSubfolders = false;
+  let materialFormats;
+  let materialSelectionFilter;
+  const materialFacetsChanged = new EventTarget();
+  const materialScopeChanged = new EventTarget();
+  let materialDisplay;
+  let materialPageFrame;
+  let masonryFrame;
+  let masonryWidth;
+  let masonryPrependAnchor;
+  const materialOrder = {sortBy:'name',descending:false};
 
   const isActive = () => !root.hidden && !root.classList.contains('hidden');
   const addressCompletion = initExplorerAddressCompletion({input:address,popup:form.querySelector('[data-address-completions]'),
     read:treeChildren && (params => treeChildren({...params,...(prefs.showHidden && {showHidden:true})})),
     isActive:() => isActive() && !tab.request && !tab.fileAction,
   });
-  const showThumbnails = gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbnail,fileIcon},isActive);
+  const showThumbnails = gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbnail,fileIcon},isActive,scheduleMaterialMasonry);
   const tabPath = item => item.history[item.index] ?? item.initialPath ?? '';
   const tabLocation = item => item.request?.destination ?? item.snapshot?.directory ?? tabPath(item);
   const getTabCount = () => tabs.length;
@@ -580,10 +719,14 @@ export function initLocalExplorer({
   const catalogOnly = () => tab.searchScope === 'library' && Boolean(tab.catalogQuery);
   const searchText = () => tab.searchScope === 'folder' ? tab.query : tab.catalogQuery;
   const isDriveView = snapshot => snapshot && (!snapshot.directory || snapshot.directory === networkLocation);
+  const fileViewSettings = () => materialFolderView ?? tab;
+  const materialCards = () => Boolean(materialFolderView && ['grid','masonry'].includes(fileViewSettings().view));
+  const materialBrowsing = snapshot => Boolean(materialFolderView && snapshot?.directory && !isDriveView(snapshot));
   const getCurrentDirectory = () => !isDriveView(tab.snapshot) && tab.snapshot?.directory || null;
   const getDirectorySearch = () => getCurrentDirectory() && tab.searchScope !== 'library' ? search.value.trim() : '';
   const getFileActionDirectory = () => isActive() && !catalogOnly() && !tab.request && !tab.fileAction ? getCurrentDirectory() : null;
   const directorySelections = createExplorerDirectorySelections(storage,treePathKey);
+  const directoryPositions = new Map();
   const projectFilters = projectFiltersEnabled && initExplorerProjectFilters({
     panel,storage,key:treePathKey,
     onChange(root) {
@@ -619,11 +762,27 @@ export function initLocalExplorer({
   };
   const isDownloads = directory => Boolean(directory && (places?.folders || []).some(folder =>
     folder.id === 'downloads' && pathKey(folder.path) === pathKey(directory)));
-  const orderFor = (item,directory) => isDownloads(directory) ? item.downloadsOrder || defaultDownloadsOrder : item;
+  const orderFor = (item,directory) => materialFolderView && directory && directory !== networkLocation
+    ? materialOrder : isDownloads(directory) ? item.downloadsOrder || defaultDownloadsOrder : item;
+  const formatsFor = directory => materialFolderView && directory && directory !== networkLocation ? materialFormats : undefined;
+  const materialFilterFor = directory => materialFolderView && directory && directory !== networkLocation ? materialSelectionFilter : undefined;
+  const canIncludeSubfolders = directory => Boolean(materialFolderView && directory &&
+    directory !== networkLocation && !/^(?:\\\\\?\\UNC\\|\\\\)[^\\/]+[\\/]?$/i.test(directory));
+  const materialSubfoldersFor = directory => materialIncludeSubfolders && canIncludeSubfolders(directory);
+  function getMaterialScopeState() {
+    const {snapshot,request} = tab;
+    return {
+      pending:Boolean(materialFolderView && request && !request.extendMaterial &&
+        (request.materialSubfolders || Boolean(snapshot?.materialSubfolders) !== request.materialSubfolders)),
+      files:snapshot?.materialSubfolders ? snapshot.materialFileCount : undefined,
+      partial:Boolean(snapshot?.materialSubfolders && snapshot.truncated),
+    };
+  }
   function setOrder(changes) {
     tab.emptyFallback = false;
     const directory = getCurrentDirectory();
-    if (isDownloads(directory)) tab.downloadsOrder = {...orderFor(tab,directory),...changes};
+    if (materialFolderView && directory) Object.assign(materialOrder,changes);
+    else if (isDownloads(directory)) tab.downloadsOrder = {...orderFor(tab,directory),...changes};
     else Object.assign(tab,changes);
   }
   const svg = name => {
@@ -641,6 +800,10 @@ export function initLocalExplorer({
     if (tag === 'button') node.type = 'button';
     return node;
   };
+  const clearEntryHover = initEntryHover({root,scroller,tbody,element,entryAt:clickedEntry,hoverDetails,
+    showHidden:() => prefs.showHidden,
+    canShow:() => isActive() && !table.hidden && !tab.request && !tab.fileAction && !menuOpen &&
+      !root.hasAttribute('data-file-dragging') && !owner.querySelector('dialog[open]')});
   const totalCount = owner.createTextNode('');
   const selectionCount = element('span','local-explorer-selection-count');
   selectionCount.tabIndex = -1;
@@ -748,10 +911,6 @@ export function initLocalExplorer({
   }
 
   function updateAssetControls() {
-    if (loadAssetsButton) {
-      loadAssetsButton.hidden = !onLoadAssets || !lookupAssets || assetDataRequested || assetDetails.available;
-      loadAssetsButton.disabled = loadingAssets;
-    }
     if (collectAssetsButton) {
       collectAssetsButton.hidden = !onAddToCollection || !getCurrentDirectory() || catalogOnly() || !hasSelectedFiles();
       collectAssetsButton.disabled = Boolean(tab.request || tab.fileAction);
@@ -828,7 +987,6 @@ export function initLocalExplorer({
   }
 
   function displayStatus() {
-    status.setAttribute('aria-live',tab.status === '正在读取文件列表…' ? 'off' : 'polite');
     status.textContent = tab.status;
     status.hidden = !tab.status;
     status.toggleAttribute('data-error',tab.error);
@@ -860,11 +1018,14 @@ export function initLocalExplorer({
     const physical = driveView || catalogOnly() ? '' : snapshot?.directory;
     projectFilters?.render?.(physical,Boolean(tab.projectFilterBypass),Boolean(blocked));
     listing.setAttribute('aria-busy',String(Boolean(request)));
+    materialScopeChanged.dispatchEvent(new Event('change'));
     setDisabled('back',blocked || index <= 0);
     setDisabled('forward',blocked || index >= history.length - 1);
     setDisabled('history',blocked || !contextMenu || (history.length < 2 && !physical));
     setDisabled('up',blocked || !snapshot?.directory);
     setDisabled('refresh',blocked || !snapshot);
+    const refreshButton = buttons.get('refresh');
+    if (refreshButton) refreshButton.title = canIncludeSubfolders(physical) ? '从缓存刷新（F5）' : '刷新（F5）';
     setDisabled('drives',blocked || snapshot?.directory === null);
     setDisabled('open',blocked || multiple || !selected || (!selected.isDirectory && !open));
     setDisabled('copy',blocked || !(tab.selection.size || physical));
@@ -880,10 +1041,9 @@ export function initLocalExplorer({
       rename.title = renameLabel + '（F2）';
     }
     setDisabled('reveal',blocked || multiple || !reveal || !(selected?.path || physical));
-    setDisabled('previous-page',blocked || snapshot?.previousOffset == null);
-    setDisabled('next-page',blocked || snapshot?.nextOffset == null);
+    setDisabled('previous-page',blocked || materialBrowsing(snapshot) || snapshot?.previousOffset == null);
+    setDisabled('next-page',blocked || materialBrowsing(snapshot) || snapshot?.nextOffset == null);
     if (browseAssetsButton) browseAssetsButton.disabled = !onBrowseAssets || blocked || !physical || multiple && !hasSelectedFiles();
-    if (openAssetPaneButton) openAssetPaneButton.disabled = !onOpenAssetPane;
     updateAssetControls();
     addTabButton.disabled = tabs.length >= tabLimit;
     const pinned = physical && pins.some(item => pathKey(item.path) === pathKey(physical));
@@ -897,11 +1057,10 @@ export function initLocalExplorer({
       searchScope.disabled = !snapshot;
       searchScope.value = tab.searchScope;
     }
-    search.placeholder = tab.searchScope === 'library' ? '搜索当前资产库' : tab.searchScope === 'both' ? '搜索目录和资产库'
+    search.placeholder = tab.searchScope === 'library' ? '搜索素材工作区' : tab.searchScope === 'both' ? '搜索目录和素材'
       : '在' + nameForPath(tabPath(tab)) + '中搜索';
     search.setAttribute('aria-label',search.placeholder);
-    const view = driveView ? tab.driveView : tab.view;
-    const iconSize = driveView ? tab.driveIconSize : tab.iconSize;
+    const {view,iconSize} = driveView ? {view:tab.driveView,iconSize:tab.driveIconSize} : fileViewSettings();
     for (const button of viewButtons) {
       const size = button.dataset.explorerIconSize;
       button.disabled = !snapshot;
@@ -1107,28 +1266,59 @@ export function initLocalExplorer({
     });
   }
 
+  function directTreeItems(items,key) {
+    const seen = new Set();
+    return items.filter(item => {
+      if (typeof item?.path !== 'string' || typeof item.name !== 'string' || !item.path || !item.name) return false;
+      const childKey = treePathKey(item.path);
+      if (seen.has(childKey) || childKey === key || treePathKey(pathLocations(item.path).at(-2)?.path) !== key)
+        return false;
+      seen.add(childKey);
+      return true;
+    });
+  }
+
+  function seedTreeListing(snapshot,query) {
+    if (!treeChildren || isDriveView(snapshot) || query || snapshot.projectFilter || snapshot.materialFilter?.filesOnly || snapshot.truncated ||
+        snapshot.previousOffset != null || snapshot.nextOffset != null || snapshot.total !== snapshot.entries.length)
+      return;
+    const key = treePathKey(snapshot.directory);
+    const items = directTreeItems(snapshot.entries.filter(item => item.isDirectory),key)
+      .sort((a,b) => a.name.localeCompare(b.name));
+    treeListings.set(key,{items,failed:false});
+  }
+
+  function refreshFolderTree() {
+    for (const [key,listing] of treeListings) if (listing.failed) treeListings.delete(key);
+    if (tab.snapshot) seedTreeListing(tab.snapshot,tab.query);
+    scheduleSystemTree();
+  }
+
   function treeListing(path,known) {
     if (!treeChildren || !isActive()) return null;
     const key = treePathKey(path);
-    if (treeListings.has(key)) return treeListings.get(key);
-    if (treeRunning >= treeWorkers) return null;
-    const job = {items:null,failed:false};
+    const existing = treeListings.get(key);
+    if ((existing && !existing.retryReady) || treeRunning >= treeWorkers) return existing ?? null;
+    const job = existing || {items:null,failed:false,retries:0};
+    job.retryReady = false;
     treeListings.set(key,job);
     treeRunning++;
     const showHidden = prefs.showHidden;
     void Promise.resolve().then(() => treeChildren({path,...(showHidden && {showHidden:true}),
       ...(known && {activeChild:known.path})})).then(items => {
       if (!Array.isArray(items)) throw Error('无法读取子文件夹');
-      const seen = new Set();
-      job.items = items.filter(item => {
-        if (typeof item?.path !== 'string' || typeof item.name !== 'string' || !item.path || !item.name) return false;
-        const childKey = treePathKey(item.path);
-        if (seen.has(childKey) || childKey === key || treePathKey(pathLocations(item.path).at(-2)?.path) !== key)
-          return false;
-        seen.add(childKey);
-        return true;
-      });
-    }).catch(() => { job.failed = true; }).finally(() => {
+      job.items = directTreeItems(items,key);
+    }).catch(failure => {
+      const delay = treeRetryDelays[job.retries];
+      if (delay != null && String(failure?.message || failure).includes('仍有文件夹等待读取')) {
+        job.retries++;
+        owner.defaultView.setTimeout(() => {
+          if (treeListings.get(key) !== job) return;
+          job.retryReady = true;
+          scheduleSystemTree();
+        },delay);
+      } else job.failed = true;
+    }).finally(() => {
       treeRunning--;
       scheduleSystemTree();
     });
@@ -1539,15 +1729,45 @@ export function initLocalExplorer({
     return dot > 0 && dot < entry.name.length - 1 ? entry.name.slice(0,dot) : entry.name;
   }
 
-  function entryRows(entries,boundaries) {
+  function entryRows(entries,boundaries,reuseEntries) {
     const fragment = owner.createDocumentFragment();
+    const existingRows = new Map();
+    const existingStacks = new Map();
+    if (reuseEntries) {
+      for (const row of tbody.querySelectorAll('[data-entry-index]'))
+        existingRows.set(reuseEntries[Number(row.dataset.entryIndex)],row);
+      for (const button of tbody.querySelectorAll('[data-explorer-sequence-toggle]')) {
+        const sequence = sequenceGroups.get(Number(button.dataset.explorerSequenceToggle));
+        if (sequence) existingStacks.set(sequence.key,{sequence,button});
+      }
+    }
+    const appendEntry = (entry,index,group,collapsed,inSequence = false) => {
+      const existing = existingRows.get(entry);
+      if (existing && existing.classList.contains('local-explorer-sequence-frame') === inSequence) {
+        existing.dataset.entryIndex = index;
+        fragment.append(existing);
+      } else fragment.append(entryRow(entry,index,group,collapsed,inSequence));
+    };
     sequenceGroups = prefs.stackSequences ? groupExplorerRenderSequences(entries,treePathKey) : new Map();
     const expanded = new Set();
+    const cards = materialCards();
+    const entriesBySection = cards
+      ? [true,false].flatMap(directory => [...entries.entries()].filter(([,entry]) => entry.isDirectory === directory))
+      : entries.entries();
+    let section;
     let currentGroup;
-    for (const [index,entry] of entries.entries()) {
+    for (const [index,entry] of entriesBySection) {
       const sequence = sequenceGroups.get(index);
       if (sequence && sequence.representativeIndex !== index) continue;
-      const group = boundaries ? dateGroup(entry,boundaries) : null;
+      if (cards && section !== entry.isDirectory) {
+        section = entry.isDirectory;
+        const heading = element('tr','file-material-section-heading');
+        const cell = heading.insertCell();
+        cell.colSpan = columnLayout?.columnCount || 4;
+        cell.append(element('h3','',section ? '子文件夹' : '素材'));
+        fragment.append(heading);
+      }
+      const group = !cards && boundaries ? dateGroup(entry,boundaries) : null;
       const collapsed = group !== null && tab.collapsedDateGroups.has(group);
       if (group !== null && group !== currentGroup) {
         currentGroup = group;
@@ -1562,16 +1782,25 @@ export function initLocalExplorer({
         fragment.append(heading);
       }
       if (!sequence) {
-        fragment.append(entryRow(entry,index,group,collapsed));
+        appendEntry(entry,index,group,collapsed);
         continue;
       }
       const open = tab.expandedSequences.has(sequence.key) ||
         sequence.frames.some(frame => tab.selection.has(pathKey(frame.entry.path)));
-      fragment.append(sequenceRow(sequence,group,collapsed,open));
+      const existing = existingStacks.get(sequence.key);
+      if (existing && existing.sequence.first === sequence.first && existing.sequence.last === sequence.last &&
+          existing.sequence.frames.length === sequence.frames.length &&
+          existing.sequence.frames[0].entry === sequence.frames[0].entry &&
+          existing.button.getAttribute('aria-expanded') === String(open)) {
+        const row = existing.button.closest('tr');
+        row.dataset.sequenceCoverIndex = sequence.frames[0].index;
+        existing.button.dataset.explorerSequenceToggle = sequence.representativeIndex;
+        fragment.append(row);
+      } else fragment.append(sequenceRow(sequence,group,collapsed,open));
       if (open) {
         expanded.add(sequence.key);
         const frames = [...sequence.frames].sort((a,b) => a.index - b.index);
-        for (const frame of frames) fragment.append(entryRow(frame.entry,frame.index,group,collapsed,true));
+        for (const frame of frames) appendEntry(frame.entry,frame.index,group,collapsed,true);
       }
     }
     tab.expandedSequences = expanded;
@@ -1586,10 +1815,18 @@ export function initLocalExplorer({
     if (entry.isDirectory) markDropTarget(row,entry.path,entry.name);
     const button = element('button','local-explorer-entry');
     button.tabIndex = -1;
-    button.title = entry.name;
     const name = displayEntryName(entry);
     button.setAttribute('aria-label',name + (entry.isDirectory ? '，文件夹' : ''));
     button.toggleAttribute('data-directory',entry.isDirectory);
+    if (materialCards()) {
+      row.toggleAttribute('data-material-folder',entry.isDirectory);
+      if (!entry.isDirectory) {
+        const dot = entry.name.lastIndexOf('.');
+        if (dot > 0 && dot < entry.name.length - 1) {
+          button.dataset.materialFormat = entry.name.slice(dot + 1).toUpperCase();
+        }
+      }
+    }
     button.append(svg(entry.isDirectory ? 'folder' : 'notes'));
     if (entry.isDirectory) {
       const preview = element('span','local-explorer-folder-preview');
@@ -1599,6 +1836,8 @@ export function initLocalExplorer({
     button.append(element('span','local-explorer-entry-name',name));
     const nameCell = element('td');
     nameCell.append(button);
+    if (materialCards() && onOpenMaterialVideo)
+      addMaterialVideoCard(entry,button,nameCell,svg('play'));
     if (columnLayout) columnLayout.appendCells(row,entry,nameCell);
     else {
       row.append(nameCell);
@@ -1619,6 +1858,10 @@ export function initLocalExplorer({
     const button = element('button','local-explorer-sequence-toggle');
     button.type = 'button';
     button.dataset.explorerSequenceToggle = sequence.representativeIndex;
+    if (materialCards()) {
+      const dot = sequence.frames[0].entry.name.lastIndexOf('.');
+      if (dot > 0) button.dataset.materialFormat = sequence.frames[0].entry.name.slice(dot + 1).toUpperCase();
+    }
     button.setAttribute('aria-expanded',String(open));
     const number = frame => String(frame).padStart(sequence.padding,'0');
     button.title = `${sequence.label} · ${number(sequence.first)}–${number(sequence.last)}`;
@@ -1761,6 +2004,10 @@ export function initLocalExplorer({
       if (!stacked && selectAllEntries && current.directory && !isDriveView(current) && current.total > entries.length) {
         const listing = await selectAllEntries({address:current.directory,...(item.query && {query:item.query}),
           ...(current.projectFilter && {projectFilter:current.projectFilter}),
+          ...(current.formats && {formats:current.formats}),
+          ...(current.materialFilter && {materialFilter:current.materialFilter}),
+          ...(current.materialSubfolders && {materialSubfolders:true}),
+          ...(current.materialFromTeamIndex && {materialFromTeamIndex:true}),
           ...(prefs.showHidden && {showHidden:true})});
         if (!Array.isArray(listing?.entries)) throw Error('无法选择此目录的项目。');
         entries = listing.entries;
@@ -1778,14 +2025,21 @@ export function initLocalExplorer({
   }
 
   function updateView() {
-    const iconView = tab.view === 'grid';
+    clearEntryHover();
+    const {view,iconSize} = fileViewSettings();
+    const iconView = view === 'grid' || view === 'masonry';
     const driveGrid = tab.driveView === 'grid';
+    const cards = materialCards() && Boolean(getCurrentDirectory());
+    if (cardPresentationChanged(cards)) drawSelection();
+    table.toggleAttribute('data-material-masonry',cards && view === 'masonry');
+    if (cards) table.dataset.materialFit = materialFolderView.fit;
+    else table.removeAttribute('data-material-fit');
     table.classList.toggle('local-explorer-grid',iconView);
-    if (iconView || tab.view === 'details') table.removeAttribute('data-explorer-display');
-    else table.dataset.explorerDisplay = tab.view;
+    if (iconView || view === 'details') table.removeAttribute('data-explorer-display');
+    else table.dataset.explorerDisplay = view;
     drivesHost.dataset.explorerDisplay = tab.driveView;
     drivesHost.toggleAttribute('data-list',!driveGrid);
-    if (iconView) table.dataset.explorerZoom = tab.iconSize;
+    if (iconView) table.dataset.explorerZoom = iconSize;
     else table.removeAttribute('data-explorer-zoom');
     if (driveGrid) drivesHost.dataset.explorerZoom = tab.driveIconSize;
     else drivesHost.removeAttribute('data-explorer-zoom');
@@ -1794,28 +2048,139 @@ export function initLocalExplorer({
     const assetOnly = catalogOnly();
     scroller.toggleAttribute('data-explorer-catalog-only',assetOnly);
     const fileRowsVisible = isActive() && !table.hidden && !assetOnly;
-    const iconPixels = iconView ? thumbnailSizes[tab.iconSize] || 0 : tab.view === 'tiles' ? 128 : 0;
+    const iconPixels = cards ? materialThumbnailSizes[iconSize] : iconView ? thumbnailSizes[iconSize] || 0 : view === 'tiles' ? 128 : 0;
     const folderSize = fileRowsVisible && iconView && prefs.showThumbnails ? iconPixels : 0;
     const size = fileRowsVisible && (fileIcon || (prefs.showThumbnails && iconPixels)) ? iconPixels || 24 : 0;
     const sequenceSize = fileRowsVisible && prefs.showThumbnails && sequenceThumbnail
-      ? iconView ? iconPixels || 24 : tab.view === 'tiles' ? 128 : 0
+      ? iconView ? iconPixels || 24 : view === 'tiles' ? 128 : 0
       : 0;
     showThumbnails(tab.snapshot?.entries,size,false,folderSize,prefs.showThumbnails,sequenceSize);
-    showEntryDetails(tab.snapshot?.entries,fileRowsVisible && tab.view === 'details' ? columnLayout?.detailColumns : []);
+    showEntryDetails(tab.snapshot?.entries,fileRowsVisible && view === 'details' ? columnLayout?.detailColumns : []);
     assetDetails.observe(tab.snapshot?.entries,fileRowsVisible);
     catalogSearch.set(isActive() && tab.searchScope !== 'folder' && tab.catalogQuery
       ? {tab,query:tab.catalogQuery,directoryEntries:tab.searchScope === 'both' ? tab.snapshot?.entries : undefined}
       : null);
+    updateListingCount(tab.snapshot);
     count.hidden = !prefs.showStatus;
     if (footer) footer.hidden = assetOnly || !prefs.showStatus && pages.hidden;
     updateControls();
+    layoutMaterialMasonry();
   }
 
-  function render(previous = null,{revealTree = true} = {}) {
+  function scheduleMaterialPage(direction = 'next') {
+    const snapshot = tab.snapshot;
+    const offset = direction === 'next' ? snapshot?.nextOffset : snapshot?.previousOffset;
+    if (materialPageFrame || offset == null || !materialBrowsing(snapshot) || table.hidden ||
+        !snapshot.materialFacets || !isActive() || catalogOnly()) return;
+    materialPageFrame = owner.defaultView.requestAnimationFrame(() => {
+      materialPageFrame = undefined;
+      if (tab.snapshot !== snapshot || !materialBrowsing(snapshot) || !isActive() || table.hidden || catalogOnly() ||
+          tab.request || tab.fileAction || tab.error || marqueeGesture || owner.querySelector('dialog[open]') ||
+          !scroller.clientHeight || tab.stalePaths.has(pathKey(snapshot.directory))) return;
+      const distance = direction === 'next'
+        ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+        : scroller.scrollTop;
+      if (distance > materialPageDistance) return;
+      void navigate(snapshot.directory,{
+        index:tab.index,offset,extendMaterial:direction,revealTree:false,
+        materialCacheOnly:Boolean(snapshot.materialFromDisk || snapshot.materialFromTeamIndex),
+      });
+    });
+  }
+
+  function extendMaterialPage(snapshot,page,direction,offset) {
+    const next = direction === 'next';
+    const start = next ? snapshot.offset + snapshot.entries.length : page.offset + page.entries.length;
+    if (page.offset !== offset || start !== (next ? page.offset : snapshot.offset) ||
+        page.total !== snapshot.total || page.truncated !== snapshot.truncated ||
+        page.materialFromDisk !== snapshot.materialFromDisk || page.materialFromTeamIndex !== snapshot.materialFromTeamIndex ||
+        !page.entries.length) throw Error('文件索引已更新，请刷新后继续浏览。');
+    const segment = ({offset,previousOffset,nextOffset,entries}) => ({offset,previousOffset,nextOffset,length:entries.length});
+    const segments = snapshot.materialPages ?? [segment(snapshot)];
+    const materialPages = next ? [...segments,segment(page)] : [segment(page),...segments];
+    let entries = next ? [...snapshot.entries,...page.entries] : [...page.entries,...snapshot.entries];
+    if (materialPages.length > materialPageWindow) {
+      if (next) entries = entries.slice(materialPages.shift().length);
+      else entries = entries.slice(0,entries.length - materialPages.pop().length);
+    }
+    return {...snapshot,entries,materialPages,offset:materialPages[0].offset,
+      previousOffset:materialPages[0].previousOffset,nextOffset:materialPages.at(-1).nextOffset,selectedPath:null};
+  }
+
+  function layoutMaterialMasonry() {
+    const masonry = table.hasAttribute('data-material-masonry') && !table.hidden && tbody.clientWidth > 0;
+    if (!masonry) {
+      tbody.removeAttribute('data-masonry-positioned');
+      return;
+    }
+    const retainedAnchor = masonryPrependAnchor?.snapshot === tab.snapshot &&
+      masonryPrependAnchor.scrollTop === scroller.scrollTop ? masonryPrependAnchor : null;
+    const anchor = retainedAnchor?.anchor ?? visibleRowAnchor(tab.snapshot.entries);
+    const style = getComputedStyle(tbody);
+    const cssNumber = property => Number.parseFloat(style.getPropertyValue(property)) || 0;
+    const start = cssNumber('padding-inline-start');
+    const available = tbody.clientWidth - start - cssNumber('padding-inline-end');
+    const gap = cssNumber('column-gap');
+    const rows = [...tbody.children].filter(row => !row.hidden);
+    let bottoms = [cssNumber('padding-block-start')];
+    tbody.setAttribute('data-masonry-positioned','');
+    for (const row of rows) {
+      if (row.matches('.file-material-section-heading')) {
+        row.style.setProperty('--material-row-inline',start + 'px');
+        row.style.setProperty('--material-row-top',Math.max(...bottoms) + 'px');
+        row.style.setProperty('--material-row-width',available + 'px');
+        const folderSection = row.nextElementSibling?.hasAttribute('data-material-folder');
+        const desiredWidth = cssNumber('--material-card-unit') * (folderSection ? 2 : 3);
+        const columns = Math.max(1,Math.floor((available + gap) / (desiredWidth + gap)));
+        bottoms = Array(columns).fill(Math.max(...bottoms) + row.offsetHeight + gap);
+        continue;
+      }
+      const column = bottoms.indexOf(Math.min(...bottoms));
+      const width = (available - gap * (bottoms.length - 1)) / bottoms.length;
+      const source = row.querySelector('[data-cover-preview] img,.local-explorer-sequence-thumbnail img');
+      const ratio = source?.naturalWidth / source?.naturalHeight || 16 / 9;
+      row.style.setProperty('--material-masonry-aspect',Math.min(3,Math.max(.5,ratio)));
+      row.style.setProperty('--material-row-inline',start + column * (width + gap) + 'px');
+      row.style.setProperty('--material-row-top',bottoms[column] + 'px');
+      row.style.setProperty('--material-row-width',width + 'px');
+      bottoms[column] += row.offsetHeight + gap;
+    }
+    tbody.style.setProperty('--material-masonry-height',Math.max(...bottoms) + cssNumber('padding-block-end') + 'px');
+    if (anchor && restoreRowAnchor(anchor,tab.snapshot.entries) && retainedAnchor)
+      retainedAnchor.scrollTop = scroller.scrollTop;
+  }
+
+  function scheduleMaterialMasonry() {
+    if (masonryFrame || !table.hasAttribute('data-material-masonry')) return;
+    masonryFrame = owner.defaultView.requestAnimationFrame(() => {
+      masonryFrame = undefined;
+      layoutMaterialMasonry();
+    });
+  }
+
+  const materialMasonryResize = new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (width !== masonryWidth) scheduleMaterialMasonry();
+    masonryWidth = width;
+  });
+  materialMasonryResize.observe(table);
+  tbody.addEventListener('load',scheduleMaterialMasonry,true);
+
+  function cardPresentationChanged(cards) {
+    if (table.hasAttribute('data-material-cards') === cards) return false;
+    table.toggleAttribute('data-material-cards',cards);
+    if (!getCurrentDirectory()) return false;
+    tbody.replaceChildren(entryRows(tab.snapshot.entries,tab.snapshot.dateGroups));
+    return true;
+  }
+
+  function render(previous = null,{revealTree = true,extendMaterial} = {}) {
     const {snapshot} = tab;
+    if (materialFolderView && previous !== snapshot) materialFacetsChanged.dispatchEvent(new Event('change'));
     const directory = tabPath(tab);
     const sameLocation = previous && previous.directory === snapshot?.directory;
-    const samePage = sameLocation && previous.offset === snapshot?.offset &&
+    const samePage = sameLocation && previous.offset === snapshot?.offset && previous.formats === snapshot?.formats &&
+      previous.materialFilter === snapshot?.materialFilter &&
       previous.listingOrderKey === snapshot?.listingOrderKey;
     const driveView = isDriveView(snapshot);
     table.hidden = !snapshot || driveView;
@@ -1834,9 +2199,8 @@ export function initLocalExplorer({
       sequenceGroups.clear();
       tbody.replaceChildren();
       drivesHost.replaceChildren();
-      pages.hidden = empty.hidden = true;
+      empty.hidden = true;
       if (emptyHelp) emptyHelp.hidden = true;
-      totalCount.data = '';
       drawSelection();
       displayStatus();
       updateView();
@@ -1847,27 +2211,31 @@ export function initLocalExplorer({
       ? dateGroup(tab.selected,boundaries) : null;
     const revealGroup = revealedGroup !== null && tab.collapsedDateGroups.delete(revealedGroup);
     const sameRows = samePage && previous.entries.length === snapshot.entries.length &&
-      previous.entries.every(({path,name,isDirectory,size,modified,created},index) => {
+      previous.entries.every(({path,name,isDirectory,size,modified,created,teamAssetId},index) => {
         const entry = snapshot.entries[index];
         return path === entry.path && name === entry.name && isDirectory === entry.isDirectory &&
-          size === entry.size && modified === entry.modified && created === entry.created;
+          size === entry.size && modified === entry.modified && created === entry.created &&
+          teamAssetId === entry.teamAssetId;
       });
     const revealSequence = sameRows && tab.selection.size &&
       [...sequenceGroups].some(([index,sequence]) => !tab.expandedSequences.has(sequence.key) &&
         tab.selection.has(pathKey(snapshot.entries[index].path)));
+    let extensionAnchor;
     if (driveView) {
       sequenceGroups.clear();
       renderDrives(snapshot.entries);
     } else if (!sameRows || revealGroup || revealSequence || String(boundaries) !== String(renderedBoundaries)) {
-      const anchor = samePage && !snapshot.selectedPath ? visibleRowAnchor(previous.entries) : null;
-      tbody.replaceChildren(entryRows(snapshot.entries,boundaries));
-      if (anchor) restoreRowAnchor(anchor,snapshot.entries);
+      const anchor = (samePage || extendMaterial) && !snapshot.selectedPath
+        ? visibleRowAnchor(previous.entries,extendMaterial === 'previous') : null;
+      const focused = extendMaterial && tbody.contains(owner.activeElement) ? owner.activeElement : null;
+      tbody.replaceChildren(entryRows(snapshot.entries,boundaries,extendMaterial && previous.entries));
+      if (extendMaterial) extensionAnchor = anchor;
+      else if (anchor) restoreRowAnchor(anchor,snapshot.entries);
+      if (focused?.isConnected) focused.focus({preventScroll:true});
     }
     renderedBoundaries = boundaries;
-    const showPage = snapshot.previousOffset != null || snapshot.nextOffset != null;
-    pages.hidden = !showPage;
     empty.hidden = Boolean(snapshot.entries.length);
-    empty.textContent = tab.query ? '没有匹配的项目。' : directory === networkLocation
+    empty.textContent = tab.query || snapshot.formats ? '没有匹配的项目。' : directory === networkLocation
       ? '在地址栏输入共享路径，即可前往网络位置。' : directory ? '此文件夹为空。' : '没有可浏览的位置。';
     if (emptyHelp) {
       emptyHelp.hidden = empty.hidden || directory === networkLocation || (!directory && !tab.query);
@@ -1882,26 +2250,45 @@ export function initLocalExplorer({
         simplifiedQuery.textContent = suggestion ? `试试「${suggestion}」` : '';
       }
     }
-    totalCount.data = (showPage ? displayNumber.format(snapshot.offset + 1) + '–' +
-      displayNumber.format(snapshot.offset + snapshot.entries.length) + ' / ' : '') +
-      displayNumber.format(snapshot.total) + ' 个项目' + (snapshot.truncated ? '（目录条目过多，已部分显示）' : '');
-    if (!samePage) scroller.scrollTop = tab.scrollTop;
+    if (!samePage && !extendMaterial) scroller.scrollTop = tab.scrollTop;
     drawSelection();
     if (snapshot.selectedPath) entryItem(snapshot.entries.indexOf(tab.selected))?.scrollIntoView({block:'nearest',inline:'nearest'});
     displayStatus();
     updateView();
+    if (extensionAnchor && restoreRowAnchor(extensionAnchor,snapshot.entries) &&
+        extendMaterial === 'previous' && table.hasAttribute('data-material-masonry'))
+      masonryPrependAnchor = {snapshot,anchor:extensionAnchor,scrollTop:scroller.scrollTop};
+    tab.scrollTop = scroller.scrollTop;
+    if (extendMaterial !== 'previous') scheduleMaterialPage();
   }
 
-  function visibleRowAnchor(entries) {
-    if (!scroller.scrollTop || table.hidden) return null;
+  function updateListingCount(snapshot) {
+    const showPage = snapshot && !materialBrowsing(snapshot) &&
+      (snapshot.previousOffset != null || snapshot.nextOffset != null);
+    pages.hidden = !showPage;
+    if (!snapshot) {
+      totalCount.data = '';
+      return;
+    }
+    const partialLabel = snapshot.materialSubfolders ? '（部分子文件夹内容未显示）' : '（目录条目过多，已部分显示）';
+    const cacheLabel = snapshot.materialFromDisk ? ' · 本机列表缓存'
+      : snapshot.materialFromTeamIndex ? ' · 已有团队索引' : '';
+    const cacheUpdateLabel = snapshot.materialCacheIncomplete ? ' · 本次读取不完整，缓存未更新' : '';
+    totalCount.data = (showPage ? displayNumber.format(snapshot.offset + 1) + '–' +
+      displayNumber.format(snapshot.offset + snapshot.entries.length) + ' / ' : '') +
+      displayNumber.format(snapshot.total) + ' 个项目' + (snapshot.truncated ? partialLabel : '') + cacheLabel + cacheUpdateLabel;
+  }
+
+  function visibleRowAnchor(entries,includeTop = false) {
+    if ((!includeTop && !scroller.scrollTop) || table.hidden) return null;
     const {top,bottom} = marqueeViewport();
     const selected = pathKey(tab.selected?.path);
     let first;
-    for (const row of tbody.querySelectorAll('[data-entry-index]:not([hidden])')) {
+    for (const row of tbody.querySelectorAll('[data-entry-index]:not([hidden]), [data-sequence-cover-index]:not([hidden])')) {
       const bounds = row.getBoundingClientRect();
       if (bounds.bottom <= top) continue;
       if (bounds.top >= bottom) break;
-      const key = pathKey(entries[Number(row.dataset.entryIndex)]?.path);
+      const key = pathKey(entries[Number(row.dataset.entryIndex ?? row.dataset.sequenceCoverIndex)]?.path);
       if (!key) continue;
       const anchor = {key,top:bounds.top,offset:bounds.top - top,height:bounds.height};
       if (key === selected) return anchor;
@@ -1912,12 +2299,26 @@ export function initLocalExplorer({
 
   function restoreRowAnchor(anchor,entries,newView = false) {
     const index = entries.findIndex(entry => pathKey(entry.path) === anchor.key);
-    const row = index >= 0 && entryItem(index);
-    if (!row) return;
+    const sequence = sequenceGroups.get(index);
+    const row = index >= 0 && (entryItem(index) || (sequence &&
+      tbody.querySelector('[data-explorer-sequence-toggle="' + sequence.representativeIndex + '"]')?.closest('tr')));
+    if (!row || !row.getClientRects().length) return false;
     const bounds = row.getBoundingClientRect();
     const offset = anchor.offset < 0 && anchor.height ? anchor.offset * bounds.height / anchor.height : anchor.offset;
     const target = newView ? marqueeViewport().top + offset : anchor.top;
     scroller.scrollTop += bounds.top - target;
+    tab.scrollTop = scroller.scrollTop;
+    return true;
+  }
+
+  function rememberDirectoryPosition() {
+    const key = treePathKey(getCurrentDirectory());
+    if (!key || !isActive() || tab.query || catalogOnly() || !scroller.getClientRects().length) return;
+    const {entries,offset,listingOrderKey,projectFilter} = tab.snapshot;
+    directoryPositions.delete(key);
+    directoryPositions.set(key,{offset,listingOrderKey,projectFilter,formats:tab.snapshot.formats,materialFilter:tab.snapshot.materialFilter,
+      materialSubfolders:tab.snapshot.materialSubfolders,scrollTop:scroller.scrollTop,anchor:visibleRowAnchor(entries)});
+    if (directoryPositions.size > historyLimit) directoryPositions.delete(directoryPositions.keys().next().value);
   }
 
   function remember(item,path,index) {
@@ -2005,9 +2406,12 @@ export function initLocalExplorer({
     }
   }
 
-  async function navigate(destination, {index,offset,force = false,focusList = false,query,restored,locate,clearCatalog = false,
-    revealTree = true,projectFilterBypass = tab.projectFilterBypass} = {}) {
+  async function navigate(destination, {index,offset,force = false,materialCacheOnly = false,focusList = false,syncAssetFolder = focusList,query,restored,locate,
+    extendMaterial,
+    clearCatalog = false,revealTree = true,projectFilterBypass = tab.projectFilterBypass} = {}) {
     finishMarquee(true);
+    if (treePathKey(destination) !== treePathKey(getCurrentDirectory())) rememberDirectoryPosition();
+    if (syncAssetFolder && isActive()) onFolderNavigation?.(destination);
     clearTimeout(searchTimer);
     startupPending = false;
     startupRequest = null;
@@ -2022,24 +2426,33 @@ export function initLocalExplorer({
     let checkedRevision = transferRevision;
     const previousPath = tabPath(item);
     query ??= destinationKey === pathKey(previousPath) ? item.query : '';
+    const formats = formatsFor(destination);
+    const materialFilter = materialFilterFor(destination);
+    const materialFacets = Boolean(materialFolderView && destination && destination !== networkLocation);
+    const materialSubfolders = materialSubfoldersFor(destination);
+    materialCacheOnly ||= materialFacets && !materialSubfolders && !force && !staleRevision && !locate &&
+      !item.snapshot?.materialSubfolders && item.snapshot?.materialFromTeamIndex &&
+      destinationKey === pathKey(item.snapshot?.directory);
     let projectFilter = activeProjectFilter(destination,projectFilterBypass);
     const canRemember = path => !restored && !locate && !query && offset == null &&
       treePathKey(path) !== treePathKey(item.snapshot?.directory);
+    const positionFor = (path,order) => {
+      const saved = canRemember(path) && directoryPositions.get(treePathKey(path));
+      return saved && saved.listingOrderKey === order && saved.projectFilter === projectFilter && saved.formats === formats &&
+        saved.materialFilter === materialFilter && Boolean(saved.materialSubfolders) === materialSubfolders ? saved : null;
+    };
     let rememberedPath = locate?.lead || (canRemember(destination) ? directorySelections.get(destination) : undefined);
     force ||= Boolean(staleRevision);
     const {sortBy,descending,groupBy} = orderFor(item,destination);
-    const request = {destination,offset,force,query,staleRevision,sortBy,descending,groupBy,restored,locate,clearCatalog,revealTree,
-      projectFilter,projectFilterBypass,rememberedPath};
+    const request = {destination,offset,force,materialCacheOnly,query,staleRevision,sortBy,descending,groupBy,restored,locate,clearCatalog,revealTree,extendMaterial,
+      projectFilter,projectFilterBypass,rememberedPath,formats,materialFilter,materialFacets,materialSubfolders};
     if (item.request && Object.keys(request).every(key => item.request[key] === request[key])) return;
     if (destinationKey !== pathKey(item.snapshot?.directory)) cancelFrequentVisit();
     if (!revealTree) treeRevealKey = null;
     item.request = request;
     item.recovery = null;
     let committed = false;
-    report(item,item.snapshot ? '' : '正在读取文件列表…');
-    const loading = item.snapshot && setTimeout(() => {
-      if (item.request === request) report(item,'正在读取文件列表…');
-    },120);
+    report(item);
     updateControls();
     const selectionRevision = item.selectionRevision;
     const linkedSearchInput = locate?.linkedFilename ? search.value : null;
@@ -2052,14 +2465,20 @@ export function initLocalExplorer({
       let appliedOrder;
       if (!destination || destination === networkLocation) result = await browseDrives(destination,query,force,isCurrent);
       else {
-        const listDirectory = ({sortBy,descending,groupBy}) => {
+        const listDirectory = ({sortBy,descending,groupBy},directory = destination) => {
           appliedOrder = listingOrderKey({sortBy,descending,groupBy});
           dateGroups = groupBy === 'date' ? dateGroupBoundaries() : undefined;
           const order = sortBy !== 'name' || descending || dateGroups ? {sortBy,descending,dateGroups} : undefined;
-          return browse({address:destination,...(offset != null && {offset}),...(force && {refresh:true}),
+          const pageOffset = offset ?? (!rememberedPath ? positionFor(directory,appliedOrder)?.offset : undefined);
+          return browse({address:destination,...(pageOffset != null && {offset:pageOffset}),
+            ...(materialCacheOnly ? {materialCacheOnly:true} : force ? {refresh:true} : {}),
             ...(order && {order}),...(query && {query}),...(prefs.showHidden && {showHidden:true}),
             ...(projectFilter && {projectFilter}),...(rememberedPath && {rememberedPath}),
-            ...(locate && {locatePaths:locate.paths})});
+            ...(formats && {formats}),
+            ...(materialFilter && {materialFilter}),
+            ...(materialFacets && {materialFacets}),
+            ...(materialSubfolders && {materialSubfolders}),
+            ...(locate && {locatePaths:locate.paths,...(locate.includeFiltered && {includeLocated:true})})});
         };
         const requestedOrder = orderFor(item,destination);
         result = await listDirectory(requestedOrder);
@@ -2072,20 +2491,35 @@ export function initLocalExplorer({
             actualRemembered && actualRemembered !== rememberedPath) {
           projectFilter = resolvedFilter;
           rememberedPath = actualRemembered || rememberedPath;
-          result = await listDirectory(actualOrder);
+          result = await listDirectory(actualOrder,result?.directory);
         }
       }
       if (!isCurrent()) return false;
       if (!Array.isArray(result?.entries)) throw Error('无法读取这个位置。');
       const {matchedEntries,...page} = result;
+      if (extendMaterial) {
+        if (item !== tab || !materialBrowsing(item.snapshot) || pathKey(result.directory) !== destinationKey) return false;
+        const previous = item.snapshot;
+        if (previous.listingOrderKey !== appliedOrder || previous.projectFilter !== projectFilter ||
+            previous.formats !== formats || previous.materialFilter !== materialFilter ||
+            previous.materialSubfolders !== materialSubfolders) return false;
+        item.snapshot = extendMaterialPage(previous,page,extendMaterial,offset);
+        committed = true;
+        render(previous,{revealTree:false,extendMaterial});
+        return true;
+      }
       if (locate && !Array.isArray(matchedEntries)) throw Error('无法确认所选原件。');
       if (pathKey(result.directory) !== destinationKey) checkedRevision = 0;
       else if (item.stalePaths.get(destinationKey) === staleRevision) item.stalePaths.delete(destinationKey);
       const previous = item.snapshot;
       const newDirectory = pathKey(result.directory) !== pathKey(previous?.directory);
+      const savedPosition = newDirectory && (!result.selectedPath || treePathKey(result.selectedPath) === treePathKey(rememberedPath))
+        ? positionFor(result.directory,appliedOrder) : null;
+      const position = savedPosition?.offset === result.offset ? savedPosition : null;
       if (newDirectory && item.selected && !isDriveView(previous))
         directorySelections.remember(previous?.directory,item.selected.path);
-      const filterChanged = previous?.projectFilter !== projectFilter;
+      const filterChanged = previous?.projectFilter !== projectFilter || previous?.formats !== formats ||
+        previous?.materialFilter !== materialFilter || Boolean(previous?.materialSubfolders) !== materialSubfolders;
       if (newDirectory) item.collapsedDateGroups.clear();
       if (newDirectory || clearCatalog) item.catalogQuery = '';
       const newScope = newDirectory || item.query !== query;
@@ -2143,13 +2577,16 @@ export function initLocalExplorer({
       }
       const resultRule = projectFilters && projectFilters.resolve(result.directory);
       item.projectFilterBypass = resultRule?.id === projectFilterBypass ? projectFilterBypass : null;
-      item.snapshot = {...page,projectFilter,dateGroups,listingOrderKey:appliedOrder,provisionalOrder:Boolean(appliedOrder && !places)};
+      item.snapshot = {...page,projectFilter,formats,materialFilter,materialFacets,materialSubfolders,dateGroups,listingOrderKey:appliedOrder,provisionalOrder:Boolean(appliedOrder && !places)};
       committed = true;
       item.query = query;
+      seedTreeListing(item.snapshot,query);
       if (!result.directory && !query && !places) listedDrives = result.entries;
       if (result.directory !== previous?.directory || result.offset !== previous?.offset ||
-          appliedOrder !== previous?.listingOrderKey) item.scrollTop = 0;
+          appliedOrder !== previous?.listingOrderKey || previous?.formats !== formats ||
+          previous?.materialFilter !== materialFilter || Boolean(previous?.materialSubfolders) !== materialSubfolders) item.scrollTop = 0;
       if (restored) item.scrollTop = restored.scrollTop;
+      else if (position) item.scrollTop = position.scrollTop;
       remember(item,result.directory || '',index);
       item.initialPath = undefined;
       item.sessionPath = result.directory || '';
@@ -2158,7 +2595,11 @@ export function initLocalExplorer({
       if (item === tab) {
         render(previous,{revealTree});
         if (restored) scroller.scrollTop = item.scrollTop;
-        if (focusList && isActive()) {
+        else if (position && scroller.getClientRects().length) {
+          if (!position.anchor || !restoreRowAnchor(position.anchor,result.entries,true)) scroller.scrollTop = position.scrollTop;
+          item.scrollTop = scroller.scrollTop;
+        }
+        if (focusList && isActive() && scroller.getClientRects().length) {
           const primary = itemButton(entryItem(result.entries.indexOf(item.selected)));
           if (locate && primary) primary.scrollIntoView({block:'nearest',inline:'nearest'});
           (primary || entryHost().querySelector('button[tabindex="0"]') || scroller).focus({preventScroll:true});
@@ -2168,6 +2609,9 @@ export function initLocalExplorer({
     } catch (failure) {
       if (isCurrent()) {
         locate?.onFailure?.();
+        if (item === tab && materialFolderView && destinationKey === pathKey(item.snapshot?.directory) &&
+            materialSubfolders !== Boolean(item.snapshot?.materialSubfolders))
+          materialIncludeSubfolders = Boolean(item.snapshot?.materialSubfolders);
         const message = String(failure?.message || failure || '无法读取这个位置。');
         report(item,message,true);
         if (entryDetails && recoveryButton && destinationKey && destinationKey === pathKey(item.snapshot?.directory) &&
@@ -2183,7 +2627,6 @@ export function initLocalExplorer({
       }
       return false;
     } finally {
-      if (loading) clearTimeout(loading);
       if (item.request === request) {
         item.request = null;
         if (item === tab) {
@@ -2201,6 +2644,8 @@ export function initLocalExplorer({
       if (isActive() && item.snapshot) {
         updateView();
         loadDriveDetails();
+        const refreshed = refreshMaterialListing();
+        if (refreshed) return refreshed;
         refreshStaleTab(item);
       }
       return;
@@ -2209,6 +2654,7 @@ export function initLocalExplorer({
     clearTimeout(searchTimer);
     wheelDelta = 0;
     tab.scrollTop = scroller.scrollTop;
+    if (!navigation && isActive()) onFolderNavigation?.(tabLocation(item));
     tab = item;
     persistTabSession();
     render(null,navigation);
@@ -2216,6 +2662,8 @@ export function initLocalExplorer({
     if (focusTab) tabsHost.querySelector('[aria-current="page"]')?.focus({preventScroll:true});
     if (navigation && isActive()) return navigate(address,navigation);
     if (!item.snapshot && !item.request && isActive()) return navigate(address,{focusList:!focusTab});
+    const refreshed = refreshMaterialListing();
+    if (refreshed) return refreshed;
     refreshStaleTab(item);
   }
 
@@ -2423,9 +2871,9 @@ export function initLocalExplorer({
     return true;
   }
 
-  function openPath(path,{force = false} = {}) {
+  function openPath(path,{force = false,syncAssetFolder = true} = {}) {
     void loadPlaces();
-    return navigate(path,{focusList:true,query:'',clearCatalog:true,force});
+    return navigate(path,{focusList:true,syncAssetFolder,query:'',clearCatalog:true,force});
   }
 
   function renderShellPending() {
@@ -2577,6 +3025,51 @@ export function initLocalExplorer({
       ...(query !== undefined && {appliedFilename:query})};
   }
 
+  async function locateMaterialFiles(paths,{directory,lead} = {}) {
+    if (!materialFolderView || !isActive()) return false;
+    const item = tab;
+    const key = assetSearchKey || treePathKey;
+    const current = getCurrentDirectory();
+    const currentKey = key(current);
+    const components = path => pathLocations(path).slice(1);
+    const locationOf = (parts,location) => parts.findIndex(part => key(part.path) === location);
+    const files = paths.slice(0,sourceSelectionLimit).map(path => ({path,parts:components(path)}));
+    const recursiveCurrent = currentKey && materialSubfoldersFor(current) && files.every(({parts}) => {
+      const index = locationOf(parts,currentKey);
+      return index >= 0 && index < parts.length - 1;
+    });
+    const destination = currentKey && (currentKey === key(directory) || recursiveCurrent) ? current : directory;
+    const location = key(destination);
+    if (!location) return false;
+    const recursive = materialSubfoldersFor(destination);
+    const separator = /^(?:[a-z]:|[\\/]{2})/i.test(destination) ? '\\' : '/';
+    const prefix = destination.replace(/[\\/]+$/,'') + separator;
+    const originals = new Map();
+    for (const {path,parts} of files) {
+      const index = locationOf(parts,location);
+      if (index < 0 || index === parts.length - 1) continue;
+      const relative = parts.slice(index + 1).map(part => part.label);
+      if (relative.length === 1 || recursive) originals.set(key(path),prefix + relative.join(separator));
+    }
+    const leadKey = key(lead);
+    const primary = originals.get(leadKey);
+    if (primary) originals.delete(leadKey);
+    const selected = [...(primary ? [primary] : []),...originals.values()];
+    if (!selected.length) return false;
+    const opened = await navigate(destination,{
+      locate:{paths:selected,lead:selected[0],includeFiltered:true},clearCatalog:true,
+    });
+    if (!opened || item !== tab || !materialFolderView || tab.request) return false;
+    const located = treePathKey(item.selected?.path);
+    if (!selected.some(path => treePathKey(path) === located)) return false;
+    const control = itemButton(entryItem(item.snapshot.entries.indexOf(item.selected)));
+    if (control) {
+      control.scrollIntoView({block:'nearest',inline:'nearest'});
+      control.focus({preventScroll:true});
+    }
+    return true;
+  }
+
   function restoreDetachedTab(payload) {
     const path = startupPath(payload?.path);
     if (path === null || !isActive()) return false;
@@ -2646,8 +3139,13 @@ export function initLocalExplorer({
     return true;
   }
 
-  function refresh() {
+  function refresh({afterFileChange = false} = {}) {
     if (!isActive()) return false;
+    if (!afterFileChange && canIncludeSubfolders(tab.snapshot?.directory) && !catalogOnly()) {
+      if (!tab.fileAction && !tab.request)
+        void navigate(tabPath(tab),{index:tab.index,offset:tab.snapshot.offset,materialCacheOnly:true,revealTree:false});
+      return true;
+    }
     catalogSearch.refresh();
     if (catalogOnly()) return true;
     if (tab.snapshot && !tab.fileAction && !tab.request) {
@@ -2659,6 +3157,11 @@ export function initLocalExplorer({
     return true;
   }
 
+  function refreshPreviewCacheSettings() {
+    showThumbnails([],0,true);
+    if (isActive()) updateView();
+  }
+
   function refreshStaleTab(item,checkedRevision = 0) {
     if (item === tab && item.snapshot?.directory && !item.request && !item.fileAction && !item.error &&
         item.snapshot.projectFilter !== activeProjectFilter(item.snapshot.directory,item.projectFilterBypass)) {
@@ -2666,7 +3169,7 @@ export function initLocalExplorer({
       return;
     }
     const revision = item.stalePaths.get(pathKey(item.snapshot?.directory));
-    if (item === tab && revision > checkedRevision) refresh();
+    if (item === tab && revision > checkedRevision) refresh({afterFileChange:true});
     else reconcilePlaceListing(item);
   }
 
@@ -2722,7 +3225,7 @@ export function initLocalExplorer({
       }
     }
     if (changed === 'remove') unselectEditedPaths(item,[path]);
-    if (changed && item === tab) refresh();
+    if (changed && item === tab) refresh({afterFileChange:true});
     return true;
   }
 
@@ -2743,9 +3246,10 @@ export function initLocalExplorer({
     }
   }
 
-  function openEntry(entry) {
+  function openEntry(entry,{external = false} = {}) {
     if (!entry || tab.request || tab.fileAction) return;
     if (entry.isDirectory) void navigate(entry.path,{focusList:true});
+    else if (!external && materialFolderView && onOpenMaterialVideo && isFileMaterialVideo(entry)) onOpenMaterialVideo(entry);
     else if (open) {
       const directory = getCurrentDirectory();
       const revision = frequentClearRevision;
@@ -2758,14 +3262,133 @@ export function initLocalExplorer({
   function setView(view,size,{keepAnchor = true} = {}) {
     tab.emptyFallback = false;
     const drives = isDriveView(tab.snapshot);
+    const settings = drives ? tab : fileViewSettings();
     const entries = tab.snapshot?.entries;
     const anchor = keepAnchor && !drives && entries &&
-      (tab.view !== view || view === 'grid' && iconSizes.includes(size) && tab.iconSize !== size)
+      (settings.view !== view || view === 'grid' && iconSizes.includes(size) && settings.iconSize !== size)
       ? visibleRowAnchor(entries) : null;
-    tab[drives ? 'driveView' : 'view'] = view;
-    if (view === 'grid' && iconSizes.includes(size)) tab[drives ? 'driveIconSize' : 'iconSize'] = size;
+    settings[drives ? 'driveView' : 'view'] = view;
+    if (view === 'grid' && iconSizes.includes(size)) settings[drives ? 'driveIconSize' : 'iconSize'] = size;
     updateView();
     if (anchor) restoreRowAnchor(anchor,entries,true);
+    scheduleMaterialPage();
+  }
+
+  function setMaterialFolderView(active,moveContent) {
+    if (Boolean(materialFolderView) === Boolean(active)) return moveContent?.();
+    const entries = isActive() && getCurrentDirectory() ? tab.snapshot.entries : null;
+    const anchor = entries && visibleRowAnchor(entries);
+    const {scrollTop,scrollLeft} = scroller;
+    const focusedEntry = owner.activeElement?.closest('tr[data-entry-index]');
+    const focusedPath = entries && tbody.contains(focusedEntry) && entries[Number(focusedEntry.dataset.entryIndex)]?.path;
+    moveContent?.();
+    materialFolderView = active ? materialDisplay ??= {...defaultMaterialDisplay,
+      ...(thumbnailSizes[tab.iconSize] && {iconSize:tab.iconSize})} : null;
+    if (entries) {
+      updateView();
+      scroller.scrollLeft = scrollLeft;
+      if (!anchor || !restoreRowAnchor(anchor,entries,true)) scroller.scrollTop = scrollTop;
+      if (focusedPath) {
+        const index = entries.findIndex(entry => entry.path === focusedPath);
+        itemButton(entryItem(index))?.focus({preventScroll:true});
+      }
+    }
+    const item = tab;
+    const directory = getCurrentDirectory();
+    const mode = materialFolderView;
+    const refreshed = refreshMaterialListing();
+    if (!refreshed) scheduleMaterialPage();
+    return refreshed?.then(opened => {
+      if (opened && anchor && tab === item && getCurrentDirectory() === directory && materialFolderView === mode) {
+        restoreRowAnchor(anchor,tab.snapshot.entries,true);
+        tab.scrollTop = scroller.scrollTop;
+      }
+      return opened;
+    });
+  }
+
+  function refreshMaterialListing() {
+    const current = tab.request || tab.snapshot;
+    const directory = tab.request ? tab.request.destination : current?.directory;
+    if (!isActive() || !directory || directory === networkLocation || tab.fileAction) return;
+    const currentOrder = tab.request ? listingOrderKey(tab.request) : current.listingOrderKey;
+    if (currentOrder === listingOrderKey(orderFor(tab,directory)) && current.formats === formatsFor(directory) &&
+        current.materialFilter === materialFilterFor(directory) &&
+        (materialFolderView ? current.materialFacets : !tab.snapshot?.materialPages) &&
+        Boolean(current.materialSubfolders) === materialSubfoldersFor(directory)) return;
+    return navigate(directory,{query:tab.request?.query ?? tab.query,offset:0});
+  }
+
+  function setMaterialIncludeSubfolders(value) {
+    if (!canIncludeSubfolders(getCurrentDirectory()) || materialIncludeSubfolders === Boolean(value)) return false;
+    materialIncludeSubfolders = Boolean(value);
+    return true;
+  }
+
+  function setMaterialFormats(formats,{excludeAll = false} = {}) {
+    if (!Array.isArray(formats)) return false;
+    const options = [...new Set(formats.map(value => String(value).replace(/^\./,'').toLowerCase())
+      .filter(value => /^[a-z0-9]{1,16}$/.test(value)))].sort();
+    const next = options.length || excludeAll ? options : undefined;
+    if (JSON.stringify(next) === JSON.stringify(materialFormats)) return;
+    materialFormats = next;
+    return refreshMaterialListing();
+  }
+
+  function applyMaterialSort({sortBy,descending} = {}) {
+    if (!sortFields.includes(sortBy)) return false;
+    Object.assign(materialOrder,{sortBy,descending:Boolean(descending),groupBy:undefined});
+    return refreshMaterialListing();
+  }
+
+  function setMaterialSelectionFilter(paths,{recentOnly = false,filesOnly = false,kind,includeFormats,excludeFormats,excludePaths} = {}) {
+    const pathKeys = values => Array.isArray(values) ? [...new Set(values.filter(path => typeof path === 'string' && path).map(treePathKey))].sort() : undefined;
+    const selectedPaths = pathKeys(paths);
+    const hiddenPaths = pathKeys(excludePaths);
+    const next = selectedPaths || hiddenPaths?.length || recentOnly || filesOnly || kind || includeFormats?.length || excludeFormats?.length
+      ? {paths:selectedPaths,recentOnly:Boolean(recentOnly),filesOnly:Boolean(filesOnly),...(kind && {kind}),
+        ...(hiddenPaths?.length && {excludePaths:hiddenPaths}),
+        ...(includeFormats?.length && {includeFormats}),...(excludeFormats?.length && {excludeFormats})}
+      : undefined;
+    if (JSON.stringify(next) !== JSON.stringify(materialSelectionFilter)) materialSelectionFilter = next;
+    return refreshMaterialListing();
+  }
+
+  function setMaterialDisplay({view,size,fit} = {}) {
+    const settings = materialDisplay ??= {...defaultMaterialDisplay};
+    const entries = materialFolderView && getCurrentDirectory() ? tab.snapshot.entries : null;
+    const anchor = entries && visibleRowAnchor(entries);
+    if (['grid','masonry','details'].includes(view)) settings.view = view;
+    if (iconSizes.includes(size)) settings.iconSize = size;
+    if (['contain','cover','scale-down'].includes(fit)) settings.fit = fit;
+    if (materialFolderView) updateView();
+    if (anchor) restoreRowAnchor(anchor,entries,true);
+    scheduleMaterialPage();
+  }
+
+  function setDirectorySearch(query) {
+    if (!isActive() || search.disabled) return false;
+    search.value = String(query ?? '');
+    search.dispatchEvent(new Event('input',{bubbles:true}));
+    return true;
+  }
+
+  function focusDirectorySearch() {
+    if (!isActive() || search.disabled) return false;
+    search.focus({preventScroll:true});
+    search.select();
+    return true;
+  }
+
+  function selectVisibleMaterialRows() {
+    if (!materialFolderView || !getFileActionDirectory()) return false;
+    const entries = visibleEntries();
+    tab.selection = new Map(entries.map(entry => [pathKey(entry.path),entry]));
+    tab.selected = tab.selection.get(pathKey(tab.selected?.path)) || entries[0] || null;
+    tab.selectionAnchor = tab.selected ? pathKey(tab.selected.path) : null;
+    tab.selectionRevision++;
+    drawSelection();
+    return true;
   }
 
   function updateNavigationPreference() {
@@ -2832,17 +3455,17 @@ export function initLocalExplorer({
 
   function zoomView(direction,target,pointerY) {
     const drives = isDriveView(tab.snapshot);
+    const settings = drives ? tab : fileViewSettings();
     const view = drives ? 'driveView' : 'view';
     const size = drives ? 'driveIconSize' : 'iconSize';
-    const current = tab[view] === 'grid' ? iconSizes.indexOf(tab[size]) + 1 : 0;
+    const current = settings[view] === 'grid' ? iconSizes.indexOf(settings[size]) + 1 : 0;
     const next = Math.min(iconSizes.length,Math.max(0,current + direction));
     if (next === current) return;
     finishMarquee(true);
     const item = target.closest('[data-entry-index]');
     const bounds = item?.getBoundingClientRect();
     const fraction = bounds?.height ? (pointerY - bounds.top) / bounds.height : 0;
-    if (next) tab[size] = iconSizes[next - 1];
-    setView(next ? 'grid' : 'details',undefined,{keepAnchor:false});
+    setView(next ? 'grid' : 'details',iconSizes[next - 1],{keepAnchor:false});
     if (bounds?.height && item.isConnected) {
       const updated = item.getBoundingClientRect();
       scroller.scrollTop += updated.top + updated.height * fraction - pointerY;
@@ -3018,6 +3641,13 @@ export function initLocalExplorer({
     }
     switch (action) {
       case 'open': return openEntry(entry);
+      case 'open-system-video': return openEntry(entry,{external:true});
+      case 'compare-material-videos': {
+        const videos = getSelectedEntries();
+        if (materialFolderView && videos.length === 2 && videos.every(isFileMaterialVideo))
+          return onCompareMaterialVideos?.(videos);
+        break;
+      }
       case 'open-tab': return addTab(path);
       case 'copy-path': return performFileAction(copy,formatExplorerPaths(paths),'路径已复制。');
       case 'copy-names': {
@@ -3050,13 +3680,7 @@ export function initLocalExplorer({
           return performFileAction(() => onAddToCollection(files),directory);
         break;
       }
-      case 'add-to-basket': {
-        const items = getSelectedEntries();
-        if (onAddToBasket && directory && items.length) onAddToBasket(items);
-        break;
-      }
       case 'send-to-c4d':
-      case 'add-to-whiteboard':
       case 'move-indexed-files': {
         if (!directory) break;
         const entries = getSelectedEntries();
@@ -3066,8 +3690,6 @@ export function initLocalExplorer({
         const revision = item.selectionRevision;
         const sameTab = () => item === tab && isActive() && getCurrentDirectory() === directory;
         const stillSelected = () => sameTab() && item.selectionRevision === revision;
-        if (action === 'add-to-whiteboard')
-          return onAddToWhiteboard && performFileAction(() => onAddToWhiteboard(files,stillSelected),directory);
         if (action === 'move-indexed-files') {
           if (!onMoveIndexedFiles || !canMoveIndexedFiles?.(entries)) break;
           const {scrollTop,scrollLeft} = scroller;
@@ -3117,13 +3739,6 @@ export function initLocalExplorer({
       case 'configure-project-filter':
         if (projectFilters && (!entry || entry.isDirectory)) projectFilters.configure(path);
         break;
-      case 'open-shot-board': {
-        const code = (!entry || entry.isDirectory) && explorerShotCode(path);
-        if (!code || !directory || !onOpenShotBoard) break;
-        const item = tab;
-        const stillRequested = () => isActive() && item === tab && item.snapshot === current;
-        return performFileAction(() => onOpenShotBoard(code,{stillRequested}),path);
-      }
       case 'copy': case 'cut':
         return clipboard && performFileAction(target => clipboard({action,path:target,
           ...(paths.length > 1 && {paths})}),path);
@@ -3172,23 +3787,27 @@ export function initLocalExplorer({
     }
     if (entry && tab.selection.size > 1) {
       const move = onMoveIndexedFiles && canMoveIndexedFiles?.(getSelectedEntries());
+      const videos = getSelectedEntries();
+      const compareVideos = materialFolderView && onCompareMaterialVideos &&
+        videos.length === 2 && videos.every(isFileMaterialVideo);
       if (directory && clipboard) tools.push(row('cut','剪切','Ctrl+X'),row('copy','复制','Ctrl+C'));
       tools.push(row('copy-path','复制路径','Ctrl+Shift+C'),copyPathFormats(row),row('copy-names','复制所选项目名称'));
       if (directory && fileAction) tools.push(row('batch-rename','批量重命名…','F2'),row('trash','将所选项目移到回收站','Delete'));
-      if (directory && onAddToBasket) tools.push(row('add-to-basket','暂存文件'));
-      if (directory && hasSelectedFiles() && (onAddToCollection || onSendToC4d || onAddToWhiteboard || move || ratingItem || compareTarget)) {
+      if (directory && hasSelectedFiles() && (onAddToCollection || onSendToC4d || move || ratingItem || compareTarget || compareVideos)) {
         tools.push(separator);
+        if (compareVideos) tools.push(row('compare-material-videos','同步对照视频'));
         if (compareTarget) tools.push(row('compare-assets','并排对比'));
         if (ratingItem) tools.push(ratingItem);
         if (onAddToCollection) tools.push(row('add-to-collection','将所选文件加入合集…'));
-        if (onAddToWhiteboard) tools.push(row('add-to-whiteboard','添加到白板…'));
         if (onSendToC4d) tools.push(row('send-to-c4d','发送到 Cinema 4D…'));
         if (move) tools.push(row('move-indexed-files','移动原件并保留资产记录…'));
       }
       return tools;
     }
     if (entry) {
-      tools.push(row('open','打开','Enter',!entry.isDirectory && !open));
+      const materialVideo = materialFolderView && onOpenMaterialVideo && isFileMaterialVideo(entry);
+      tools.push(row('open',materialVideo ? '在素材工作区播放' : '打开','Enter',!materialVideo && !entry.isDirectory && !open));
+      if (materialVideo && open) tools.push(row('open-system-video','在系统播放器中打开'));
       if (entry.isDirectory) tools.push(row('open-tab','在新标签页打开',undefined,tabs.length >= tabLimit));
       tools.push(row('select-name',entry.isDirectory ? '选择文件夹名称' : '选择文件名'));
       if (path) tools.push(separator);
@@ -3196,7 +3815,7 @@ export function initLocalExplorer({
       if (directory && fileAction) tools.push(row('new-folder','新建文件夹','Ctrl+Shift+N'));
       if (directory && clipboard) tools.push(row('paste','粘贴','Ctrl+V'));
       if (tools.length) tools.push(separator);
-      const view = driveView ? tab.driveView : tab.view;
+      const view = driveView ? tab.driveView : fileViewSettings().view;
       const order = orderFor(tab,current.directory);
       tools.push({id:'menu-view',label:'查看',children:[
         row('view-details','详细信息',undefined,false,view === 'details'),
@@ -3229,23 +3848,19 @@ export function initLocalExplorer({
       if (onCreateFolderShortcut) tools.push(row('create-folder-shortcut','创建 Nexus 桌面入口'));
       if (onInspectCleanup && directory) tools.push(row('inspect-cleanup','标记可清理的中间产物…'));
       if (projectFilters && directory) tools.push(row('configure-project-filter','为此文件夹设置项目筛选…'));
-      const shot = onOpenShotBoard && directory && explorerShotCode(path);
-      if (shot) tools.push(row('open-shot-board','跳到 ' + shot + ' 的白板书签…'));
     }
     if (path) {
       if (assetTarget(entry,current)) {
-        if (onBrowseAssets) tools.push(row('locate-asset','在资产库中定位'));
-        if (onAddToAssets) tools.push(row('add-to-assets','加入资产库…'));
+        if (onBrowseAssets) tools.push(row('locate-asset','在素材工作区查看'));
+        if (onAddToAssets) tools.push(row('add-to-assets','关联素材资料…'));
         const file = entry && !entry.isDirectory;
         const asset = file ? assetDetails.get(path) : null;
         if (asset && onToggleFavorite) tools.push(row('favorite-asset',asset.favorite ? '移出资产收藏' : '添加到资产收藏',undefined,favoriteRequests.has(asset.id)));
         if (ratingItem) tools.push(ratingItem);
         if (file && onAddToCollection) tools.push(row('add-to-collection','加入合集…'));
-        if (file && onAddToWhiteboard) tools.push(row('add-to-whiteboard','添加到白板…'));
         if (file && onSendToC4d) tools.push(row('send-to-c4d','发送到 Cinema 4D…'));
         if (file && onMoveIndexedFiles && canMoveIndexedFiles?.([entry]))
           tools.push(row('move-indexed-files','移动原件并保留资产记录…'));
-        if (entry && onAddToBasket) tools.push(row('add-to-basket','暂存文件'));
         if (file && onProjectDependencies && /\.gltf$/i.test(path)) tools.push(row('project-dependencies','检查与替换 glTF 依赖…'));
         if (onInspectRenderSequence && (!file || isExplorerRenderFrame(entry.name)))
           tools.push(row('inspect-render-sequence','检查渲染序列…'));
@@ -3469,12 +4084,12 @@ export function initLocalExplorer({
   }
 
   const actions = {
-    back: () => navigate(tab.history[tab.index - 1],{index:tab.index - 1}),
-    forward: () => navigate(tab.history[tab.index + 1],{index:tab.index + 1}),
+    back: () => navigate(tab.history[tab.index - 1],{index:tab.index - 1,syncAssetFolder:true}),
+    forward: () => navigate(tab.history[tab.index + 1],{index:tab.index + 1,syncAssetFolder:true}),
     history: showHistoryMenu,
-    up: () => navigate(tab.snapshot.parent || ''),
+    up: () => navigate(tab.snapshot.parent || '',{syncAssetFolder:true}),
     refresh,
-    drives: () => navigate(''),
+    drives: () => navigate('',{syncAssetFolder:true}),
     close: exit,
     open: () => openEntry(tab.selected),
     copy: () => applyAction('copy-path',tab.selected,tab.snapshot),
@@ -3547,15 +4162,9 @@ export function initLocalExplorer({
     if (path && selectedPaths.length)
       void performFileAction(() => onBrowseAssets({path,isDirectory:true,selectedPath,selectedPaths}),path);
   });
-  openAssetPaneButton?.addEventListener('click',() => onOpenAssetPane?.());
   favoriteAssetButton?.addEventListener('click',() => void toggleAssetFavorite(getSelectedEntry()));
   collectAssetsButton?.addEventListener('click',() => {
     if (tab.snapshot) void applyAction('add-to-collection',null,tab.snapshot);
-  });
-  loadAssetsButton?.addEventListener('click',() => {
-    const menu = loadAssetsButton.closest('details');
-    if (menu) menu.open = false;
-    void loadAssetDetails();
   });
   owner.addEventListener('visibilitychange',beginFrequentVisit);
   owner.defaultView.addEventListener('focus',beginFrequentVisit);
@@ -3674,11 +4283,21 @@ export function initLocalExplorer({
     catalogSearch.retry();
   });
   scroller.addEventListener('scroll',() => {
-    tab.scrollTop = scroller.scrollTop;
+    const previous = tab.scrollTop;
+    const top = scroller.scrollTop;
+    tab.scrollTop = top;
     if (marqueeGesture?.active) queueMarqueeFrame();
+    if (top !== previous) {
+      masonryPrependAnchor = undefined;
+      scheduleMaterialPage(top > previous ? 'next' : 'previous');
+    }
   },{passive:true});
   scroller.addEventListener('wheel',event => {
-    if (!event.ctrlKey || !isActive()) { wheelDelta = 0; return; }
+    if (!event.ctrlKey || !isActive()) {
+      if (event.deltaY) scheduleMaterialPage(event.deltaY > 0 ? 'next' : 'previous');
+      wheelDelta = 0;
+      return;
+    }
     if (catalogOnly() || catalogPane?.contains(event.target)) return;
     event.preventDefault();
     if (!tab.snapshot || !event.deltaY) return;
@@ -3703,7 +4322,7 @@ export function initLocalExplorer({
     const scrollTop = bounds.top + scroller.clientTop;
     const right = left + scroller.clientWidth;
     const bottom = scrollTop + scroller.clientHeight;
-    const header = !table.hidden && tab.view === 'details' && table.tHead?.rows[0]?.cells[0]?.getBoundingClientRect();
+    const header = !table.hidden && fileViewSettings().view === 'details' && table.tHead?.rows[0]?.cells[0]?.getBoundingClientRect();
     const top = Math.min(bottom,Math.max(scrollTop,header?.bottom || scrollTop));
     return {left,top,right,bottom,scrollTop};
   }
@@ -3857,7 +4476,7 @@ export function initLocalExplorer({
 
   function getDropTarget(hit) {
     if (!isActive() || !hit || !(panel.contains(hit) || navigation.contains(hit)) ||
-        hit.closest('.local-explorer-tab-close')) return null;
+        hit.closest('.local-explorer-tab-close, [data-explorer-asset-action="load"]')) return null;
     const inListing = scroller.contains(hit);
     if (inListing && (catalogOnly() || catalogPane?.contains(hit))) return null;
     const zone = inListing ? scroller : hit.closest('.local-explorer-file-actions');
@@ -3943,8 +4562,14 @@ export function initLocalExplorer({
   }
 
   function getDragSource(hit) {
-    if (!isActive() || !hit || table.hidden || !tbody.contains(hit) || tab.request ||
-        hit.closest('[data-explorer-row-asset]')) return null;
+    if (!isActive() || !hit || tab.request) return null;
+    const location = hit.closest('.local-explorer-sidebar [data-tree-control="location"][data-explorer-drop-path]');
+    const kind = location?.closest('[data-tree-kind]')?.dataset.treeKind;
+    if ((kind === 'folder' || kind === 'drive') && root.querySelector('#file-asset-dock:not([hidden]):not([inert])')) {
+      const {explorerDropPath:path,explorerDropLabel:name} = location.dataset;
+      return {path,label:name,element:location,isDirectory:true,entries:[{path,name,isDirectory:true}],paths:[path],assetPinsOnly:true};
+    }
+    if (table.hidden || !tbody.contains(hit) || hit.closest('[data-explorer-row-asset],[data-material-video-open]')) return null;
     const entry = clickedEntry(hit);
     if (!entry) return null;
     const entries = (tab.selection.has(pathKey(entry.path)) ? [...tab.selection.values()] : [entry])
@@ -3993,7 +4618,7 @@ export function initLocalExplorer({
       openEntry(entry);
   });
   scroller.addEventListener('dblclick',event => {
-    if (catalogOnly() || catalogPane?.contains(event.target) || event.target.closest('[data-explorer-row-asset]')) return;
+    if (catalogOnly() || catalogPane?.contains(event.target) || event.target.closest('[data-explorer-row-asset],[data-material-video-open]')) return;
     if (suppressMarqueeClick || event.altKey || event.metaKey || event.shiftKey || tab.request || tab.fileAction) return;
     const entry = clickedEntry(event.target);
     if (event.ctrlKey) {
@@ -4022,10 +4647,14 @@ export function initLocalExplorer({
 
   let typeahead;
   scroller.addEventListener('keydown',event => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented || !tab.snapshot) return;
+    if (event.altKey || event.isComposing || event.defaultPrevented || !tab.snapshot) return;
+    const editing = event.target.closest('input,textarea,select,[contenteditable="true"]');
+    if (!editing && ['PageUp','PageDown','Home','End'].includes(event.key))
+      scheduleMaterialPage(['PageUp','Home'].includes(event.key) ? 'previous' : 'next');
+    if (event.ctrlKey || event.metaKey) return;
     const row = event.target.closest('[data-entry-index]');
     if ((row || event.target === scroller) && !catalogOnly() && !tab.request && !tab.fileAction && !menuOpen &&
-        !event.target.closest('input,textarea,select,[contenteditable="true"]') &&
+        !editing &&
         [...event.key].length === 1 && event.key.trim()) {
       const continuing = typeahead?.item === tab && typeahead.snapshot === tab.snapshot &&
         event.timeStamp - typeahead.time < 750;
@@ -4049,12 +4678,18 @@ export function initLocalExplorer({
     }
     if (!['ArrowUp','ArrowDown'].includes(event.key)) return;
     typeahead = null;
-    if (!row) return;
     const direction = event.key === 'ArrowDown' ? 1 : -1;
+    if (!row) {
+      if (!editing) scheduleMaterialPage(direction > 0 ? 'next' : 'previous');
+      return;
+    }
     const adjacent = direction > 0 ? 'nextElementSibling' : 'previousElementSibling';
     let next = isDriveView(tab.snapshot) ? entryItem(Number(row.dataset.entryIndex) + direction) : row[adjacent];
     while (next && !next.matches('[data-entry-index]:not([hidden])')) next = next[adjacent];
-    if (!next) return;
+    if (!next) {
+      scheduleMaterialPage(direction > 0 ? 'next' : 'previous');
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     selectEntry(tab.snapshot.entries[Number(next.dataset.entryIndex)],{range:event.shiftKey});
@@ -4068,6 +4703,7 @@ export function initLocalExplorer({
       return;
     }
     if (!isActive() || event.defaultPrevented || event.isComposing || menuOpen || owner.querySelector('dialog[open]')) return;
+    if (event.target.closest?.('#app[data-file-integration]')) return;
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
       if (commandSearch.show()) {
         event.preventDefault();
@@ -4093,6 +4729,7 @@ export function initLocalExplorer({
     const physical = current && !isDriveView(current) && current.directory;
     const assetSearchResult = catalogOnly() || catalogPane?.contains(event.target);
     const space = key === ' ' || key === 'spacebar';
+    if ((space || key === 'enter') && event.target.closest?.('[data-material-video-open]')) return;
     if (!assetSearchResult && !editing && !event.altKey && space && (focused || event.target === scroller) &&
         !event.target.closest?.('[data-explorer-row-asset]')) {
       event.preventDefault();
@@ -4163,9 +4800,22 @@ export function initLocalExplorer({
     renderLinks();
   }
 
-  return {refresh,focusAddress,exit,openPath,openShellPath,revealSource,revealSources,restoreDetachedTab,show,addTab,getTabCount,getCurrentDirectory,getDirectorySearch,getFileActionDirectory,getSelectedPath,getSelectedEntry,getSelectedEntries,applyPreferences,
+  return {refresh,refreshFolderTree,focusAddress,exit,openPath,openShellPath,revealSource,revealSources,locateMaterialFiles,restoreDetachedTab,show,addTab,getTabCount,getCurrentDirectory,getDirectorySearch,getFileActionDirectory,getSelectedPath,getSelectedEntry,getSelectedEntries,applyPreferences,
+    getVisibleFileEntries:() => getCurrentDirectory() ? visibleEntries().filter(entry => !entry.isDirectory) : [],
+    getMaterialFormatCounts:() => tab.snapshot?.materialFormatCounts,
+    subscribeMaterialFacets:listener => materialFacetsChanged.addEventListener('change',listener),
+    getMaterialScopeState,subscribeMaterialScope:listener => materialScopeChanged.addEventListener('change',listener),
+    getMaterialIncludeSubfolders:() => materialSubfoldersFor(getCurrentDirectory()),
+    canMaterialIncludeSubfolders:() => canIncludeSubfolders(getCurrentDirectory()),
+    setMaterialIncludeSubfolders,
     getTabIdentity,showTabIdentity,hasTabIdentity:(identity,path) => Boolean(tabWithIdentity(identity,path)),
-    canDuplicateActive,duplicateActive,refreshAssetDetails,
+    canDuplicateActive,duplicateActive,refreshAssetDetails,refreshPreviewCacheSettings,setMaterialFolderView,setMaterialFormats,applyMaterialSort,
+    setMaterialSelectionFilter,setMaterialDisplay,focusDirectorySearch,setDirectorySearch,selectVisibleMaterialRows,
+    getMaterialSort:() => ({sortBy:materialOrder.sortBy,descending:materialOrder.descending}),
+    getMaterialDisplay:() => {
+      const {view,iconSize:size,fit} = materialDisplay ?? defaultMaterialDisplay;
+      return {view,size,fit};
+    },
     findManagedTab,setTabPinned,canCloseOtherTabs,closeOtherTabs,closeManagedTab,restoreClosedTab,hasClosedTabs,
     getDropTarget,getSidebarPinTarget,getFolderTabsDropTarget,classifyDroppedFolders,openDroppedFolderTabs,
     expandDropFolder,clearDropFolders,getVolumeLabel,getDragSource,useAlternateMenu,

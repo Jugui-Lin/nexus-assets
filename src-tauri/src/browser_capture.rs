@@ -6,13 +6,14 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use reqwest::Url;
+use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     fs,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -31,6 +32,7 @@ const MAX_IMAGE: u64 = 25 * 1024 * 1024;
 const MAX_VIDEO: u64 = 200 * 1024 * 1024;
 const MAX_SCREENSHOT: usize = 8 * 1024 * 1024;
 const MAX_SCREENSHOT_BASE64: usize = MAX_SCREENSHOT.div_ceil(3) * 4;
+const MAX_URL_BYTES: usize = 2048;
 
 #[derive(Clone)]
 pub(crate) struct BrowserCapture(Arc<Receiver>);
@@ -583,16 +585,70 @@ fn capture_title(title: Option<&str>, source: Option<&Url>, fallback: &str) -> S
         .collect()
 }
 
+fn public_ip(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => !matches!(
+            address.octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
+                | [192, 168, ..]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
+        IpAddr::V6(address) => {
+            let [first, second, ..] = address.segments();
+            first & 0xe000 == 0x2000
+                && !matches!(
+                    (first, second),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff)
+                )
+        }
+    }
+}
+
 fn public_address(value: &str) -> Option<Url> {
-    let url = crate::subscription_feed::source_url(value).ok()?;
-    if url.port_or_known_default() != Some(443)
-        || url
-            .domain()
-            .is_some_and(|domain| !domain.contains('.') || domain.ends_with('.'))
-    {
+    if value.len() > MAX_URL_BYTES {
         return None;
     }
-    Some(url)
+    let url = Url::parse(value.trim()).ok()?;
+    if url.as_str().len() > MAX_URL_BYTES || url.scheme() != "https"
+        || url.port_or_known_default() != Some(443) || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let public = match url.domain() {
+        Some(domain) => domain.contains('.') && !domain.ends_with('.') && !domain.ends_with(".localhost") && !domain.ends_with(".local"),
+        None => url.host_str()?.trim_matches(['[', ']']).parse::<IpAddr>().is_ok_and(public_ip),
+    };
+    public.then_some(url)
+}
+
+async fn public_media_client(url: &Url) -> Result<Client, ()> {
+    let mut builder = Client::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .referer(false)
+        .no_proxy()
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .connect_timeout(Duration::from_secs(6))
+        .user_agent("Nexus Assets");
+    if let Some(domain) = url.domain() {
+        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((domain, 443))
+            .await.map_err(|_| ())?.take(65).collect();
+        if addresses.is_empty() || addresses.len() > 64 || !addresses.iter().all(|address| public_ip(address.ip())) {
+            return Err(());
+        }
+        // Connect only to validated addresses while retaining the URL's TLS hostname.
+        builder = builder.resolve_to_addrs(domain, &addresses);
+    }
+    builder.build().map_err(|_| ())
 }
 
 fn private_directory(directory: &Path) -> std::io::Result<()> {
@@ -674,9 +730,8 @@ async fn save_media(mut url: Url, kind: Kind, inbox: &Path, name: &str) -> Resul
         MAX_VIDEO
     };
     for redirects in 0..=3 {
-        let mut response = crate::subscription_feed::client_for(&url)
-            .await
-            .map_err(|_| ())?
+        let mut response = public_media_client(&url)
+            .await?
             .get(url.clone())
             .header(header::ACCEPT_ENCODING, "identity")
             .timeout(DOWNLOAD_TIMEOUT)

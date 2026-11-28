@@ -1,4 +1,4 @@
-use super::{Desktop, Method, StatusCode};
+use super::{Connection, Desktop, Method, StatusCode};
 use nexus_core::{team_organization::*, AssetCollection, Catalog};
 use serde::Serialize;
 use uuid::Uuid;
@@ -29,19 +29,7 @@ pub(crate) async fn team_organization(
     team_id: String,
 ) -> Result<Organization, String> {
     let active = team.connection_for_team(&team_id)?;
-    let request = team.authenticated_request(&active.config, Method::GET, ROUTE, None);
-    let response = Desktop::send(request).await?;
-    let mut result: Organization = if response.status() == StatusCode::NOT_FOUND {
-        Organization {
-            available: false,
-            revision: 0,
-            favorite_ids: Vec::new(),
-            favorite_times: None,
-            collections: Vec::new(),
-        }
-    } else {
-        Desktop::decode_response(response).await?
-    };
+    let mut result = read_organization(&team, &active.config).await?;
     if team.active_connection()? != active {
         return Err("团队工作空间已切换".into());
     }
@@ -56,6 +44,25 @@ pub(crate) async fn team_organization(
         desktop_ids(&mut collection.asset_ids);
     }
     Ok(result)
+}
+
+pub(super) async fn read_organization(
+    team: &Desktop,
+    config: &Connection,
+) -> Result<Organization, String> {
+    let request = team.authenticated_request(config, Method::GET, ROUTE, None);
+    let response = Desktop::send(request).await?;
+    if response.status() == StatusCode::NOT_FOUND {
+        Ok(Organization {
+            available: false,
+            revision: 0,
+            favorite_ids: Vec::new(),
+            favorite_times: None,
+            collections: Vec::new(),
+        })
+    } else {
+        Desktop::decode_response(response).await
+    }
 }
 
 #[tauri::command]

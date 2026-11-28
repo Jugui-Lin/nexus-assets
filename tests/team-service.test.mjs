@@ -6,7 +6,7 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {promisify} from 'node:util';
-import {createHash, randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 
 const exec = promisify(execFile);
 const defaultBinary = process.platform === 'win32' ? 'nexus-team.exe' : 'nexus-team';
@@ -126,359 +126,53 @@ test('team thumbnail cache settings sync to members independently of the asset c
   }
 });
 
-test('team whiteboard merges peer edits, validates batches atomically and survives restart', {timeout: 25_000}, async () => {
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-whiteboard-test-'));
+test('retired workspace routes are absent and the asset inbox is still available', {timeout: 25_000}, async () => {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-team-test-'));
   const database = path.join(scratch, 'db');
   const cli = async (...args) => (await exec(binary, ['--data', database, ...args], {windowsHide:true})).stdout;
   let server;
   try {
-    const admin = credentials(await cli('init', '白板协作', '管理员'));
+    const admin = credentials(await cli('init', '团队', '管理员'));
     const member = credentials(await cli('member-add', '成员'));
-    let running = await startTeamServer(database);
+    const running = await startTeamServer(database);
     server = running.server;
-    let request = teamRequest(running.address);
-    const read = identity => request('GET', 'whiteboard', identity);
-    const post = (identity, operations, batchId) => request('POST', 'whiteboard', identity, {operations, batchId});
-    assert.equal((await read()).status, 401);
-    assert.equal((await post(null, [])).status, 401);
-    assert.deepEqual((await read(member)).json, {revision:0, items:[]});
-
-    const note = randomUUID();
-    const notePatch = {kind:'note', x:32.25, y:-6.5, width:210, height:145, text:'第一稿', color:'mint'};
-    const create = [{id:note, patch:notePatch}];
-    const batchId = randomUUID();
-    assert.deepEqual((await post(member, create, batchId)).json, {
-      revision:1, items:[{id:note, ...notePatch, points:[]}],
-    });
-    const [moved, renamed] = await Promise.all([
-      post(admin, [{id:note, patch:{x:105.5}}]),
-      post(member, [{id:note, patch:{text:'第二稿\n批注'}}]),
-    ]);
-    assert.equal(moved.status, 200);
-    assert.equal(renamed.status, 200);
-    const merged = {revision:3, items:[{id:note, ...notePatch, x:105.5, text:'第二稿\n批注', points:[]}]};
-    assert.deepEqual((await read(admin)).json, merged);
-    assert.deepEqual((await post(member, create, batchId)).json, merged);
-    assert.equal((await post(member, [{id:note, patch:{y:50}}], batchId)).status, 409);
-
-    const stroke = randomUUID();
-    const strokePatch = {kind:'stroke', x:12, y:14, width:31, height:1, points:[[0, 0], [31, 0.5]]};
-    assert.equal((await post(member, [{id:stroke, patch:strokePatch}, {id:note, patch:{width:0}}])).status, 400);
-    assert.deepEqual((await read(admin)).json, merged);
-    assert.equal((await post(member, [{id:stroke, patch:{...strokePatch, points:Array.from({length:1_025}, () => [0, 0])}}])).status, 400);
-    const saved = await post(member, [{id:stroke, patch:strokePatch}, {id:note, delete:true}]);
-    assert.deepEqual(saved.json, {revision:4, items:[{id:stroke, ...strokePatch, color:'slate', text:''}]});
-    assert.deepEqual((await post(admin, [{id:note, patch:{text:'已删除'}}])).json, saved.json);
-    assert.deepEqual((await post(admin, create)).json, saved.json);
-    assert.equal((await post(admin, [{id:stroke, patch:{text:'x'.repeat(8_193)}}])).status, 400);
-    assert.equal((await post(admin, [{id:stroke, patch:{text:'x'.repeat(512 * 1024)}}])).status, 413);
-    assert.equal((await post(admin, Array.from({length:65}, () => ({id:stroke, delete:true})))).status, 400);
-
-    await stopTeamServer(server);
-    running = await startTeamServer(database);
-    server = running.server;
-    request = teamRequest(running.address);
-    assert.deepEqual((await read(admin)).json, saved.json);
-    assert.deepEqual((await post(member, create, batchId)).json, saved.json);
-    await cli('member-disable', member.id);
-    assert.equal((await post(member, [{id:stroke, delete:true}])).status, 401);
-
-    const secondDatabase = path.join(scratch, 'other-team');
-    const other = credentials((await exec(binary, ['--data', secondDatabase, 'init', '另一个团队', '管理员'], {windowsHide:true})).stdout);
-    const second = await startTeamServer(secondDatabase);
-    try {
-      const otherRequest = teamRequest(second.address);
-      assert.deepEqual((await otherRequest('GET', 'whiteboard', other)).json, {revision:0, items:[]});
-      assert.equal((await otherRequest('GET', 'whiteboard', admin)).status, 401);
-    } finally {
-      await stopTeamServer(second.server);
+    const request = teamRequest(running.address);
+    const id = randomUUID();
+    for (const [method, route] of [
+      ['GET', 'creative-subscriptions'], ['POST', 'creative-subscriptions'],
+      ['PATCH', 'creative-subscriptions/' + id], ['DELETE', 'creative-subscriptions/' + id],
+      ['GET', 'creative-video-references'], ['POST', 'creative-video-reference-messages'],
+      ['GET', 'browser-sites'], ['GET', 'whiteboard'], ['POST', 'whiteboard/' + id],
+      ['GET', 'whiteboard-projects'], ['PATCH', 'whiteboard-projects/' + id],
+      ['GET', 'whiteboard-images/' + id], ['POST', 'whiteboard-presence'],
+    ]) {
+      const response = await request(method, route, admin, method === 'GET' ? undefined : {});
+      assert.equal(response.status, 404, method + ' ' + route);
     }
+    const inbox = await request('GET', 'asset-messages?videoReferences=true', admin);
+    assert.deepEqual(inbox, {status:200, json:{pokesAvailable:true,messages:[]}});
+
+    const library = {id:randomUUID(), name:'模型', watching:false};
+    const files = [{relativePath:'模型.obj', name:'模型', size:8, modified:1, tags:[], notes:''}];
+    assert.equal((await request('POST', 'publish', admin, {library, files, complete:true})).status, 200);
+    const catalog = (await request('GET', 'catalog/full', member)).json;
+    const assetId = catalog.catalog.assets[0].id;
+    const recipientId = member.id;
+    assert.equal((await request('POST', 'asset-messages', admin, {recipientId,assetIds:[assetId]})).status, 200);
+    assert.equal((await request('POST', 'member-pokes', admin, {recipientId})).status, 200);
+    const {messages} = (await request('GET', 'asset-messages', member)).json;
+    assert.equal(messages.length, 2);
+    assert.deepEqual(messages.find(message => !message.kind).assetIds, [assetId]);
+    assert.equal(messages.find(message => message.kind === 'poke').senderId, admin.id);
+    for (const {id} of messages) {
+      assert.deepEqual(await request('DELETE', 'asset-messages/' + id, member), {
+        status:200, json:{removed:true},
+      });
+    }
+    assert.deepEqual((await request('GET', 'asset-messages', member)).json.messages, []);
   } finally {
     await stopTeamServer(server);
-    await fs.rm(scratch, {recursive:true, force:true});
-  }
-});
-
-test('team whiteboard validates image blobs, synchronizes references and keeps older clients readable', {timeout: 25_000}, async () => {
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-whiteboard-images-'));
-  const database = path.join(scratch, 'db');
-  const cli = async (...args) => (await exec(binary, ['--data', database, ...args], {windowsHide:true})).stdout;
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAAxElEQVR4nO3RMREAIBDAsFeCOtRhEmQwNEP33mXW2Vf/mt8D9QAAaAcAQDsAANoBANAOAIB2AAC0AwCgHQAA7QAAaAcAQDsAANoBANAOAIB2AAC0AwCgHQAA7QAAaAcAQDsAANoBANAOAIB2AAC0AwCgHQAA7QAAaAcAQDsAANoBANAOAIB2AAC0AwCgHQAA7QAAaAcAQDsAANoBANAOAIB2AAC0AwCgHQAA7QAAaAcAQDsAANoBANAOAIB2AAC0AwCg3QN1XhCTyEPk1wAAAABJRU5ErkJggg==';
-  const pngImage = {mime:'image/png', base64:png};
-  const digest = base64 => createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
-  const imageId = digest(png);
-  const imageRoute = id => 'whiteboard-images/' + id;
-  const extendedBoard = 'whiteboard?extended=1';
-  const referenceBoard = `${extendedBoard}&assetReferences=1`;
-  let server;
-  try {
-    const admin = credentials(await cli('init', '白板图片', '管理员'));
-    const member = credentials(await cli('member-add', '成员'));
-    let running = await startTeamServer(database);
-    server = running.server;
-    let request = teamRequest(running.address);
-    const put = (id, data = pngImage, owner = member) => request('PUT', imageRoute(id), owner, data);
-    const read = (identity, route = extendedBoard) => request('GET', route, identity);
-    const post = (identity, operations, route = extendedBoard) => request('POST', route, identity, {operations});
-
-    assert.equal((await put(imageId, pngImage, null)).status, 401);
-    assert.equal((await read(null, imageRoute(imageId))).status, 401);
-    assert.equal((await read(member, imageRoute(imageId))).status, 404);
-    const asset = {id:randomUUID(), patch:{kind:'image', x:32, y:4, width:96, height:96, text:'参考图', imageId}};
-    assert.equal((await post(member, [asset])).status, 404);
-    assert.equal((await put(imageId.toUpperCase())).status, 400);
-    assert.equal((await put('0'.repeat(64))).status, 400);
-    assert.equal((await put(imageId, {...pngImage, mime:'image/jpeg'})).status, 400);
-    const invalid = Buffer.from('invalid image bytes').toString('base64');
-    assert.equal((await put(digest(invalid), {mime:'image/png', base64:invalid})).status, 400);
-
-    assert.deepEqual(await put(imageId), {status:200, json:{imageId}});
-    assert.deepEqual(await put(imageId), {status:200, json:{imageId}});
-    assert.deepEqual(await read(admin, imageRoute(imageId)), {status:200, json:pngImage});
-    const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-    assert.deepEqual(await put(digest(gif), {mime:'image/gif', base64:gif}), {status:200, json:{imageId:digest(gif)}});
-
-    const note = {id:randomUUID(), patch:{kind:'note', x:4, y:12, width:92, height:42, text:'兼容'}};
-    const arrow = {id:randomUUID(), patch:{kind:'arrow', x:0, y:12, width:32, height:42, points:[[0, 0], [32, 42]]}};
-    const frame = {id:randomUUID(), patch:{kind:'frame', x:10, y:10, width:220, height:180, text:'资料'}};
-    assert.equal((await post(member, [asset], 'whiteboard')).status, 400);
-    assert.equal((await post(member, [note, {...arrow, patch:{...arrow.patch, points:[[0, 0]]}}])).status, 400);
-    assert.equal((await post(member, [{...note, patch:{...note.patch, imageId}}])).status, 400);
-    assert.deepEqual((await read(admin)).json, {revision:0, items:[], imageTransforms:true});
-    const saved = await post(member, [asset, note, arrow, frame]);
-    assert.equal(saved.status, 200);
-    assert.equal(saved.json.imageTransforms, true);
-    assert.equal(saved.json.items[0].imageId, imageId);
-    assert.equal(Object.hasOwn(saved.json.items[0], 'base64'), false);
-    assert.equal(Object.hasOwn(saved.json.items[0], 'imageTransform'), false);
-    assert.deepEqual(saved.json.items.map(item => item.kind), ['image', 'note', 'arrow', 'frame']);
-    assert.deepEqual((await read(admin, 'whiteboard')).json, {revision:1, items:[saved.json.items[1]]});
-    const legacyEdit = await post(admin, [{id:note.id, patch:{text:'仍可编辑'}}], 'whiteboard');
-    assert.equal(legacyEdit.status, 200);
-    assert.deepEqual(legacyEdit.json.items.map(item => item.kind), ['note']);
-
-    const imageTransform = {rotation:-37.5, flipX:true, flipY:false, crop:[0.1, 0.2, 0.85, 0.95], opacity:0.65};
-    const transformAsset = transform => ({id:asset.id, patch:{imageTransform:transform}});
-    assert.equal((await post(member, [transformAsset({...imageTransform, crop:[0.8, 0, 0.2, 1]})])).status, 400);
-    assert.equal((await post(member, [transformAsset({...imageTransform, opacity:1.5})])).status, 400);
-    assert.equal((await post(member, [transformAsset({...imageTransform, rotation:361})])).status, 400);
-    assert.equal((await post(member, [transformAsset({...imageTransform, unknown:true})])).status, 422);
-    assert.equal((await post(member, [{id:note.id, patch:{imageTransform}}])).status, 400);
-    assert.equal((await read(admin)).json.revision, 2);
-    const transformed = await post(member, [transformAsset(imageTransform)]);
-    assert.equal(transformed.status, 200);
-    assert.deepEqual(transformed.json.items[0].imageTransform, imageTransform);
-    assert.equal(transformed.json.items[0].imageId, imageId);
-    const moved = await post(admin, [{id:asset.id, patch:{x:72}}]);
-    assert.equal(moved.json.items[0].x, 72);
-    assert.deepEqual(moved.json.items[0].imageTransform, imageTransform);
-
-    const assetId = `team:${randomUUID()}`;
-    const reference = {id:randomUUID(), patch:{kind:'image', x:14, y:21, width:96, height:72, text:'团队图片', assetId}};
-    assert.equal((await post(member, [reference])).status, 400);
-    assert.equal((await post(member, [{...reference, patch:{...reference.patch, imageId}}], referenceBoard)).status, 400);
-    assert.equal((await post(member, [{...reference, patch:{...reference.patch, assetId:'personal:1'}}], referenceBoard)).status, 400);
-    assert.equal((await post(member, [{id:note.id, patch:{assetId}}], referenceBoard)).status, 400);
-    const referenced = await post(member, [reference], referenceBoard);
-    assert.equal(referenced.status, 200);
-    assert.equal(referenced.json.assetReferences, true);
-    const checkReference = snapshot => snapshot.items.find(item => item.id === reference.id);
-    assert.deepEqual(checkReference(referenced.json), {id:reference.id, ...reference.patch, color:'slate', points:[]});
-
-    for (const route of ['whiteboard', extendedBoard]) {
-      const older = await read(admin, route);
-      assert.equal(Object.hasOwn(older.json, 'assetReferences'), false);
-      assert.equal(checkReference(older.json), undefined);
-      const unchanged = await post(admin, [{id:reference.id, patch:{x:200}}, {id:reference.id, delete:true}], route);
-      assert.equal(unchanged.status, 200);
-      assert.equal(unchanged.json.revision, referenced.json.revision);
-    }
-
-    await stopTeamServer(server);
-    running = await startTeamServer(database);
-    server = running.server;
-    request = teamRequest(running.address);
-    const reopened = (await read(admin)).json;
-    assert.deepEqual(reopened.items.map(item => item.kind), ['image', 'note', 'arrow', 'frame']);
-    assert.deepEqual(reopened.items[0].imageTransform, imageTransform);
-    assert.deepEqual(await read(admin, imageRoute(imageId)), {status:200, json:pngImage});
-    const reopenedReference = (await read(admin, referenceBoard)).json;
-    assert.equal(reopenedReference.assetReferences, true);
-    assert.deepEqual(checkReference(reopenedReference), checkReference(referenced.json));
-    const refMoved = await post(admin, [{id:reference.id, patch:{y:80, imageTransform}}], referenceBoard);
-    assert.equal(refMoved.status, 200);
-    assert.deepEqual(checkReference(refMoved.json), {...checkReference(reopenedReference), y:80, imageTransform});
-
-    const duplicate = {id:randomUUID(), patch:{...asset.patch, imageTransform}};
-    const defaults = {rotation:0, flipX:false, flipY:false, crop:[0, 0, 1, 1], opacity:1};
-    const copied = await post(member, [duplicate, transformAsset(defaults)], referenceBoard);
-    assert.equal(copied.status, 200);
-    assert.deepEqual(copied.json.items[0].imageTransform, defaults);
-    assert.deepEqual(copied.json.items.find(item => item.id === duplicate.id).imageTransform, imageTransform);
-
-    assert.equal(copied.json.restoreItems, true);
-    assert.equal(Object.hasOwn((await read(admin)).json, 'restoreItems'), false);
-    const originalReference = checkReference(copied.json);
-    const {id:referenceId, ...restorePatch} = originalReference;
-    const restore = {id:referenceId, restore:true, patch:restorePatch};
-    const remove = {id:referenceId, delete:true};
-    const firstDelete = await post(admin, [remove], referenceBoard);
-    assert.equal(firstDelete.status, 200);
-    assert.equal(checkReference(firstDelete.json), undefined);
-    assert.equal((await post(member, [{id:referenceId, patch:restorePatch}], referenceBoard)).json.revision, firstDelete.json.revision);
-    assert.equal((await post(member, [restore])).status, 400);
-    assert.equal((await post(member, [{...restore, patch:{x:40}}], referenceBoard)).status, 400);
-    assert.equal((await post(member, [{...remove, restore:true}], referenceBoard)).status, 400);
-    assert.equal((await post(member, [{...restore, id:randomUUID()}], referenceBoard)).json.revision, firstDelete.json.revision);
-
-    const restoreBatch = {operations:[restore], batchId:randomUUID()};
-    const restored = await request('POST', referenceBoard, member, restoreBatch);
-    assert.equal(restored.status, 200);
-    assert.deepEqual(restored.json.items, copied.json.items);
-    assert.deepEqual((await request('POST', referenceBoard, member, restoreBatch)).json, restored.json);
-    const restoredAgain = await post(member, [{...restore, patch:{...restore.patch, x:200}}], referenceBoard);
-    assert.deepEqual(restoredAgain.json, restored.json);
-
-    const secondDelete = await post(admin, [remove], referenceBoard);
-    assert.equal(checkReference(secondDelete.json), undefined);
-    assert.deepEqual((await request('POST', referenceBoard, member, restoreBatch)).json, secondDelete.json);
-    const secondRestore = await post(member, [restore], referenceBoard);
-    assert.equal(secondRestore.status, 200);
-    assert.deepEqual(secondRestore.json.items, copied.json.items);
-
-    const otherDatabase = path.join(scratch, 'other-team');
-    const other = credentials((await exec(binary, ['--data', otherDatabase, 'init', '其他团队', '管理员'], {windowsHide:true})).stdout);
-    const second = await startTeamServer(otherDatabase);
-    try {
-      const otherRequest = teamRequest(second.address);
-      assert.equal((await otherRequest('GET', imageRoute(imageId), member)).status, 401);
-      assert.equal((await otherRequest('GET', imageRoute(imageId), other)).status, 404);
-      assert.equal((await otherRequest('POST', extendedBoard, other, {operations:[asset]})).status, 404);
-    } finally {
-      await stopTeamServer(second.server);
-    }
-  } finally {
-    await stopTeamServer(server);
-    await fs.rm(scratch, {recursive:true, force:true});
-  }
-});
-
-test('team whiteboard projects isolate canvases and preserve the legacy default board', {timeout: 25_000}, async () => {
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-whiteboard-projects-'));
-  const database = path.join(scratch, 'db');
-  const cli = async (...args) => (await exec(binary, ['--data', database, ...args], {windowsHide:true})).stdout;
-  const listRoute = 'whiteboard-projects';
-  const itemId = randomUUID();
-  const batchId = randomUUID();
-  const creation = text => [{id:itemId, patch:{kind:'note', x:24, y:-19, width:200, height:160, text}}];
-  let server;
-  try {
-    const admin = credentials(await cli('init', '白板项目', '管理员'));
-    const member = credentials(await cli('member-add', '成员'));
-    let running = await startTeamServer(database);
-    server = running.server;
-    let request = teamRequest(running.address);
-    const create = (id, name) => request('POST', listRoute, member, {id,name});
-    const rename = (id, name) => request('PATCH', listRoute + '/' + id, admin, {name});
-    const read = (id, owner = admin) => request('GET', 'whiteboard' + (id ? '/' + id : ''), owner);
-    const post = (id, operations, identity = member, receipt = batchId) =>
-      request('POST', 'whiteboard' + (id ? '/' + id : ''), identity, {operations, batchId:receipt});
-    const first = randomUUID();
-    const second = randomUUID();
-    const unknown = randomUUID();
-    assert.equal((await request('GET', listRoute)).status, 401);
-    assert.equal((await request('POST', listRoute, null, {id:first,name:'未授权'})).status, 401);
-    assert.deepEqual((await request('GET', listRoute, member)).json, {
-      projects:[{id:'default',name:'默认项目'}],
-    });
-    const legacy = (await post(null, creation('旧白板'))).json;
-    assert.equal(legacy.revision, 1);
-    assert.deepEqual((await read('default')).json, legacy);
-    assert.equal((await create('default', '保留编号')).status, 400);
-    assert.equal((await create(first, 'x'.repeat(81))).status, 400);
-    assert.equal((await create(first, '内部\n换行')).status, 400);
-    assert.equal((await create(first, '  第一项目  ')).status, 200);
-    assert.equal((await create(second, '第二项目')).status, 200);
-    assert.deepEqual((await read(first, member)).json, {revision:0,items:[]});
-    assert.equal((await read(unknown)).status, 404);
-    assert.equal((await post(unknown, creation('不存在'))).status, 404);
-    assert.equal((await rename(unknown, '不存在')).status, 404);
-    const boardOne = await post(first, creation('第一项目画布'));
-    const boardTwo = await post(second, creation('第二项目画布'));
-    assert.equal(boardOne.status, 200);
-    assert.equal(boardTwo.status, 200);
-    assert.equal(boardOne.json.revision, 1);
-    assert.equal(boardTwo.json.revision, 1);
-    assert.equal(boardOne.json.items[0].text, '第一项目画布');
-    assert.equal(boardTwo.json.items[0].text, '第二项目画布');
-    const updated = await post(first, [{id:itemId, patch:{text:'另一位成员编辑'}}], admin, randomUUID());
-    assert.equal(updated.json.revision, 2);
-    assert.deepEqual((await post(first, creation('第一项目画布'))).json, updated.json);
-    assert.deepEqual((await read(second)).json, boardTwo.json);
-    assert.deepEqual((await read(null)).json, legacy);
-
-    const modernBoard = `whiteboard/${second}?extended=1&groups=1&connections=1`;
-    const fallbackBoard = `whiteboard/${second}?extended=1`;
-    const groupId = randomUUID();
-    const anotherId = randomUUID();
-    const arrowId = randomUUID();
-    const connection = {from:{id:itemId, side:'right'}, to:{id:anotherId, side:'top'}};
-    const arrowPatch = {kind:'arrow', x:0, y:10, width:60, height:72, points:[[0, 0], [60, 72]], connection};
-    const setFeatures = (operations, route = modernBoard, identity = member) =>
-      request('POST', route, identity, {operations, batchId:randomUUID()});
-    assert.equal((await setFeatures([{id:itemId, patch:{groupId:'invalid group'}}])).status, 400);
-    assert.equal((await setFeatures([{id:itemId, patch:{groupId}}], fallbackBoard)).status, 400);
-    assert.equal((await setFeatures([{id:arrowId, patch:arrowPatch}], fallbackBoard)).status, 400);
-    assert.equal((await setFeatures([{id:arrowId, patch:{...arrowPatch, connection:{...connection, to:connection.from}}}])).status, 400);
-    assert.equal((await setFeatures([{id:arrowId, patch:{...arrowPatch, connection:{...connection, to:{id:arrowId, side:'top'}}}}])).status, 400);
-    assert.equal((await setFeatures([{id:arrowId, patch:{...arrowPatch, connection:{...connection, to:{id:anotherId, side:'corner'}}}}])).status, 422);
-    assert.equal((await setFeatures([{id:itemId, patch:{connection}}])).status, 400);
-    const arranged = await setFeatures([
-      {id:itemId, patch:{groupId}},
-      {id:anotherId, patch:{kind:'note', x:64, y:32, width:210, height:140, groupId}},
-      {id:arrowId, patch:arrowPatch},
-    ]);
-    assert.equal(arranged.status, 200);
-    assert.equal(arranged.json.groups, true);
-    assert.equal(arranged.json.connections, true);
-    assert.deepEqual(arranged.json.items.map(item => item.groupId), [groupId, groupId, undefined]);
-    assert.deepEqual(arranged.json.items[2].connection, connection);
-
-    const previousClient = await setFeatures([{id:itemId, patch:{x:37}}, {id:arrowId, patch:{x:28}}], fallbackBoard, admin);
-    assert.equal(previousClient.status, 200);
-    assert.equal(Object.hasOwn(previousClient.json, 'groups'), false);
-    assert.equal(Object.hasOwn(previousClient.json, 'connections'), false);
-    assert.equal(Object.hasOwn(previousClient.json.items[0], 'groupId'), false);
-    assert.equal(Object.hasOwn(previousClient.json.items[2], 'connection'), false);
-    assert.deepEqual(previousClient.json.items[2].points, arrowPatch.points);
-
-    assert.equal((await rename('default', '已有项目')).status, 200);
-    assert.equal((await rename(first, '改名后的项目')).status, 200);
-    const expected = {projects:[
-      {id:'default',name:'已有项目'}, {id:first,name:'改名后的项目'}, {id:second,name:'第二项目'},
-    ]};
-    assert.deepEqual((await create(first, '第一项目')).json, expected);
-    await stopTeamServer(server);
-    running = await startTeamServer(database);
-    server = running.server;
-    request = teamRequest(running.address);
-    assert.deepEqual((await request('GET', listRoute, member)).json, expected);
-    assert.deepEqual((await read('default')).json, legacy);
-    assert.deepEqual((await post(first, creation('第一项目画布'))).json, updated.json);
-    const reopenedFeatures = (await request('GET', modernBoard, member)).json;
-    assert.equal(reopenedFeatures.groups, true);
-    assert.equal(reopenedFeatures.connections, true);
-    assert.deepEqual(reopenedFeatures.items.map(item => item.groupId), [groupId, groupId, undefined]);
-    assert.deepEqual(reopenedFeatures.items[2].connection, connection);
-    assert.equal(reopenedFeatures.items[0].x, 37);
-    assert.equal(reopenedFeatures.items[2].x, 28);
-    const ungrouped = await setFeatures([{id:itemId, patch:{groupId:''}}, {id:anotherId, patch:{groupId:''}}]);
-    assert.equal(ungrouped.status, 200);
-    assert.ok(ungrouped.json.items.every(item => !Object.hasOwn(item, 'groupId')));
-    assert.deepEqual(ungrouped.json.items[2].connection, connection);
-  } finally {
-    await stopTeamServer(server);
-    await fs.rm(scratch, {recursive:true, force:true});
+    await removeTeamScratch(scratch);
   }
 });
 
@@ -537,180 +231,6 @@ async function removeTeamScratch(scratch) {
     await fs.rm(scratch, {recursive: true, force: true});
   }
 }
-
-test('team creator subscriptions persist across members and reject stale changes', {timeout: 25_000}, async () => {
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-team-test-'));
-  const database = path.join(scratch, 'db');
-  const cli = async (...args) => (await exec(binary, ['--data', database, ...args], {
-    windowsHide: true, encoding: 'utf8',
-  })).stdout;
-  const route = 'creative-subscriptions';
-  const creator = {
-    url:'https://space.bilibili.com/123/',
-    name:'美术参考', detectedName:'公开作者', feed:'https://feeds.example.com/artist.atom',
-    avatarUrl:'https://i0.hdslb.com/bfs/face/reference.png', bio:'创作者简介',
-  };
-  let server;
-  try {
-    await cli('init', '订阅团队', '管理员');
-    const first = credentials(await cli('member-add', '成员甲'));
-    const second = credentials(await cli('member-add', '成员乙'));
-    let running = await startTeamServer(database);
-    server = running.server;
-    let request = teamRequest(running.address);
-    assert.equal((await request('GET', route)).status, 401);
-    assert.equal((await request('POST', route, first, creator, {origin:'https://example.com'})).status, 401);
-    assert.deepEqual((await request('GET', route, first)).json, {available:true, subscriptions:[]});
-
-    for (const url of ['file:///C:/asset', 'https://127.0.0.1/author', 'https://[::1]/author',
-      'https://host.local/author', 'https://person:password@example.com']) {
-      assert.equal((await request('POST', route, first, {...creator,url})).status, 400);
-    }
-    assert.equal((await request('POST', route, first, {...creator,feed:'http://example.com/rss'})).status, 400);
-    assert.equal((await request('POST', route, first, {...creator,name:'不可\u0000用'})).status, 400);
-
-    const initial = await request('POST', route, first, creator);
-    assert.equal(initial.status, 200);
-    assert.equal(initial.json.created, true);
-    const original = initial.json.subscription;
-    assert.deepEqual(original, {...creator,id:original.id,revision:1,url:'https://space.bilibili.com/123'});
-    assert.deepEqual((await request('GET', route, second)).json.subscriptions, [original]);
-    const duplicate = await request('POST', route, second, {
-      ...creator, url:'https://SPACE.bilibili.com/123/?visit=other#about', name:'不覆盖团队名称',
-    });
-    assert.deepEqual(duplicate.json, {subscription:original,created:false});
-
-    const added = await Promise.all([first, second].map((member, index) => request('POST', route, member, {
-      url:'https://example.com/author-'+index, avatarUrl:'https://untrusted.example.com/face.png',
-    })));
-    assert.ok(added.every(result => result.status === 200 && result.json.created && result.json.subscription.avatarUrl === ''));
-    const record = `${route}/${original.id}`;
-    const updated = await request('PATCH', record, second, {revision:1, subscription:{...creator,name:'已统一名称'}});
-    assert.equal(updated.status, 200);
-    assert.equal(updated.json.subscription.revision, 2);
-    assert.equal((await request('PATCH', record, first, {revision:1, subscription:creator})).status, 409);
-    assert.equal((await request('DELETE', record, first, {revision:1})).status, 409);
-    assert.equal((await request('GET', route, first)).json.subscriptions.length, 3);
-
-    await stopTeamServer(server);
-    running = await startTeamServer(database);
-    server = running.server;
-    request = teamRequest(running.address);
-    const persisted = (await request('GET', route, first)).json.subscriptions;
-    assert.deepEqual(persisted[0], updated.json.subscription);
-    assert.equal(persisted.length, 3);
-    assert.deepEqual((await request('DELETE', record, first, {revision:2})).json, {removed:true});
-    assert.deepEqual((await request('DELETE', record, second, {revision:2})).json, {removed:false});
-    assert.equal((await request('GET', route, second)).json.subscriptions.length, 2);
-    await cli('member-disable', second.id);
-    assert.equal((await request('GET', route, second)).status, 401);
-  } finally {
-    await stopTeamServer(server);
-    await removeTeamScratch(scratch);
-  }
-});
-
-test('team video references and site navigation are shared across members and survive restart', {timeout: 25_000}, async () => {
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-team-navigation-test-'));
-  const database = path.join(scratch, 'db');
-  const cli = async (...args) => (await exec(binary, ['--data', database, ...args], {windowsHide:true})).stdout;
-  const videos = 'creative-video-references';
-  const sites = 'browser-sites';
-  let server;
-  try {
-    const first = credentials(await cli('init', '共享导航', '管理员'));
-    const second = credentials(await cli('member-add', '成员乙'));
-    let running = await startTeamServer(database);
-    server = running.server;
-    let request = teamRequest(running.address);
-    assert.equal((await request('GET', videos)).status, 401);
-    assert.equal((await request('GET', sites)).status, 401);
-    assert.deepEqual((await request('GET', videos, second)).json, {available:true,revision:0,references:[]});
-    assert.deepEqual((await request('GET', sites, second)).json, {available:true,revision:0,navigation:null});
-
-    const video = {
-      url:'https://www.bilibili.com/video/BV1cXVz67EaF/',
-      title:'景深效果',
-      coverUrl:'https://i0.hdslb.com/bfs/archive/sample.jpg',
-    };
-    const added = await request('PUT', videos, first, {reference:video,migration:true});
-    assert.equal(added.status, 200);
-    const [row] = added.json.references;
-    assert.deepEqual(row, {...video,key:row.key,revision:1});
-    assert.deepEqual((await request('GET', videos, second)).json, added.json);
-    const duplicate = {...video,url:'https://m.bilibili.com/video/BV1cXVz67EaF?from=share'};
-    assert.deepEqual((await request('PUT', videos, second, {reference:duplicate,migration:true})).json, added.json);
-    const updated = await request('PUT', videos, second, {reference:{...video,title:'扭曲的模糊景深'},revision:row.revision});
-    assert.equal(updated.status, 200);
-    assert.equal(updated.json.references[0].title, '扭曲的模糊景深');
-    assert.equal((await request('DELETE', videos, first, {url:video.url,revision:row.revision})).status, 409);
-    const removed = await request('DELETE', videos, first, {url:video.url,revision:updated.json.references[0].revision});
-    assert.deepEqual(removed.json, {available:true,revision:3,references:[]});
-    assert.deepEqual((await request('PUT', videos, second, {reference:duplicate,migration:true})).json, removed.json);
-    assert.equal((await request('PUT', videos, first, {reference:{url:'file:///C:/private'}})).status, 400);
-    const restored = await request('PUT', videos, second, {reference:video});
-    assert.equal(restored.status, 200);
-    assert.equal(restored.json.revision, 4);
-    const inbox = 'asset-messages?videoReferences=true';
-    const sendVideo = 'creative-video-reference-messages';
-    const locate = {recipientId:second.id,referenceKey:row.key};
-    assert.equal((await request('POST', sendVideo, null, locate)).status, 401);
-    assert.equal((await request('POST', sendVideo, first, {...locate,recipientId:first.id})).status, 400);
-    assert.equal((await request('POST', sendVideo, first, {...locate,referenceKey:'not-in-team'})).status, 404);
-    assert.deepEqual((await request('POST', sendVideo, first, locate)).json, {accepted:true});
-    assert.deepEqual((await request('POST', sendVideo, first, locate)).json, {accepted:true});
-    assert.deepEqual((await request('GET', 'asset-messages', second)).json.messages, []);
-    assert.deepEqual((await request('GET', inbox, first)).json.messages, []);
-    const received = (await request('GET', inbox, second)).json;
-    assert.equal(received.videoReferencesAvailable, true);
-    assert.equal(received.messages.length, 1);
-    const notice = received.messages[0];
-    assert.equal(notice.kind, 'creative-video-reference');
-    assert.deepEqual(notice.videoReference, {key:row.key,title:video.title});
-    assert.deepEqual((await request('DELETE', 'asset-messages/' + notice.id, first)).json, {removed:false});
-
-    const navigation = {
-      categories:['常见CG资产下载','视频'],
-      newSiteCategory:'常见CG资产下载',
-      sites:[
-        {id:'custom',name:'团队参考站',url:'https://example.com/reference',category:'常见CG资产下载'},
-        {id:'vimeo',name:'Vimeo',url:'https://vimeo.com/',category:'视频'},
-      ],
-    };
-    const initial = await request('PUT', sites, first, {revision:0,navigation});
-    assert.equal(initial.status, 200);
-    assert.equal(initial.json.revision, 1);
-    assert.deepEqual((await request('GET', sites, second)).json, initial.json);
-    const reordered = {...initial.json.navigation,categories:['视频','常见CG资产下载']};
-    const arranged = await request('PUT', sites, second, {revision:1,navigation:reordered});
-    assert.deepEqual(arranged.json, {available:true,revision:2,navigation:reordered});
-    assert.equal((await request('PUT', sites, first, {revision:1,navigation})).status, 409);
-    assert.equal((await request('PUT', sites, first, {revision:2,navigation:{
-      ...reordered,sites:[{...navigation.sites[0],url:'javascript:alert(1)'}],
-    }})).status, 400);
-
-    const other = {...video,url:'https://vimeo.com/123456789'};
-    const otherAdded = await request('PUT', videos, first, {reference:other});
-    const otherKey = otherAdded.json.references[0].key;
-    assert.deepEqual((await request('POST',sendVideo,first,{...locate,referenceKey:otherKey})).json, {accepted:true});
-    const otherRemoved = await request('DELETE', videos, first, {url:other.url,revision:otherAdded.json.references[0].revision});
-    await stopTeamServer(server);
-    running = await startTeamServer(database);
-    server = running.server;
-    request = teamRequest(running.address);
-    assert.deepEqual((await request('GET', sites, first)).json, arranged.json);
-    assert.deepEqual((await request('GET', videos, second)).json, otherRemoved.json);
-    assert.deepEqual((await request('PUT', videos, second, {reference:other,migration:true})).json, otherRemoved.json);
-    assert.deepEqual((await request('GET', inbox, second)).json, received);
-    assert.equal((await request('PUT', videos, second, {reference:other})).status, 200);
-    assert.deepEqual((await request('GET', inbox, second)).json, received);
-    assert.deepEqual((await request('DELETE', 'asset-messages/' + notice.id, second)).json, {removed:true});
-    assert.deepEqual((await request('GET', inbox, second)).json.messages, []);
-  } finally {
-    await stopTeamServer(server);
-    await fs.rm(scratch, {recursive:true, force:true});
-  }
-});
 
 test('team favorites and collections synchronize independent member edits', {timeout: 25_000}, async () => {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-team-test-'));
@@ -1036,7 +556,10 @@ test('members edit only their own profile and share versioned avatars through th
     assert.equal(info.status, 200);
     const {serverVersion, ...existingIdentity} = info.json;
     assert.match(serverVersion, /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/);
-    assert.deepEqual(existingIdentity, {teamId:initialCatalog.team.id, memberId:first.id, role:'member'});
+    assert.deepEqual(existingIdentity, {
+      teamId:initialCatalog.team.id, teamName:initialCatalog.team.name,
+      memberId:first.id, memberName:'美术甲', role:'member',
+    });
 
     assert.equal((await request('PATCH', 'profile', first, {name: '\n', avatarAction: 'keep'})).status, 400);
     assert.equal((await request('PATCH', 'profile', first, {

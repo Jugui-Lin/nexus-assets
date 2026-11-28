@@ -36,6 +36,8 @@ pub(crate) async fn local_explorer_drop_files(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use crate::team_desktop::explorer_moves;
+        use std::path::{Path, PathBuf};
         if !(1..=crate::local_explorer::MAX_ENTRIES).contains(&paths.len()) {
             return Err("选中的文件数量超出可处理范围".into());
         }
@@ -43,12 +45,27 @@ pub(crate) async fn local_explorer_drop_files(
             .try_acquire()
             .map_err(|_| "请等当前文件操作完成")?;
         let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
-        tauri::async_runtime::spawn_blocking(move || {
-            let _permit = permit;
-            windows_drop::transfer(owner, paths, directory_path, effect)
+        let pending = if matches!(effect, DropEffect::Move) {
+            let directory = Path::new(&directory_path);
+            let moves = paths.iter().filter_map(|source| {
+                let source_path = PathBuf::from(source);
+                let target = directory.join(source_path.file_name()?);
+                Some((source_path, target))
+            }).collect();
+            explorer_moves::prepare(&window, moves).await
+        } else {
+            None
+        };
+        let (result, _permit) = tauri::async_runtime::spawn_blocking(move || {
+            (windows_drop::transfer(owner, paths, directory_path, effect), permit)
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        if let Some(pending) = pending {
+            // Shell may complete some moves before the user cancels the rest.
+            explorer_moves::commit(&window, pending).await;
+        }
+        result
     }
     #[cfg(not(windows))]
     {
@@ -68,6 +85,8 @@ pub(crate) async fn local_explorer_file_action(
 ) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
+        use crate::team_desktop::explorer_moves;
+        use std::path::PathBuf;
         use tauri::Emitter;
         if let Some(paths) = &paths {
             if action != "trash" {
@@ -82,16 +101,32 @@ pub(crate) async fn local_explorer_file_action(
             .map_err(|_| "请等当前文件操作完成")?;
         let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
         let state = state.inner().clone();
-        let (result, catalog_rename) = tauri::async_runtime::spawn_blocking(move || {
-            let _permit = permit;
-            if let Some(paths) = paths {
-                return windows_drop::trash(owner, paths.iter().map(std::path::Path::new))
-                    .map(|()| (None, CatalogRename::None));
+        let pending = if action == "rename" {
+            let source = PathBuf::from(&path);
+            let target = name.as_deref().and_then(|name| windows_drop::rename_destination(&source, name).ok());
+            if let Some(target) = target {
+                explorer_moves::prepare(&window, vec![(source, target)]).await
+            } else {
+                None
             }
-            windows_drop::file_action(&state, owner, &action, &path, name.as_deref())
+        } else {
+            None
+        };
+        let (action_result, _permit) = tauri::async_runtime::spawn_blocking(move || {
+            let result = if let Some(paths) = paths {
+                windows_drop::trash(owner, paths.iter().map(std::path::Path::new))
+                    .map(|()| (None, CatalogRename::None))
+            } else {
+                windows_drop::file_action(&state, owner, &action, &path, name.as_deref())
+            };
+            (result, permit)
         })
         .await
-        .map_err(|error| error.to_string())??;
+        .map_err(|error| error.to_string())?;
+        let (result, catalog_rename) = action_result?;
+        if let Some(pending) = pending {
+            explorer_moves::commit(&window, pending).await;
+        }
         match catalog_rename {
             CatalogRename::None => {}
             CatalogRename::File => {
@@ -220,6 +255,10 @@ mod windows_drop {
         path.as_os_str().encode_wide().chain([0]).collect()
     }
 
+    pub(super) fn rename_destination(path: &Path, name: &str) -> Result<PathBuf, String> {
+        child_path(path.parent().ok_or("请选择要重命名的文件或文件夹")?, name)
+    }
+
     fn rename(
         catalog: &Catalog,
         app_data: &Path,
@@ -234,8 +273,7 @@ mod windows_drop {
         } else {
             canonical_path(&source)?
         };
-        let parent = source.parent().ok_or("请选择要重命名的文件或文件夹")?;
-        let destination = child_path(parent, name)?;
+        let destination = rename_destination(&source, name)?;
         let result = clean_path(&path.with_file_name(name));
         if source == destination {
             return Ok((result, CatalogRename::None));

@@ -498,11 +498,86 @@
   min-inline-size: 0;
 }
 
-.local-explorer-sidebar {
+.local-explorer-sidebar-column {
+  display: flex;
+  flex-direction: column;
   min-inline-size: 0;
+  min-block-size: 0;
+  background: var(--explorer-sidebar);
+}
+
+.local-explorer-sidebar {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
   overflow: auto;
   padding: 7px 6px;
+}
+
+#file-workspace .local-explorer-asset-dock-divider {
+  position: relative;
+  display: none;
+  flex: 0 0 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
   background: var(--explorer-sidebar);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+#file-workspace .local-explorer-asset-dock-divider:has(+ #file-asset-dock:not([hidden])) {
+  display: block;
+}
+
+.local-explorer-asset-dock-divider::before,
+.local-explorer-asset-dock-divider::after {
+  position: absolute;
+  inset-block-start: 50%;
+  content: "";
+  background: var(--line);
+  pointer-events: none;
+}
+
+.local-explorer-asset-dock-divider::before {
+  inset-inline: 0;
+  block-size: 1px;
+}
+
+.local-explorer-asset-dock-divider::after {
+  inset-inline-start: calc(50% - 12px);
+  inline-size: 24px;
+  block-size: 3px;
+  transform: translateY(-1px);
+  border-radius: 2px;
+  background: var(--muted);
+}
+
+.local-explorer-asset-dock-divider:is(:hover, :focus-visible, [data-resizing])::after {
+  background: var(--accent);
+}
+
+#file-asset-dock:not([hidden]) {
+  display: flex;
+  flex: 0 0 var(--file-asset-dock-height, min(44%, 24rem));
+  min-block-size: 0;
+  overflow: hidden;
+  padding-inline: 6px;
+  animation: file-asset-dock-open 180ms ease-out;
+}
+
+#file-workspace .local-explorer-file-actions [data-explorer-asset-action="load"][aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-dark);
+}
+
+@keyframes file-asset-dock-open {
+  from { flex-basis: 0%; opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #file-asset-dock:not([hidden]) { animation: none; }
 }
 
 #file-workspace .local-explorer-sidebar-divider {
@@ -705,8 +780,7 @@
 }
 
 #file-workspace[data-explorer-drop-active] .local-explorer-content,
-#file-workspace [data-explorer-drop-active],
-[data-explorer-asset-action="pane"][data-explorer-drop-active] {
+#file-workspace [data-explorer-drop-active] {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -734,6 +808,46 @@
 }
 
 #file-workspace[data-file-dragging] { user-select: none; }
+
+#file-workspace .local-explorer-hover-details:not([hidden]) {
+  position: fixed;
+  z-index: 24;
+  box-sizing: border-box;
+  display: grid;
+  gap: 2px;
+  max-inline-size: min(360px, calc(100vw - 12px));
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 3px 12px #0005;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+#file-workspace .local-explorer-hover-name,
+#file-workspace .local-explorer-hover-field > :last-child {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+#file-workspace .local-explorer-hover-name { margin-block-end: 2px; }
+
+#file-workspace .local-explorer-hover-field {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+#file-workspace .local-explorer-hover-label { flex: none; color: var(--muted); }
+
+#file-workspace:has(.local-explorer-hover-details:not([hidden])) .local-explorer-column-overflow {
+  visibility: hidden;
+}
 
 #file-workspace .local-explorer-drag-ghost:not([hidden]) {
   position: fixed;
@@ -1246,9 +1360,13 @@
 
 @media (max-width: 490px) {
   .local-explorer-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .local-explorer-sidebar {
+  .local-explorer-sidebar-column {
     max-block-size: min(38dvh, 16rem);
     border-block-end: 1px solid var(--line);
+  }
+  .local-explorer-sidebar-column:has(#file-asset-dock:not([hidden])) {
+    block-size: min(48dvh, 23rem);
+    max-block-size: none;
   }
   #file-workspace .local-explorer-sidebar-divider { display: none; }
   .local-explorer-places, .local-explorer-places-group { display: flex; flex-wrap: wrap; }

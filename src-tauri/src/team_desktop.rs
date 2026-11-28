@@ -29,19 +29,20 @@ mod folder_links;
 mod baidu_cloud_client;
 #[path = "team_asset_messages.rs"]
 pub(crate) mod asset_messages;
-#[path = "team_browser_sites.rs"]
-pub(crate) mod browser_sites;
-#[path = "team_creative_subscriptions.rs"]
-pub(crate) mod creative_subscriptions;
 #[path = "team_organization_desktop.rs"]
 pub(crate) mod organization;
+#[path = "team_file_organization_desktop.rs"]
+pub(crate) mod file_organization;
+#[path = "material_favorites.rs"]
+pub(crate) mod material_favorites;
 #[path = "team_recycle.rs"]
 pub(crate) mod recycle;
 use crate::team_network_paths as network_paths;
 #[path = "team_quick_access.rs"]
 pub(crate) mod quick_access;
-#[path = "team_whiteboard.rs"]
-pub(crate) mod whiteboard;
+#[cfg(windows)]
+#[path = "team_explorer_moves.rs"]
+pub(crate) mod explorer_moves;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Connection {
@@ -72,6 +73,9 @@ struct TeamServiceInfo {
     #[serde(flatten)]
     identity: ConnectionIdentity,
     server_version: Option<String>,
+    team_name: Option<String>,
+    member_name: Option<String>,
+    role: Option<String>,
 }
 
 #[derive(PartialEq)]
@@ -318,6 +322,19 @@ pub(crate) struct IndexedTeamPreview {
     pub thumbnail_cache_root: Option<PathBuf>,
 }
 
+pub(crate) struct CachedFolderListingSeed {
+    pub(crate) files: Vec<CachedFolderListingFile>,
+    pub(crate) folders: Vec<PathBuf>,
+}
+
+pub(crate) struct CachedFolderListingFile {
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) size: u64,
+    pub(crate) modified: u64,
+    pub(crate) team_asset_id: String,
+}
+
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) struct TeamAssetStorage {
     mount: PathBuf,
@@ -360,7 +377,134 @@ impl TeamAssetStorage {
     }
 }
 
+fn folder_seed_path_key(path: &Path) -> String {
+    let normalized = clean_path(path);
+    if cfg!(windows) {
+        normalized
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    } else {
+        normalized.trim_end_matches('/').to_owned()
+    }
+}
+
+fn folder_seed_tail<'a>(mut path: &'a str, scope: &str) -> Option<(&'a str, PathBuf)> {
+    if !scope.is_empty() {
+        for component in scope.split('/') {
+            let (actual, remaining) = path.split_once('/')?;
+            if actual != component
+                && !(cfg!(windows) && actual.to_lowercase() == component.to_lowercase())
+            {
+                return None;
+            }
+            path = remaining;
+        }
+    }
+    if path.split('/').any(|part| part.starts_with('.')) {
+        return None;
+    }
+    Some((path, relative_path(path)?))
+}
+
+fn folder_seed_name_key(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_owned()
+    }
+}
+
 impl Desktop {
+    pub(crate) fn cached_folder_listing_seed(
+        &self,
+        directory: &Path,
+    ) -> Option<CachedFolderListingSeed> {
+        if !directory.is_absolute()
+            || directory
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return None;
+        }
+        let mut data = self.data.lock().ok()?;
+        data.prefs.connection.as_ref()?;
+        if data.cache.is_none() {
+            data.cache = self.load_local_catalog(&data);
+        }
+        let cached = data.cache.as_ref()?;
+        if data.prefs.connection_identity.as_ref() != Some(&cached.identity()) {
+            return None;
+        }
+        let network_directory = network_paths::folder_unc(directory);
+        let scopes: HashMap<_, _> = cached
+            .catalog
+            .libraries
+            .iter()
+            .filter_map(|library| {
+                let mount = data.resolved_mount(cached, &library.id)?;
+                let mount = Path::new(&mount);
+                let relative = match (network_directory.as_ref(), network_paths::folder_unc(mount)) {
+                    (Some(directory), Some(mount)) => directory.relative_to(&mount),
+                    _ if folder_seed_path_key(directory) == folder_seed_path_key(mount) => {
+                        Some(String::new())
+                    }
+                    _ => nexus_core::relative_folder(mount, directory),
+                }?;
+                Some((library.id.as_str(), relative))
+            })
+            .collect();
+        if scopes.is_empty() {
+            return None;
+        }
+
+        let mut files = Vec::new();
+        let mut folders = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut add_folder = |name: &str| {
+            folders
+                .entry(folder_seed_name_key(name))
+                .or_insert_with(|| directory.join(name));
+        };
+        for asset in &cached.catalog.assets {
+            let Some((relative, relative_path)) = scopes
+                .get(asset.library_id.as_str())
+                .and_then(|scope| folder_seed_tail(&asset.relative_path, scope))
+            else {
+                continue;
+            };
+            if !seen.insert(folder_seed_name_key(relative)) {
+                continue;
+            }
+            if let Some((folder, _)) = relative.split_once('/') {
+                add_folder(folder);
+            }
+            files.push(CachedFolderListingFile {
+                path: directory.join(relative_path),
+                name: relative.rsplit('/').next().unwrap_or(relative).to_owned(),
+                size: asset.size,
+                modified: asset.modified,
+                team_asset_id: format!("team:{}", asset.id),
+            });
+        }
+        if files.is_empty() {
+            return None;
+        }
+        for (library_id, scope) in scopes {
+            if let Some(visible) = cached.catalog.visible_folders.get(library_id) {
+                for folder in visible {
+                    if let Some((relative, _)) = folder_seed_tail(folder, &scope) {
+                        add_folder(relative.split('/').next().unwrap_or(relative));
+                    }
+                }
+            }
+        }
+        Some(CachedFolderListingSeed {
+            files,
+            folders: folders.into_values().collect(),
+        })
+    }
+
     pub(crate) fn mapped_workspace_files(
         &self,
         ids: &[String],
@@ -601,8 +745,18 @@ impl Desktop {
             let data = self.data.lock().unwrap();
             (data.prefs.connection.clone().ok_or("请先连接团队")?, data.connection_generation)
         };
+        self.synchronize_catalog_with(since, &config, generation, view).await
+    }
+
+    async fn synchronize_catalog_with<T>(
+        &self,
+        since: Option<u64>,
+        config: &Connection,
+        generation: u64,
+        project: impl FnOnce(&Workspace, bool) -> Result<T, String>,
+    ) -> Result<T, String> {
         let route = since.map_or_else(|| "/v1/catalog/full".into(), |rev| format!("/v1/catalog/{rev}"));
-        let mut snapshot: Snapshot = self.request(&config, Method::GET, &route, None).await?;
+        let mut snapshot: Snapshot = self.request(config, Method::GET, &route, None).await?;
         if snapshot.catalog.is_none() {
             let identity = ConnectionIdentity::new(&snapshot.team, &snapshot.member);
             let has_matching_index = {
@@ -614,14 +768,14 @@ impl Desktop {
             };
             if !has_matching_index {
                 // A replacement team can share the same revision number as the cached one.
-                snapshot = self.request(&config, Method::GET, "/v1/catalog/full", None).await?;
+                snapshot = self.request(config, Method::GET, "/v1/catalog/full", None).await?;
                 if snapshot.catalog.is_none() {
                     return Err("团队服务没有返回完整目录".into());
                 }
             }
         }
         let mut data = self.data.lock().unwrap();
-        if data.connection_generation != generation || data.prefs.connection.as_ref() != Some(&config) {
+        if data.connection_generation != generation || data.prefs.connection.as_ref() != Some(config) {
             return Err("团队连接已切换，请重试".into());
         }
         let identity = ConnectionIdentity::new(&snapshot.team, &snapshot.member);
@@ -672,7 +826,7 @@ impl Desktop {
         }
         let include = identity_changed || since.is_none() || data.cache.as_ref()
             .is_some_and(|cached| Some(cached.revision) != since);
-        view(&data, include)
+        project(&data, include)
     }
 
     fn authenticated_request(
@@ -730,6 +884,7 @@ impl Desktop {
         url: String,
         name: Option<String>,
         allow_lan_http: bool,
+        file_workspace: bool,
     ) -> Result<Value, String> {
         let previous = {
             let data = self.data.lock().unwrap();
@@ -746,7 +901,7 @@ impl Desktop {
         };
         if let Some(mut config) = previous {
             config.allow_lan_http = allow_lan_http;
-            return self.connect(config).await;
+            return self.connect_for_workspace(config, file_workspace).await;
         }
 
         let name = enrollment_name(name.as_deref())?;
@@ -787,9 +942,54 @@ impl Desktop {
             token: enrollment.token,
             allow_lan_http,
         };
-        // Reuse a newly-issued identity if catalog synchronization needs to be retried.
+        // Reuse a newly-issued identity if connecting needs to be retried.
         self.data.lock().unwrap().pending_join = Some(config.clone());
-        self.connect(config).await
+        self.connect_for_workspace(config, file_workspace).await
+    }
+
+    async fn connect_for_workspace(
+        &self,
+        config: Connection,
+        file_workspace: bool,
+    ) -> Result<Value, String> {
+        if !file_workspace {
+            return self.connect(config).await;
+        }
+        let info: TeamServiceInfo = self
+            .request(&config, Method::GET, "/v1/info", None)
+            .await?;
+        self.save_file_workspace_connection(config, info)
+    }
+
+    fn save_file_workspace_connection(
+        &self,
+        config: Connection,
+        info: TeamServiceInfo,
+    ) -> Result<Value, String> {
+        if Uuid::parse_str(&info.identity.team_id).is_err()
+            || Uuid::parse_str(&info.identity.member_id).is_err()
+        {
+            return Err("团队服务返回了无效的团队或成员编号".into());
+        }
+        let mut data = self.data.lock().unwrap();
+        let keep_cache = data.prefs.connection.as_ref() == Some(&config)
+            && data.prefs.connection_identity.as_ref() == Some(&info.identity);
+        let mut prefs = data.prefs.clone();
+        prefs.connection = Some(config);
+        prefs.connection_identity = Some(info.identity.clone());
+        self.save(&prefs)?;
+        data.prefs = prefs;
+        if !keep_cache {
+            data.cache = None;
+        }
+        data.pending_join = None;
+        data.connection_generation = data.connection_generation.wrapping_add(1);
+        Ok(json!({
+            "fileWorkspace":true,
+            "team":{"id":info.identity.team_id,"name":info.team_name.as_deref().unwrap_or("团队")},
+            "member":{"id":info.identity.member_id,"name":info.member_name.as_deref().unwrap_or("团队成员"),
+                "role":info.role.as_deref().unwrap_or("member")},
+        }))
     }
 
     async fn connect(&self, config: Connection) -> Result<Value, String> {
@@ -814,7 +1014,12 @@ impl Desktop {
         view(&data, true)
     }
 
-    async fn reconnect_nas(&self, url: String, allow_lan_http: bool) -> Result<Value, String> {
+    async fn reconnect_nas(
+        &self,
+        url: String,
+        allow_lan_http: bool,
+        file_workspace: bool,
+    ) -> Result<Value, String> {
         let (previous, identity) = {
             let data = self.data.lock().unwrap();
             let previous = data.prefs.connection.clone().ok_or("请先连接原团队")?;
@@ -842,6 +1047,16 @@ impl Desktop {
             token: previous.token,
             allow_lan_http,
         };
+        if file_workspace {
+            let info: TeamServiceInfo = self
+                .request(&next, Method::GET, "/v1/info", None)
+                .await
+                .map_err(|error| error.replace(&next.token, "[访问密钥]"))?;
+            if info.identity != expected {
+                return Err("该地址返回的团队或成员与原团队不一致，连接未切换".into());
+            }
+            return self.save_file_workspace_connection(next, info);
+        }
         let snapshot: Snapshot = self
             .request(&next, Method::GET, "/v1/catalog/full", None)
             .await
@@ -1696,9 +1911,12 @@ pub fn team_status(state: tauri::State<'_, Desktop>) -> Value {
     match &data.prefs.connection {
         Some(config) => {
             let cached = data.cache.as_ref();
+            let identity = data.prefs.connection_identity.as_ref();
             let thumbnail_cache_shared = cached.is_some_and(|cached| cached.thumbnail_cache.is_some());
             json!({
                 "configured":true, "url":config.url,"allowLanHttp":config.allow_lan_http,
+                "teamId":identity.map(|identity| &identity.team_id),
+                "memberId":identity.map(|identity| &identity.member_id),
                 "thumbnailCacheRoot":cached.and_then(|cached| data.thumbnail_cache_root(cached)),
                 "thumbnailCacheShared":thumbnail_cache_shared,
                 "thumbnailCacheNeedsTrust":cached.is_some_and(|cached| data.thumbnail_cache_needs_trust(cached)),
@@ -1709,26 +1927,153 @@ pub fn team_status(state: tauri::State<'_, Desktop>) -> Value {
     }
 }
 
+fn file_thumbnail_connection(data: &Workspace) -> Result<ActiveConnection, String> {
+    Ok(ActiveConnection {
+        config: data.prefs.connection.clone().ok_or("请先连接团队")?,
+        identity: data
+            .prefs
+            .connection_identity
+            .clone()
+            .ok_or("请先确认当前团队连接")?,
+        generation: data.connection_generation,
+    })
+}
+
+fn file_thumbnail_cache_view(
+    data: &Workspace,
+    info: Option<&TeamServiceInfo>,
+) -> Result<Value, String> {
+    let active = file_thumbnail_connection(data)?;
+    let identity = &active.identity;
+    let cached = data
+        .cache
+        .as_ref()
+        .filter(|cache| cache.identity() == *identity);
+    let shared = cached.is_some_and(|cache| cache.thumbnail_cache.is_some());
+    let root = match cached {
+        Some(cache) => data.thumbnail_cache_root(cache),
+        None => data
+            .prefs
+            .thumbnail_cache_roots
+            .get(&identity.team_id)
+            .map(String::as_str),
+    };
+    let team_name = info
+        .and_then(|info| info.team_name.as_deref())
+        .or_else(|| cached.map(|cache| cache.team.name.as_str()))
+        .unwrap_or("团队");
+    let member_name = info
+        .and_then(|info| info.member_name.as_deref())
+        .or_else(|| cached.map(|cache| cache.member.name.as_str()))
+        .unwrap_or("团队成员");
+    let role = info
+        .and_then(|info| info.role.as_deref())
+        .or_else(|| cached.map(|cache| cache.member.role.as_str()))
+        .unwrap_or("member");
+    Ok(json!({
+        "team":{"id":identity.team_id,"name":team_name},
+        "member":{"id":identity.member_id,"name":member_name,"role":role},
+        "thumbnailCacheRoot":root,
+        "thumbnailCacheShared":shared,
+        "thumbnailCacheNeedsTrust":cached.is_some_and(|cache| data.thumbnail_cache_needs_trust(cache)),
+        "thumbnailCacheUnsupportedPlatform":!cfg!(windows) && shared,
+    }))
+}
+
+#[tauri::command]
+pub async fn team_thumbnail_cache_settings(app: tauri::AppHandle) -> Result<Value, String> {
+    let local = app.clone();
+    let next = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let desktop = local.state::<Desktop>();
+        let mut data = desktop.data.lock().map_err(|_| "无法读取团队连接设置")?;
+        let Some(config) = data.prefs.connection.clone() else {
+            return Ok((Some(Value::Null), None));
+        };
+        if data.cache.is_none() {
+            data.cache = desktop.load_local_catalog(&data);
+        }
+        if data.prefs.connection_identity.is_some() {
+            return Ok((Some(file_thumbnail_cache_view(&data, None)?), None));
+        }
+        Ok((None, Some((config, data.connection_generation))))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if let Some(settings) = next.0 {
+        return Ok(settings);
+    }
+    let (config, generation) = next.1.ok_or("请先连接团队")?;
+    let desktop = app.state::<Desktop>();
+    let info: TeamServiceInfo = desktop
+        .request(&config, Method::GET, "/v1/info", None)
+        .await?;
+    if Uuid::parse_str(&info.identity.team_id).is_err()
+        || Uuid::parse_str(&info.identity.member_id).is_err()
+    {
+        return Err("团队服务返回了无效的团队或成员编号".into());
+    }
+    let mut data = desktop.data.lock().map_err(|_| "无法读取团队连接设置")?;
+    if data.connection_generation != generation
+        || data.prefs.connection.as_ref() != Some(&config)
+        || data
+            .prefs
+            .connection_identity
+            .as_ref()
+            .is_some_and(|identity| *identity != info.identity)
+    {
+        return Err("团队连接已切换，请重新打开设置".into());
+    }
+    let mut prefs = data.prefs.clone();
+    prefs.connection_identity = Some(info.identity.clone());
+    desktop.save(&prefs)?;
+    data.prefs = prefs;
+    file_thumbnail_cache_view(&data, Some(&info))
+}
+
 #[tauri::command]
 pub async fn team_thumbnail_cache_usage(
     state: tauri::State<'_, Desktop>,
     app_state: tauri::State<'_, crate::AppState>,
     team_id: String,
+    file_workspace: Option<bool>,
 ) -> Result<crate::thumbnail_desktop::TeamThumbnailCacheUsage, String> {
+    let file_workspace = file_workspace.unwrap_or_default();
     let (connection, namespaces) = {
         let data = state.data.lock().unwrap();
-        let connection = data.active_connection()?;
+        let connection = if file_workspace {
+            file_thumbnail_connection(&data)?
+        } else {
+            data.active_connection()?
+        };
         if connection.identity.team_id != team_id {
             return Err("团队工作空间已切换".into());
         }
-        let cached = data.cache.as_ref().ok_or("请先同步团队目录")?;
-        (connection, cached.thumbnail_cache_namespaces())
+        let namespaces = data
+            .cache
+            .as_ref()
+            .filter(|cache| cache.identity() == connection.identity)
+            .map(Cached::thumbnail_cache_namespaces);
+        (connection, namespaces)
     };
     let root = app_state.root.clone();
     let usage = tauri::async_runtime::spawn_blocking(move || {
-        crate::thumbnail_desktop::local_team_cache_usage(&root, &namespaces)
-    }).await.map_err(|error| error.to_string())?;
-    if state.active_connection()? != connection {
+        let has_catalog = namespaces.is_some();
+        let mut usage = crate::thumbnail_desktop::local_team_cache_usage(
+            &root,
+            &namespaces.unwrap_or_default(),
+        );
+        usage.complete &= has_catalog;
+        usage
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let data = state.data.lock().unwrap();
+    let current = if file_workspace {
+        file_thumbnail_connection(&data)?
+    } else {
+        data.active_connection()?
+    };
+    if current != connection {
         return Err("团队工作空间已切换".into());
     }
     Ok(usage)
@@ -1750,8 +2095,15 @@ pub async fn team_service_info(
 }
 
 #[tauri::command]
-pub async fn team_online_members(state: tauri::State<'_, Desktop>) -> Result<Value, String> {
-    state.online_members().await
+pub async fn team_online_members(
+    state: tauri::State<'_, Desktop>,
+    file_workspace: Option<bool>,
+) -> Result<Value, String> {
+    if file_workspace.unwrap_or(false) {
+        file_organization::online_members(&state).await
+    } else {
+        state.online_members().await
+    }
 }
 
 #[tauri::command]
@@ -1899,6 +2251,7 @@ pub async fn team_connect(
     url: String,
     token: String,
     allow_lan_http: bool,
+    file_workspace: Option<bool>,
 ) -> Result<Value, String> {
     let _connection = state
         .connecting
@@ -1913,7 +2266,9 @@ pub async fn team_connect(
         token: token.into(),
         allow_lan_http,
     };
-    state.connect(config).await
+    state
+        .connect_for_workspace(config, file_workspace.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
@@ -1922,13 +2277,16 @@ pub async fn team_join_by_address(
     url: String,
     name: Option<String>,
     allow_lan_http: bool,
+    file_workspace: Option<bool>,
 ) -> Result<Value, String> {
     let _connection = state
         .connecting
         .try_lock()
         .map_err(|_| "正在连接团队，请稍候")?;
     let url = endpoint(&url, allow_lan_http)?;
-    state.join(url, name, allow_lan_http).await
+    state
+        .join(url, name, allow_lan_http, file_workspace.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
@@ -1936,13 +2294,16 @@ pub async fn team_reconnect_nas(
     state: tauri::State<'_, Desktop>,
     url: String,
     allow_lan_http: bool,
+    file_workspace: Option<bool>,
 ) -> Result<Value, String> {
     let _connection = state
         .connecting
         .try_lock()
         .map_err(|_| "正在连接团队，请稍候")?;
     let url = endpoint(&url, allow_lan_http)?;
-    state.reconnect_nas(url, allow_lan_http).await
+    state
+        .reconnect_nas(url, allow_lan_http, file_workspace.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
@@ -2047,48 +2408,76 @@ pub async fn team_set_mount(
     view(&data, true)
 }
 
+async fn resolve_team_thumbnail_cache_root(
+    path: Option<String>,
+    shared: bool,
+) -> Result<Option<String>, String> {
+    let Some(path) = path else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        if shared && !cfg!(windows) {
+            return Err("请在 Windows 客户端选择团队共享缓存目录".into());
+        }
+        let root = mount_root(&path)?;
+        if shared {
+            return network_paths::folder_unc(&root)
+                .or_else(|| network_paths::folder_unc(Path::new(&path)))
+                .map(|network| Some(network.text()))
+                .ok_or_else(|| "请选择团队可访问的 NAS 共享目录".into());
+        }
+        Ok(Some(clean_path(&root)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn store_local_team_thumbnail_root(
+    state: &Desktop,
+    data: &mut Workspace,
+    team_id: String,
+    root: Option<String>,
+) -> Result<(), String> {
+    let mut prefs = data.prefs.clone();
+    if let Some(root) = root {
+        prefs.thumbnail_cache_roots.insert(team_id, root);
+    } else {
+        prefs.thumbnail_cache_roots.remove(&team_id);
+    }
+    state.save(&prefs)?;
+    data.prefs = prefs;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn team_set_thumbnail_cache_root(
     state: tauri::State<'_, Desktop>,
     team_id: String,
     path: Option<String>,
+    file_workspace: Option<bool>,
 ) -> Result<Value, String> {
     let state = state.inner();
     let _operation = state.begin_storage_operation()?;
-    let active = state.connection_for_team(&team_id)?;
-    let shared = {
+    let file_workspace = file_workspace.unwrap_or_default();
+    let (active, shared) = {
         let data = state.data.lock().unwrap();
-        if data.active_connection()? != active {
+        let active = if file_workspace {
+            file_thumbnail_connection(&data)?
+        } else {
+            data.active_connection()?
+        };
+        if active.identity.team_id != team_id {
             return Err("团队工作空间已切换，请重新打开设置".into());
         }
-        let cached = data.cache.as_ref().ok_or("请先同步团队目录")?;
-        let shared = cached.thumbnail_cache.is_some();
-        if shared && cached.member.role != "admin" {
+        let cached = data
+            .cache
+            .as_ref()
+            .filter(|cache| cache.identity() == active.identity);
+        let shared = cached.is_some_and(|cache| cache.thumbnail_cache.is_some());
+        if shared && cached.is_some_and(|cache| cache.member.role != "admin") {
             return Err("只有管理员可以设置团队共享缩略图缓存".into());
         }
-        shared
+        (active, shared)
     };
-    let root = if let Some(path) = path {
-        Some(
-            tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-                if shared && !cfg!(windows) {
-                    return Err("请在 Windows 客户端选择团队共享缓存目录".into());
-                }
-                let root = mount_root(&path)?;
-                if shared {
-                    return network_paths::folder_unc(&root)
-                        .or_else(|| network_paths::folder_unc(Path::new(&path)))
-                        .map(|network| network.text())
-                        .ok_or_else(|| "请选择团队可访问的 NAS 共享目录".into());
-                }
-                Ok(clean_path(&root))
-            })
-                .await
-                .map_err(|error| error.to_string())??,
-        )
-    } else {
-        None
-    };
+    let root = resolve_team_thumbnail_cache_root(path, shared).await?;
     if shared {
         if state.active_connection()? != active {
             return Err("团队工作空间已切换，请重新打开设置".into());
@@ -2111,39 +2500,51 @@ pub async fn team_set_thumbnail_cache_root(
             return Err("团队工作空间已切换，请重新打开设置".into());
         }
         let cached = data.cache.as_ref().ok_or("请先同步团队目录")?;
-        let newer = cached.thumbnail_cache.as_ref().is_some_and(|known| known.revision > config.revision);
+        let newer = cached
+            .thumbnail_cache
+            .as_ref()
+            .is_some_and(|known| known.revision > config.revision);
         if !newer {
             let mut prefs = data.prefs.clone();
             if let Some(root) = &config.root {
                 // Choosing the path explicitly also authorizes this computer to use it.
-                prefs.approved_thumbnail_cache_roots.insert(team_id, root.clone());
+                prefs
+                    .approved_thumbnail_cache_roots
+                    .insert(team_id, root.clone());
             } else {
                 prefs.approved_thumbnail_cache_roots.remove(&team_id);
             }
             if state.save(&prefs).is_ok() {
                 data.prefs = prefs;
             }
-            data.cache.as_mut().ok_or("请先同步团队目录")?.thumbnail_cache = Some(config);
+            data.cache
+                .as_mut()
+                .ok_or("请先同步团队目录")?
+                .thumbnail_cache = Some(config);
             let _ = state.persist_local_catalog(&data);
         }
         return view(&data, false);
     }
     let mut data = state.data.lock().unwrap();
-    if data.active_connection()? != active {
+    let current = if file_workspace {
+        file_thumbnail_connection(&data)?
+    } else {
+        data.active_connection()?
+    };
+    if current != active {
         return Err("团队工作空间已切换，请重新选择缩略图缓存目录".into());
     }
-    if data.cache.as_ref().is_some_and(|cached| cached.thumbnail_cache.is_some()) {
+    if data.cache.as_ref().is_some_and(|cached| {
+        cached.identity() == active.identity && cached.thumbnail_cache.is_some()
+    }) {
         return Err("团队服务已支持统一缓存，请重新选择共享目录".into());
     }
-    let mut prefs = data.prefs.clone();
-    if let Some(root) = root {
-        prefs.thumbnail_cache_roots.insert(team_id, root);
+    store_local_team_thumbnail_root(state, &mut data, team_id, root)?;
+    if file_workspace {
+        file_thumbnail_cache_view(&data, None)
     } else {
-        prefs.thumbnail_cache_roots.remove(&team_id);
+        view(&data, false)
     }
-    state.save(&prefs)?;
-    data.prefs = prefs;
-    view(&data, false)
 }
 
 #[tauri::command]
@@ -2151,6 +2552,7 @@ pub fn team_trust_thumbnail_cache_root(
     state: tauri::State<'_, Desktop>,
     team_id: String,
     path: String,
+    file_workspace: Option<bool>,
 ) -> Result<Value, String> {
     if !cfg!(windows) {
         return Err("此系统使用本机缩略图缓存".into());
@@ -2158,10 +2560,16 @@ pub fn team_trust_thumbnail_cache_root(
     let _operation = state.begin_storage_operation()?;
     let mut data = state.data.lock().unwrap();
     let cached = data.cache.as_ref().ok_or("请先同步团队目录")?;
-    if cached.team.id != team_id {
+    let file_workspace = file_workspace.unwrap_or_default();
+    if cached.team.id != team_id
+        || file_workspace && file_thumbnail_connection(&data)?.identity != cached.identity()
+    {
         return Err("团队工作空间已切换，请重新打开设置".into());
     }
-    let root = cached.thumbnail_cache.as_ref().and_then(|config| config.root.as_deref());
+    let root = cached
+        .thumbnail_cache
+        .as_ref()
+        .and_then(|config| config.root.as_deref());
     if root != Some(path.as_str()) || network_paths::UncDirectory::parse(&path).is_none() {
         return Err("团队缓存目录已变更，请核对新的共享路径".into());
     }
@@ -2169,7 +2577,11 @@ pub fn team_trust_thumbnail_cache_root(
     prefs.approved_thumbnail_cache_roots.insert(team_id, path);
     state.save(&prefs)?;
     data.prefs = prefs;
-    view(&data, false)
+    if file_workspace {
+        file_thumbnail_cache_view(&data, None)
+    } else {
+        view(&data, false)
+    }
 }
 
 #[tauri::command]
@@ -2517,6 +2929,76 @@ mod tests {
         reopened.save(&settings).unwrap();
         std::fs::write(desktop.local_catalog_path(), "incomplete").unwrap();
         assert!(Desktop::new(&catalog).unwrap().cached_catalog().unwrap().is_none());
+    }
+
+    #[test]
+    fn cached_folder_listing_seeds_only_the_requested_mounted_scope() {
+        let scratch = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(scratch.path()).unwrap();
+        let desktop = Desktop::new(&catalog).unwrap();
+        #[cfg(not(windows))]
+        let mount = scratch.path().join("offline-mount");
+        #[cfg(windows)]
+        let mount = PathBuf::from(r"\\unreachable-seed-fixture\share\mounted");
+        let mut snapshot = index_snapshot("seed-team", true);
+        let index = snapshot.catalog.as_mut().unwrap();
+        let sample = index.assets.pop().unwrap();
+        for (id, path) in [
+            ("direct", "Textures/root.tif"),
+            ("nested", "Textures/Surface/nested.tif"),
+            ("neighbor", "Textures-extra/neighbor.tif"),
+            ("traversal", "Textures/../outside.tif"),
+            ("hidden", "Textures/.metadata/hidden.tif"),
+        ] {
+            let mut asset = sample.clone();
+            asset.id = id.into();
+            asset.relative_path = path.into();
+            index.assets.push(asset);
+        }
+        index.visible_folders.insert(
+            "lib".into(),
+            vec!["Textures/Empty/Deep".into(), "FoldersOnly/Child".into()],
+        );
+        desktop.data.lock().unwrap().prefs.mounts.insert(
+            "seed-team".into(),
+            HashMap::from([("lib".into(), clean_path(&mount))]),
+        );
+        desktop
+            .save_connection(
+                Connection {
+                    url: "http://127.0.0.1:1".into(),
+                    token: "ab".repeat(32),
+                    allow_lan_http: false,
+                },
+                cache_from(snapshot).unwrap(),
+            )
+            .unwrap();
+
+        let reopened = Desktop::new(&catalog).unwrap();
+        let scope = mount.join(if cfg!(windows) { "textures" } else { "Textures" });
+        let seed = reopened.cached_folder_listing_seed(&scope).unwrap();
+        assert_eq!(seed.files.len(), 2);
+        let nested = seed
+            .files
+            .iter()
+            .find(|file| file.name == "nested.tif")
+            .unwrap();
+        assert_eq!(nested.path, scope.join("Surface").join("nested.tif"));
+        assert_eq!((nested.size, nested.modified), (1, 2));
+        assert_eq!(nested.team_asset_id, "team:nested");
+        assert_eq!(
+            seed.folders.into_iter().collect::<HashSet<_>>(),
+            HashSet::from([scope.join("Empty"), scope.join("Surface")]),
+        );
+        assert!(reopened
+            .cached_folder_listing_seed(&mount.join("Other"))
+            .is_none());
+        assert!(reopened
+            .cached_folder_listing_seed(&mount.join("FoldersOnly"))
+            .is_none());
+        assert!(reopened
+            .cached_folder_listing_seed(&scope.join(".."))
+            .is_none());
     }
 
     #[test]
@@ -3119,6 +3601,68 @@ mod tests {
     }
 
     #[test]
+    fn file_workspace_join_reuses_enrollment_without_reading_a_catalog() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let temp = tempfile::tempdir().unwrap();
+            let catalog = Catalog::open(temp.path()).unwrap();
+            let desktop = Desktop::new(&catalog).unwrap();
+            let token = "ab".repeat(32);
+            let team_id = Uuid::new_v4().to_string();
+            let member_id = Uuid::new_v4().to_string();
+            let enrollments = Arc::new(AtomicUsize::new(0));
+            let join = {
+                let enrollments = enrollments.clone();
+                let token = token.clone();
+                move || {
+                    enrollments.fetch_add(1, Ordering::SeqCst);
+                    let token = token.clone();
+                    async move { Json(json!({"token":token})) }
+                }
+            };
+            let expected = format!("Bearer {token}");
+            let info = json!({"teamId":team_id,"memberId":member_id,"teamName":"制作团队", "memberName":"设计师", "role":"member"});
+            let interrupted = AtomicBool::new(false);
+            let app = Router::new().route("/v1/join", post(join)).route(
+                "/v1/info",
+                get({
+                    let interrupted = Arc::new(interrupted);
+                    move |headers: HeaderMap| {
+                        let authorized = headers.get("authorization")
+                            .and_then(|header| header.to_str().ok()) == Some(expected.as_str());
+                        let failed = !interrupted.swap(true, Ordering::SeqCst);
+                        let info = info.clone();
+                        async move {
+                            if !authorized { Err(axum::http::StatusCode::UNAUTHORIZED) }
+                            else if failed { Err(axum::http::StatusCode::SERVICE_UNAVAILABLE) }
+                            else { Ok(Json(info)) }
+                        }
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            assert!(desktop.join(url.clone(), Some("设计师".into()), false, true).await.is_err());
+            let result = desktop.join(url.clone(), Some("设计师".into()), false, true).await.unwrap();
+            assert_eq!(result["team"], json!({"id":team_id,"name":"制作团队"}));
+            assert_eq!(result["member"], json!({"id":member_id,"name":"设计师","role":"member"}));
+            assert!(!result.to_string().contains(&token));
+            assert!(!desktop.local_catalog_path().exists());
+
+            let restarted = Desktop::new(&catalog).unwrap();
+            assert_eq!(restarted.join(url, None, false, true).await.unwrap(), result);
+            assert_eq!(enrollments.load(Ordering::SeqCst), 1);
+            assert!(restarted.data.lock().unwrap().cache.is_none());
+            server.abort();
+        });
+    }
+
+    #[test]
     fn nas_switch_uses_saved_identity_and_retains_local_preferences() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -3154,7 +3698,7 @@ mod tests {
             let desktop = Desktop::new(&catalog).unwrap();
             let different_member = fixture_team(token.clone(), "original", "another").await;
             let error = desktop
-                .reconnect_nas(different_member, false)
+                .reconnect_nas(different_member, false, false)
                 .await
                 .unwrap_err();
             assert!(error.contains("与原团队不一致"));
@@ -3162,7 +3706,10 @@ mod tests {
             assert!(desktop.data.lock().unwrap().cache.is_none());
 
             let new_url = fixture_team(token.clone(), "original", "colleague").await;
-            let view = desktop.reconnect_nas(new_url.clone(), false).await.unwrap();
+            let view = desktop
+                .reconnect_nas(new_url.clone(), false, false)
+                .await
+                .unwrap();
             assert_eq!(view["member"]["id"], "colleague");
             assert_eq!(view["libraries"][0]["path"], "挂载目录");
             assert_eq!(view["allLibraries"], view["libraries"]);
@@ -3213,6 +3760,36 @@ mod tests {
             result["hiddenFolders"][0],
             json!({"libraryId":"root","folder":""})
         );
+    }
+
+    #[test]
+    fn file_workspace_thumbnail_cache_uses_saved_team_without_a_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(root.path()).unwrap();
+        let desktop = Desktop::new(&catalog).unwrap();
+        let identity = ConnectionIdentity {
+            team_id: "team-fixture".into(),
+            member_id: "member-fixture".into(),
+        };
+        {
+            let mut data = desktop.data.lock().unwrap();
+            data.prefs.connection = Some(Connection {
+                url: "http://127.0.0.1:1".into(),
+                token: "fixture".into(),
+                allow_lan_http: false,
+            });
+            data.prefs.connection_identity = Some(identity.clone());
+            store_local_team_thumbnail_root(&desktop, &mut data, identity.team_id.clone(), Some("chosen-cache".into())).unwrap();
+        }
+        let restarted = Desktop::new(&catalog).unwrap();
+        let mut data = restarted.data.lock().unwrap();
+        assert!(data.cache.is_none());
+        let view = file_thumbnail_cache_view(&data, None).unwrap();
+        assert_eq!(view["team"]["id"], identity.team_id);
+        assert_eq!(view["thumbnailCacheRoot"], "chosen-cache");
+        assert_eq!(view["thumbnailCacheShared"], false);
+        store_local_team_thumbnail_root(&restarted, &mut data, identity.team_id, None).unwrap();
+        assert!(file_thumbnail_cache_view(&data, None).unwrap()["thumbnailCacheRoot"].is_null());
     }
 
     #[test]

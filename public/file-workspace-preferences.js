@@ -5,7 +5,7 @@ const storageKey = 'nexus-file-workspace-preferences-v1';
 const newTabActions = new Set(['menu','files','current','all','favorites','recent']);
 const controlTextScales = new Set(['100','115','130','150']);
 export const defaultFileWorkspacePreferences = Object.freeze({
-  startWorkspace:'assets',
+  startWorkspace:'files',
   startLocation:'computer',
   startMode:'new',
   startupPaths:[],
@@ -92,7 +92,7 @@ function normalizeNewTabAction(value) {
 }
 
 function normalizeStartWorkspace(value) {
-  return value === 'files' ? 'files' : defaults.startWorkspace;
+  return value === 'assets' ? 'assets' : defaults.startWorkspace;
 }
 
 export function validateFilePreference(key, value) {

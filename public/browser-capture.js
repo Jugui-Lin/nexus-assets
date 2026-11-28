@@ -5,7 +5,7 @@ const states = {queued:'处理中', saved:'已保存', failed:'失败'};
 export function initBrowserCapture({native, api, copyText, workspaces, libraries, active, onImported, log}) {
   if (!native) return;
   const get = id => document.getElementById('browser-capture-' + id);
-  const openers = [get('open'), get('settings')];
+  const openers = [get('open'), get('settings')].filter(Boolean);
   const dialog = get('dialog');
   const extension = get('extension');
   const detect = get('detect');

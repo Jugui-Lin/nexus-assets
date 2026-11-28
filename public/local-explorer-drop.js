@@ -33,7 +33,7 @@ function dragSummary(count,entries) {
   return [counts,size].filter(Boolean).join(' · ');
 }
 
-export function initExplorerFileDrop({root, explorer, transfer, report, assetDragSource, basket, dragOut, waitForExit}) {
+export function initExplorerFileDrop({root, explorer, transfer, report, pinAssetFolders, pinTeamFolders, dragOut, waitForExit}) {
   const hint = root.querySelector('[data-explorer-drop-hint]');
   const pinBar = root.querySelector('.local-explorer-pin-bar');
   const pinItems = pinBar.querySelector('[data-explorer-pins]');
@@ -89,12 +89,18 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
   function describe(hit, paths, modifiers) {
     if (root.hidden || busy || !hit) return null;
     const entries = dragged?.entries;
-    const basketTarget = basket?.target(hit);
-    if (basketTarget) return entries?.length ? {element:basketTarget,basketEntries:entries} : null;
+    const foldersOnly = entries?.length && entries.every(entry => entry.isDirectory);
+    const sharedPins = foldersOnly && pinTeamFolders &&
+      hit.closest('#file-asset-dock:not([hidden]):not([inert]) #file-team-shortcuts:not([hidden]) [data-team-drop-ready="true"]');
+    if (sharedPins) return {element:sharedPins,assetPins:entries,team:true};
+    const dock = hit.closest('#file-asset-dock:not([hidden]):not([inert])');
+    const assetPins = foldersOnly && pinAssetFolders && dock?.querySelector('#file-team-shortcuts:not([hidden]) #organize-shortcuts:not([hidden])');
+    if (assetPins) return {element:assetPins,assetPins:entries};
+    if (dragged?.assetPinsOnly) return null;
     const tabTarget = explorer.getFolderTabsDropTarget?.(hit);
     if (tabTarget && paths.length && (!dragged || entries?.some(entry => entry.isDirectory)))
       return {element:tabTarget,openTabs:true,folders:entries?.filter(entry => entry.isDirectory)};
-    if (entries?.length && entries.every(entry => entry.isDirectory)) {
+    if (foldersOnly) {
       if (pinBar.contains(hit) && !hit.closest('[data-explorer-drop-path]')) {
         return {element:pinBar,pins:entries};
       }
@@ -111,10 +117,6 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
       return source === destination || destination.startsWith(source + '\\');
     })) return null;
     const sameParent = paths.some(path => pathKey(path).slice(0,pathKey(path).lastIndexOf('\\')) === destination);
-    if (dragged?.forceCopy) {
-      if (sameParent || !dragged.valid()) return null;
-      return {...target,effect:'copy'};
-    }
     const sameVolume = Boolean(volume(target.path)) && paths.every(path => volume(path) === volume(target.path));
     // The webview accepts Windows-origin drops as copies. For drags that
     // start here, use the usual same-drive default and the live Ctrl/Shift keys.
@@ -143,14 +145,15 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
     if (topPin) positionPinMarker();
     const summary = dragged ? draggedSummary : dragSummary(nativePaths.length);
     const volumeLabel = summary && target.path && explorer.getVolumeLabel?.(target.path);
-    const description = target.basketEntries ? '松开暂存到素材' : target.openTabs ? '在新标签页打开文件夹' :
+    const description = target.openTabs ? '在新标签页打开文件夹' :
+      target.assetPins ? '固定到资产库快速访问' :
       target.pins ? (target.sidebar ? '固定到左侧快速访问' : '固定到快速访问') :
       (target.effect === 'move' ? '移动到 ' : '复制到 ') + target.label;
     const text = [description,summary,volumeLabel && volumeLabel !== target.label && '目标卷 ' + volumeLabel]
       .filter(Boolean).join(' · ');
     if (hint.textContent !== text) hint.textContent = text;
     hint.hidden = false;
-    const followsPointer = Boolean((target.pins || target.basketEntries) && point);
+    const followsPointer = Boolean((target.pins || target.assetPins) && point);
     hint.toggleAttribute('data-follow-pointer',followsPointer);
     if (followsPointer) {
       hint.style.left = Math.max(4,Math.min(point.clientX + 16,window.innerWidth - hint.offsetWidth - 6)) + 'px';
@@ -164,10 +167,6 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
   async function drop(paths,target) {
     clear();
     if (!target || busy) return;
-    if (target.basketEntries) {
-      basket.add(target.basketEntries);
-      return;
-    }
     if (target.openTabs) {
       busy = true;
       try {
@@ -176,6 +175,13 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
         const description = opened ? '已打开 ' + opened + ' 个文件夹标签' : '没有新增文件夹标签';
         report(description + (remaining ? '，达到标签上限，另有 ' + remaining + ' 个未打开' : ''));
       } catch (failure) { report(String(failure?.message || failure),true); }
+      finally { busy = false; }
+      return;
+    }
+    if (target.assetPins) {
+      busy = true;
+      try { await (target.team ? pinTeamFolders : pinAssetFolders)(target.assetPins); }
+      catch (failure) { report(String(failure?.message || failure),true); }
       finally { busy = false; }
       return;
     }
@@ -200,7 +206,7 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
   function startPreview(source) {
     const icon = source.element.querySelector('.local-explorer-folder-preview');
     const preview = icon?.getClientRects().length ? icon :
-      source.element.querySelector(source.forceCopy ? '.folder-asset-thumbnail' : '.local-explorer-entry');
+      source.assetPinsOnly ? source.element : source.element.querySelector('.local-explorer-entry');
     if (!preview) return;
     const copy = preview.cloneNode(true);
     copy.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
@@ -209,9 +215,8 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
   }
 
   async function leaveWindow(current) {
-    if (!dragOut || !dragged || gesture !== current || outgoing) return;
+    if (!dragOut || !dragged || dragged.assetPinsOnly || gesture !== current || outgoing) return;
     const source = dragged;
-    if (source.valid && !source.valid()) { clear(); return; }
     outgoing = true;
     clear();
     try {
@@ -240,11 +245,11 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
   root.addEventListener('pointerdown', event => {
     if (event.button !== 0 || event.pointerType === 'touch' || gesture || busy || outgoing ||
         document.querySelector('dialog[open]') || explorer.useAlternateMenu?.(event)) return;
-    const source = assetDragSource?.(event.target) || explorer.getDragSource(event.target);
+    const source = explorer.getDragSource(event.target);
     if (source?.paths.length) gesture = {source,pointer:event.pointerId,x:event.clientX,y:event.clientY};
   });
   root.addEventListener('dragstart', event => {
-    if (gesture || event.target.closest('[data-folder-asset-id], [data-entry-index]')) event.preventDefault();
+    if (gesture || event.target.closest('[data-entry-index]')) event.preventDefault();
   });
   window.addEventListener('pointermove',event => {
     const current = gesture;
@@ -257,11 +262,11 @@ export function initExplorerFileDrop({root, explorer, transfer, report, assetDra
       root.setPointerCapture(current.pointer);
       root.setAttribute('data-file-dragging','');
       startPreview(dragged);
-      waitForExit?.().then(exited => { if (exited) void leaveWindow(current); }).catch(() => {});
+      if (!dragged.assetPinsOnly) waitForExit?.().then(exited => { if (exited) void leaveWindow(current); }).catch(() => {});
     }
     event.preventDefault();
     const {clientX,clientY} = event;
-    if (dragOut && (clientX < 0 || clientY < 0 || clientX >= window.innerWidth || clientY >= window.innerHeight)) {
+    if (dragOut && !dragged.assetPinsOnly && (clientX < 0 || clientY < 0 || clientX >= window.innerWidth || clientY >= window.innerHeight)) {
       void leaveWindow(current);
       return;
     }

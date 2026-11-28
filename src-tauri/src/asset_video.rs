@@ -1,4 +1,6 @@
 use crate::{
+    folder_browser,
+    local_explorer::validate_file_path,
     lock_db,
     team_desktop::Desktop,
     thumbnail_desktop::{checked_size, PreviewSource},
@@ -9,6 +11,8 @@ use serde::Serialize;
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
+    time::Duration,
 };
 use tauri::Manager;
 
@@ -112,6 +116,101 @@ fn approve_indexed_video(
     approved_video_file(&asset)
 }
 
+#[derive(Serialize)]
+pub(crate) struct ExplorerVideoThumbnailSource {
+    url: String,
+}
+
+async fn read_explorer_video<T: Send + 'static>(
+    path: String,
+    issue: impl FnOnce(ApprovedVideo) -> Result<T, String> + Send + 'static,
+) -> Result<Option<T>, String> {
+    if path.len() > 32_768 {
+        return Ok(None);
+    }
+    let path = PathBuf::from(path);
+    validate_file_path(&path)?;
+    let Some(mime) = indexed_video_mime(&path) else {
+        return Ok(None);
+    };
+    folder_browser::read_location(Duration::from_secs(6), move |cancelled| {
+        let path =
+            std::fs::canonicalize(path).map_err(|error| format!("无法读取视频文件：{error}"))?;
+        validate_file_path(&path)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let approved = open_approved_video(path, mime)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        issue(approved).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn local_explorer_video_thumbnail_source(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<Option<ExplorerVideoThumbnailSource>, String> {
+    let streams = app.state::<stream::VideoStreams>().inner().clone();
+    Ok(read_explorer_video(path, move |approved| {
+        Ok(streams
+            .issue(approved.file, approved.length, approved.mime, true)
+            .map(|url| ExplorerVideoThumbnailSource { url }))
+    })
+    .await?
+    .flatten())
+}
+
+fn video_source_from_approved(
+    app: &tauri::AppHandle,
+    approved: ApprovedVideo,
+    cache_key: Option<String>,
+    path_only: bool,
+) -> Result<VideoSource, String> {
+    let path = clean_path(&approved.path);
+    let scope = app.asset_protocol_scope();
+    scope.allow_file(&path).map_err(|e| e.to_string())?;
+    // The protocol may canonicalize an SMB path to its verbatim Windows form.
+    scope
+        .allow_file(&approved.path)
+        .map_err(|e| e.to_string())?;
+    let url = if cfg!(windows) && !path_only {
+        app.state::<stream::VideoStreams>().issue(
+            approved.file,
+            approved.length,
+            approved.mime,
+            cache_key.is_some(),
+        )
+    } else {
+        None
+    };
+    if url.is_none() && !scope.is_allowed(&path) {
+        return Err("内置播放器无法访问此视频路径".into());
+    }
+    Ok(VideoSource {
+        path,
+        mime: approved.mime,
+        url,
+        cache_key,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn local_explorer_video_source(
+    app: tauri::AppHandle,
+    path: String,
+    path_only: Option<bool>,
+) -> Result<VideoSource, String> {
+    read_explorer_video(path, move |approved| {
+        video_source_from_approved(&app, approved, None, path_only.unwrap_or(false))
+    })
+    .await?
+    .ok_or_else(|| "请选择受支持的视频文件".to_owned())
+}
+
 #[tauri::command]
 pub(crate) async fn asset_video_source(
     app: tauri::AppHandle,
@@ -131,32 +230,7 @@ pub(crate) async fn asset_video_source(
         } else {
             (approve_indexed_video(&state, &app, &id)?, None)
         };
-        let path = clean_path(&approved.path);
-        let scope = app.asset_protocol_scope();
-        scope.allow_file(&path).map_err(|e| e.to_string())?;
-        // The protocol may canonicalize an SMB path to its verbatim Windows form.
-        scope
-            .allow_file(&approved.path)
-            .map_err(|e| e.to_string())?;
-        let url = if cfg!(windows) && path_only != Some(true) {
-            app.state::<stream::VideoStreams>().issue(
-                approved.file,
-                approved.length,
-                approved.mime,
-                cache_key.is_some(),
-            )
-        } else {
-            None
-        };
-        if url.is_none() && !scope.is_allowed(&path) {
-            return Err("内置播放器无法访问此视频路径".into());
-        }
-        Ok(VideoSource {
-            path,
-            mime: approved.mime,
-            url,
-            cache_key,
-        })
+        video_source_from_approved(&app, approved, cache_key, path_only.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -282,6 +356,39 @@ fn open_video(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use nexus_core::Catalog;
+
+    #[test]
+    fn opens_an_explorer_video_from_its_path_without_a_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("演示 [01].MP4");
+        let image = temp.path().join("封面.png");
+        std::fs::write(&path, b"video fixture").unwrap();
+        std::fs::write(&image, b"image fixture").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let approved = read_explorer_video(path.to_str().unwrap().to_owned(), |video| {
+                Ok((video.path, video.mime, video.length))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(approved.0, std::fs::canonicalize(&path).unwrap());
+            assert_eq!(approved.1, "video/mp4");
+            assert_eq!(approved.2, b"video fixture".len() as u64);
+            assert!(
+                read_explorer_video(image.to_str().unwrap().to_owned(), |_| Ok(()))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(read_explorer_video("relative.mp4".to_owned(), |_| Ok(()))
+                .await
+                .is_err());
+        });
+    }
 
     #[test]
     fn approves_only_existing_video_files_and_keeps_original_mp4_path() {

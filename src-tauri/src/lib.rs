@@ -14,8 +14,6 @@ pub mod baidu_cloud;
 mod c4d_preview;
 mod max_preview;
 mod collections;
-pub mod browser_sites;
-pub mod creative_subscriptions;
 mod file_import;
 mod ies_preview;
 mod linear_preview;
@@ -25,7 +23,6 @@ mod jpeg_preview;
 pub mod team;
 pub mod team_organization;
 pub mod thumbnail_cache;
-pub mod whiteboard;
 
 pub use asset_recycle::RecycledAsset;
 pub use collections::AssetCollection;
@@ -283,6 +280,19 @@ impl Catalog {
             serde_json::from_str(&r.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
         })
         .collect()
+    }
+    pub fn favorite_assets(&self) -> Result<Vec<Asset>, String> {
+        let mut statement = self.conn.prepare(
+            "SELECT data FROM assets WHERE favorite=1
+             AND NOT EXISTS(SELECT 1 FROM recycled_assets WHERE asset_id=assets.id)
+             ORDER BY rowid DESC",
+        ).map_err(|error| error.to_string())?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| {
+            serde_json::from_str(&row.map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        }).collect()
     }
     pub fn libraries(&self) -> Result<Vec<Value>, String> {
         let mut s = self

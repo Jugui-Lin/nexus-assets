@@ -583,6 +583,22 @@ pub fn read_or_generate(
     read_or_generate_preferring(asset, dir, size, || None)
 }
 
+pub fn read_or_generate_transient(
+    asset: &Asset,
+    dir: Option<&Path>,
+    size: u32,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let size = normalized_size(size);
+    let Some(selected) = source(asset, size)? else {
+        return Ok(None);
+    };
+    let bytes = match dir.and_then(|dir| read_cached(&selected, dir).ok().flatten()) {
+        Some(bytes) => Some(bytes),
+        None => generate_source(asset, &selected, size)?,
+    };
+    Ok(bytes.map(|bytes| (selected.format.mime().into(), bytes)))
+}
+
 pub fn read_or_generate_preferring(
     asset: &Asset,
     dir: &Path,
@@ -624,13 +640,9 @@ fn read_or_generate_source(
     if let Ok(Some(bytes)) = read_cached(selected, dir) {
         return Ok(Some((selected.format.mime().into(), bytes)));
     }
-    if selected.format.rendered() {
-        return Ok(None);
-    }
-    let Some(bytes) = create_image(selected, size)? else {
+    let Some(bytes) = generate_source(asset, selected, size)? else {
         return Ok(None);
     };
-    confirm_source(asset, selected, size)?;
     let saved = preferred_directory()
         .is_some_and(|preferred| save(selected, &preferred, &bytes).is_ok());
     if !saved {
@@ -638,6 +650,17 @@ fn read_or_generate_source(
         let _ = save(selected, dir, &bytes);
     }
     Ok(Some((selected.format.mime().into(), bytes)))
+}
+
+fn generate_source(asset: &Asset, selected: &Source<'_>, size: u32) -> Result<Option<Vec<u8>>, String> {
+    if selected.format.rendered() {
+        return Ok(None);
+    }
+    let Some(bytes) = create_image(selected, size)? else {
+        return Ok(None);
+    };
+    confirm_source(asset, selected, size)?;
+    Ok(Some(bytes))
 }
 
 pub fn store_mesh(

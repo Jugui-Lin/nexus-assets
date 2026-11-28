@@ -32,7 +32,8 @@ export function analyzeRenderSequence(frames,sizes,completeListing = true) {
   return {missing,duplicate,unreadable,reference,mismatched};
 }
 
-export function initRenderSequenceViewer({api,onCompareExr}) {
+export function initRenderSequenceViewer({api,onCompareExr,
+  previewFrame = options => api('render_sequence_frame_preview',options)}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'modal render-sequence-dialog';
   dialog.setAttribute('aria-labelledby','render-sequence-title');
@@ -126,7 +127,7 @@ export function initRenderSequenceViewer({api,onCompareExr}) {
       if (!preview) {
         if (sequence.pendingPreview) await sequence.pendingPreview.catch(() => {});
         if (!active(sequence) || request !== sequence.request) return;
-        const reading = api('render_sequence_frame_preview',{path:frame.path,size:768});
+        const reading = previewFrame({path:frame.path,size:768});
         sequence.pendingPreview = reading;
         try { preview = await reading; }
         finally { if (sequence.pendingPreview === reading) sequence.pendingPreview = null; }

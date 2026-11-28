@@ -2653,19 +2653,16 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexus-assets"
-version = "0.10.64"
+version = "0.10.65"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "cfb",
- "dom_query 0.29.0",
  "exr",
- "flate2",
  "futures-util",
  "image",
  "include_dir",
  "png",
- "quick-xml 0.42.0",
  "reqwest",
  "rfd",
  "rusqlite",
@@ -2683,9 +2680,9 @@ dependencies = [
  "url",
  "uuid",
  "walkdir",
- "webview2-com",
  "windows",
  "windows-core",
+ "windows-sys 0.61.2",
  "wry",
 ]
 
