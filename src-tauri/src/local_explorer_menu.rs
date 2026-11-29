@@ -1,8 +1,8 @@
-#[derive(Default, serde::Serialize)]
+#[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LocalExplorerMenuResult {
     shown: bool,
-    action: Option<&'static str>,
+    action: Option<String>,
     command_invoked: bool,
 }
 
@@ -11,6 +11,11 @@ pub(crate) struct MenuAnchor {
     x: i32,
     y: i32,
 }
+
+#[cfg(windows)]
+mod worker;
+#[cfg(windows)]
+pub(crate) use worker::{run as run_shell_menu_worker, SHELL_MENU_WORKER_ARG};
 
 #[tauri::command]
 pub(crate) async fn show_local_explorer_context_menu(
@@ -25,7 +30,7 @@ pub(crate) async fn show_local_explorer_context_menu(
 ) -> Result<LocalExplorerMenuResult, String> {
     #[cfg(windows)]
     {
-        use std::{path::Path, time::Duration};
+        use std::path::Path;
 
         if selected_paths.len() > crate::local_explorer::MAX_ENTRIES
             || crate::local_explorer::validate_file_path(Path::new(&directory_path)).is_err()
@@ -33,44 +38,26 @@ pub(crate) async fn show_local_explorer_context_menu(
             return Ok(LocalExplorerMenuResult::default());
         }
 
-        let Some(mut pointer) = windows_menu::MenuPointer::read() else {
+        let Some((owner, pointer)) = window.hwnd().ok().and_then(|owner| {
+            let mut pointer = windows_menu::MenuPointer::read()?;
+            pointer.align_to(owner, anchor);
+            Some((owner.0 as usize, pointer))
+        }) else {
             return Ok(LocalExplorerMenuResult::default());
         };
-        let directory = directory_path.clone();
-        let target =
-            crate::folder_browser::read_location(Duration::from_secs(3), move |cancelled| {
-                Ok(windows_menu::MenuTarget::prepare(
-                    &directory,
-                    &selected_paths,
-                    cancelled,
-                ))
-            })
-            .await
-            .unwrap_or_default();
-        let Some(target) = target else {
-            return Ok(LocalExplorerMenuResult::default());
-        };
-        let layout = windows_menu::MenuLayout {
-            view,
-            sort_by,
-            descending,
-            group_by,
-        };
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let source = window.clone();
-        window
-            .run_on_main_thread(move || {
-                let result = source
-                    .hwnd()
-                    .map_err(|error| error.to_string())
-                    .and_then(|hwnd| {
-                        pointer.align_to(hwnd, anchor);
-                        windows_menu::show(hwnd, &directory_path, pointer, target, layout)
-                    });
-                let _ = send.send(result);
-            })
-            .map_err(|error| error.to_string())?;
-        receive.await.map_err(|error| error.to_string())?
+        worker::show(worker::MenuRequest {
+            owner,
+            directory_path,
+            selected_paths,
+            pointer,
+            layout: windows_menu::MenuLayout {
+                view,
+                sort_by,
+                descending,
+                group_by,
+            },
+        })
+        .await
     }
 
     #[cfg(not(windows))]
@@ -96,15 +83,16 @@ mod windows_menu {
         os::windows::ffi::OsStrExt,
         path::Path,
         ptr::{null_mut, NonNull},
-        sync::atomic::{AtomicBool, Ordering},
     };
     use windows::{
-        core::{w, Interface, PCSTR, PCWSTR},
+        core::{w, Interface, PCSTR, PCWSTR, PSTR},
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
             Graphics::Gdi::ClientToScreen,
-            System::Com::{
-                CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED,
+            System::{
+                Com::{CoTaskMemFree, IBindCtx},
+                DataExchange::GetClipboardSequenceNumber,
+                Ole::OleFlushClipboard,
             },
             UI::{
                 Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT},
@@ -114,13 +102,15 @@ mod windows_menu {
                     RemoveWindowSubclass, SHBindToParent, SHGetDesktopFolder, SHParseDisplayName,
                     SetWindowSubclass, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL,
                     CMIC_MASK_CONTROL_DOWN, CMIC_MASK_PTINVOKE, CMIC_MASK_SHIFT_DOWN,
-                    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, SEE_MASK_UNICODE,
+                    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, GCS_VERBW, SEE_MASK_NOASYNC,
+                    SEE_MASK_UNICODE,
                 },
                 WindowsAndMessaging::{
                     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetMenuItemCount,
-                    InsertMenuW, TrackPopupMenu, HMENU, MF_BYPOSITION, MF_CHECKED, MF_POPUP,
-                    MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-                    WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
+                    InsertMenuW, PostMessageW, TrackPopupMenuEx, HMENU, MF_BYPOSITION, MF_CHECKED,
+                    MF_POPUP, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL, TPM_RETURNCMD,
+                    TPM_RIGHTBUTTON, TPM_WORKAREA, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM,
+                    WM_MENUCHAR, WM_NULL,
                 },
             },
         },
@@ -130,10 +120,6 @@ mod windows_menu {
     const LAST_COMMAND: i32 = 0x7fff;
 
     pub(super) struct ShellId(NonNull<ITEMIDLIST>);
-
-    // An item ID list contains serialized namespace identifiers in task memory.
-    // It can be used and freed on another thread independently of the parsing COM apartment.
-    unsafe impl Send for ShellId {}
 
     impl ShellId {
         fn from_path(path: &str) -> Option<Self> {
@@ -172,44 +158,38 @@ mod windows_menu {
     }
 
     impl MenuTarget {
-        pub(super) fn prepare(
-            directory: &str,
-            selection: &[String],
-            cancelled: &AtomicBool,
-        ) -> Option<Self> {
-            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-                .ok()
-                .ok()?;
-            let result = if selection.is_empty() {
+        pub(super) fn prepare(directory: &str, selection: &[String]) -> Option<Self> {
+            if selection.is_empty() {
                 ShellId::from_path(directory).map(Self::Background)
             } else {
                 selection
                     .iter()
-                    .map(|path| {
-                        (!cancelled.load(Ordering::Acquire))
-                            .then(|| ShellId::from_path(path))
-                            .flatten()
-                    })
+                    .map(|path| ShellId::from_path(path))
                     .collect::<Option<Vec<_>>>()
                     .map(Self::Selection)
-            };
-            unsafe { CoUninitialize() };
-            result
+            }
         }
     }
 
+    #[derive(serde::Deserialize, serde::Serialize)]
     pub(super) struct MenuPointer {
-        at: POINT,
+        x: i32,
+        y: i32,
         shift: bool,
         control: bool,
     }
 
     impl MenuPointer {
+        pub(super) fn position(&self) -> (i32, i32) {
+            (self.x, self.y)
+        }
+
         pub(super) fn read() -> Option<Self> {
             let mut at = POINT::default();
             unsafe { GetCursorPos(&mut at) }.ok()?;
             Some(Self {
-                at,
+                x: at.x,
+                y: at.y,
                 shift: unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0,
                 control: unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0,
             })
@@ -219,7 +199,8 @@ mod windows_menu {
             if let Some(MenuAnchor { x, y }) = anchor {
                 let mut at = POINT { x, y };
                 if unsafe { ClientToScreen(window, &mut at) }.as_bool() {
-                    self.at = at;
+                    self.x = at.x;
+                    self.y = at.y;
                 }
             }
         }
@@ -320,6 +301,7 @@ mod windows_menu {
         }
     }
 
+    #[derive(serde::Deserialize, serde::Serialize)]
     pub(super) struct MenuLayout {
         pub(super) view: Option<String>,
         pub(super) sort_by: Option<String>,
@@ -476,12 +458,29 @@ mod windows_menu {
         }
     }
 
+    fn canonical_verb(context: &IContextMenu, index: usize) -> Option<String> {
+        let mut text = [0u16; 128];
+        unsafe {
+            context.GetCommandString(
+                index,
+                GCS_VERBW,
+                None,
+                PSTR(text.as_mut_ptr().cast()),
+                text.len() as u32,
+            )
+        }
+        .ok()?;
+        let end = text.iter().position(|&unit| unit == 0)?;
+        String::from_utf16(&text[..end]).ok()
+    }
+
     pub(super) fn show(
         window: HWND,
         directory_path: &str,
         pointer: MenuPointer,
         target: MenuTarget,
         layout: MenuLayout,
+        before_show: impl FnOnce() -> Result<bool, String>,
     ) -> Result<LocalExplorerMenuResult, String> {
         let (context, mut flags) = match &target {
             MenuTarget::Background(directory) => (folder_menu(window, directory), CMF_NORMAL),
@@ -521,28 +520,43 @@ mod windows_menu {
         if messages.is_some() && subclass.is_none() {
             return Ok(LocalExplorerMenuResult::default());
         }
+        if !before_show()? {
+            return Ok(LocalExplorerMenuResult::default());
+        }
         let command = unsafe {
-            TrackPopupMenu(
+            TrackPopupMenuEx(
                 popup.0,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                pointer.at.x,
-                pointer.at.y,
-                None,
+                (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_WORKAREA).0,
+                pointer.x,
+                pointer.y,
                 window,
                 None,
             )
         }
         .0;
+        let _ = unsafe { PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)) };
         drop(subclass);
         let command_invoked = (FIRST_COMMAND..=LAST_COMMAND).contains(&command);
         if command_invoked {
             let verb = (command - FIRST_COMMAND) as usize;
+            let canonical = canonical_verb(&context, verb);
+            if matches!(&target, MenuTarget::Selection(items) if items.len() == 1)
+                && canonical
+                    .as_deref()
+                    .is_some_and(|command| command.eq_ignore_ascii_case("open"))
+            {
+                return Ok(LocalExplorerMenuResult {
+                    shown: true,
+                    action: Some("open".into()),
+                    command_invoked: false,
+                });
+            }
             let directory: Vec<_> = Path::new(directory_path)
                 .as_os_str()
                 .encode_wide()
                 .chain([0])
                 .collect();
-            let mut mask = SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE;
+            let mut mask = SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE | SEE_MASK_NOASYNC;
             if pointer.shift {
                 mask |= CMIC_MASK_SHIFT_DOWN;
             }
@@ -557,19 +571,31 @@ mod windows_menu {
                 nShow: SW_SHOWNORMAL.0,
                 lpVerbW: PCWSTR(verb as *const u16),
                 lpDirectoryW: PCWSTR(directory.as_ptr()),
-                ptInvoke: pointer.at,
+                ptInvoke: POINT {
+                    x: pointer.x,
+                    y: pointer.y,
+                },
                 ..Default::default()
             };
+            let clipboard_before = unsafe { GetClipboardSequenceNumber() };
             unsafe {
                 context.InvokeCommand(
                     (&invoke as *const CMINVOKECOMMANDINFOEX).cast::<CMINVOKECOMMANDINFO>(),
                 )
             }
             .map_err(|error| format!("Windows 无法执行该菜单命令：{error}"))?;
+            if unsafe { GetClipboardSequenceNumber() } != clipboard_before
+                || canonical.as_deref().is_some_and(|command| {
+                    command.eq_ignore_ascii_case("copy") || command.eq_ignore_ascii_case("cut")
+                })
+            {
+                // Persist delayed OLE data before releasing its short-lived owner.
+                let _ = unsafe { OleFlushClipboard() };
+            }
         }
         Ok(LocalExplorerMenuResult {
             shown: true,
-            action: MenuAction::name(command),
+            action: MenuAction::name(command).map(str::to_owned),
             command_invoked,
         })
     }

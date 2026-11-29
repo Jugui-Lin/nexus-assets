@@ -28,6 +28,7 @@ import {initProjectDependencies} from './project-dependencies.js';
 import {initProjectCleanup} from './project-cleanup.js';
 import {isExplorerRenderFrame} from './local-explorer-render-sequences.js';
 import {initRenderSequenceViewer} from './render-sequence-viewer.js';
+import {initRenderSequenceExport} from './render-sequence-export.js';
 import {initExrChannelViewer} from './exr-channel-viewer.js';
 import {initFolderSystemIntegration} from './folder-system-integration.js';
 import {initFolderContext} from './folder-context.js';
@@ -253,6 +254,7 @@ const localExplorer = initLocalExplorer({
   onInspectCleanup:nativeDragOut ? path => projectCleanup.show(path) : undefined,
   projectFiltersEnabled:nativeDragOut,
   onInspectRenderSequence:nativeDragOut ? payload => renderSequenceViewer.show(payload) : undefined,
+  onExportRenderSequence:nativeDragOut ? payload => renderSequenceExport.show(payload) : undefined,
   onCompareExrChannels:nativeDragOut ? payload => exrChannelViewer.show(payload) : undefined,
   assetSearchKey:explorerPathKey,
   onSelectionChange:() => {
@@ -3444,6 +3446,9 @@ initWorkspaceGuide(topTools, closeTopTools, {openFormatHelp:formatHelp.show});
 const exrChannelViewer = initExrChannelViewer({api});
 const renderSequenceViewer = initRenderSequenceViewer({api,onCompareExr:exrChannelViewer.show,
   previewFrame:native ? args => readExplorerPreview('render_sequence_frame_preview',args) : undefined});
+const renderSequenceExport = nativeDragOut ? initRenderSequenceExport({api,notify:toast,
+  listenProgress:handler => window.__TAURI__.event.listen('render-sequence-export-progress',({payload}) => handler(payload)),
+}) : undefined;
 const projectDependencies = initProjectDependencies({api,async reveal(path) {
   revealFileWorkspace();
   await localExplorer.openPath(path);

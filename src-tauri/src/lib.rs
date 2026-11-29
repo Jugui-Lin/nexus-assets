@@ -1016,6 +1016,7 @@ fn decode_raster_preview(
     ext: &str,
     max_size: u32,
     source_bytes: u64,
+    prefer_streaming_png: bool,
 ) -> Result<image::DynamicImage, String> {
     const MAX_DECODE: u64 = 256 * 1024 * 1024;
     let mut reader = image::ImageReader::open(path)
@@ -1032,7 +1033,8 @@ fn decode_raster_preview(
         return Err("图片源文件超过当前预览大小限制（192 MiB）".into());
     }
     let try_streaming_png = format == Some(image::ImageFormat::Png)
-        && source_bytes >= png_preview::STREAMING_THRESHOLD_BYTES;
+        && (source_bytes > MAX_PREVIEW_SOURCE_BYTES
+            || (prefer_streaming_png && source_bytes >= png_preview::STREAMING_THRESHOLD_BYTES));
     if try_streaming_png {
         if let Some(image) = png_preview::decode(path, max_size)? {
             return Ok(image);
@@ -1073,16 +1075,36 @@ fn decode_scaled_preview(path: &Path, ext: &str, max_size: u32, source_bytes: u6
         "c4d" => c4d_preview::decode(path)?,
         "ies" => ies_preview::decode(path, max_size)?,
         "max" => max_preview::decode(path)?,
-        _ => Some(decode_raster_preview(path, ext, max_size, source_bytes)?),
+        _ => Some(decode_raster_preview(path, ext, max_size, source_bytes, true)?),
     };
     let Some(decoded) = embedded else { return Ok(None) };
+    let decoded = display_raster(decoded, ext, max_size);
+    let mut data = std::io::Cursor::new(Vec::new());
+    decoded
+        .write_to(&mut data, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(data.into_inner()))
+}
+
+#[cfg(feature = "desktop")]
+pub fn decode_render_frame_pixels(
+    path: &Path,
+    max_size: u32,
+    source_bytes: u64,
+) -> Result<image::RgbaImage, String> {
+    let extension = attachment_extension(path);
+    let decoded = decode_raster_preview(path, &extension, max_size, source_bytes, false)?;
+    Ok(display_raster(decoded, &extension, max_size).into_rgba8())
+}
+
+fn display_raster(decoded: image::DynamicImage, ext: &str, max_size: u32) -> image::DynamicImage {
     let decoded = if decoded.width() > max_size || decoded.height() > max_size {
         decoded.thumbnail(max_size, max_size)
     } else {
         decoded
     };
     // Floating-point images need display conversion before PNG encoding.
-    let decoded = match decoded {
+    match decoded {
         image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_) => {
             let mut rgba = decoded.into_rgba32f();
             for pixel in rgba.pixels_mut() {
@@ -1119,12 +1141,7 @@ fn decode_scaled_preview(path: &Path, ext: &str, max_size: u32, source_bytes: u6
             image::DynamicImage::ImageRgba8(decoded.into_rgba8())
         }
         _ => decoded,
-    };
-    let mut data = std::io::Cursor::new(Vec::new());
-    decoded
-        .write_to(&mut data, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
-    Ok(Some(data.into_inner()))
+    }
 }
 
 #[cfg(test)]

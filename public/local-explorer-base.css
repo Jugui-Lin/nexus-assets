@@ -276,7 +276,11 @@ button.local-explorer-location:hover { background: var(--accent-dark); }
 }
 
 #file-workspace .local-explorer-grid [data-has-thumbnail] .local-explorer-sequence-toggle > svg:has(> use[href="#i-stack"]) {
-  display: none;
+  place-self: start center;
+  margin-block-start: 6px;
+  z-index: 1;
+  opacity: .5;
+  pointer-events: none;
 }
 
 .local-explorer-grid .local-explorer-sequence-thumbnail {

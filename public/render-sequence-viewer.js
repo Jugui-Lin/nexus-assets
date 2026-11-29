@@ -1,5 +1,10 @@
 const batchSize = 24;
-const imageCacheSize = 8;
+const imageCacheSize = 128;
+const imageCacheBudget = 64 * 1024 * 1024;
+const playbackLookahead = 24;
+const frameRatePresets = [12,24,25,30];
+const defaultFrameRate = 24;
+const frameRateStorageKey = 'nexus.renderSequence.frameRate';
 
 export function analyzeRenderSequence(frames,sizes,completeListing = true) {
   const missing = [];
@@ -39,11 +44,11 @@ export function initRenderSequenceViewer({api,onCompareExr,
   dialog.setAttribute('aria-labelledby','render-sequence-title');
   dialog.innerHTML = `
     <div class="modal-header"><h2 id="render-sequence-title">渲染序列检查</h2><button type="button" class="icon-button" data-close aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
-    <div class="render-sequence-actions"><label>序列 <select data-groups disabled></select></label><label>预览帧率 <select data-fps><option>12</option><option selected>24</option><option>25</option><option>30</option></select></label><button type="button" class="button subtle" data-exr-compare hidden>通道对照</button></div>
-    <div class="render-sequence-picture"><img data-frame-image alt="当前渲染帧" hidden draggable="false"><span data-picture-status></span></div>
+    <div class="render-sequence-actions"><label>序列 <select data-groups disabled></select></label><label>预览帧率 <select data-fps></select></label><button type="button" class="button subtle" data-exr-compare hidden>通道对照</button></div>
+    <div class="render-sequence-picture"><img data-frame-image alt="当前渲染帧" hidden draggable="false"></div>
     <div class="render-sequence-transport"><button type="button" class="button subtle" data-play disabled>播放</button><label>帧 <input data-seek type="range" min="0" max="0" disabled></label><output data-frame-number></output></div>
     <div class="render-sequence-timeline" data-timeline aria-hidden="true"></div>
-    <p data-summary role="status"></p><p data-check-status role="status"></p>
+    <p data-picture-status role="status"></p><p data-summary role="status"></p><p data-check-status role="status"></p>
     <ul class="render-sequence-issues" data-issues aria-label="异常帧"></ul>`;
   document.body.append(dialog);
   const groups = dialog.querySelector('[data-groups]');
@@ -57,6 +62,10 @@ export function initRenderSequenceViewer({api,onCompareExr,
   const seek = dialog.querySelector('[data-seek]');
   const frameLabel = dialog.querySelector('[data-frame-number]');
   const fps = dialog.querySelector('[data-fps]');
+  fps.replaceChildren(...frameRatePresets.map(rate => new Option(`${rate} fps`,rate)));
+  let savedRate;
+  try { savedRate = Number(localStorage.getItem(frameRateStorageKey)); } catch {}
+  fps.value = frameRatePresets.includes(savedRate) ? savedRate : defaultFrameRate;
   const exrCompare = dialog.querySelector('[data-exr-compare]');
   let current;
 
@@ -65,10 +74,109 @@ export function initRenderSequenceViewer({api,onCompareExr,
 
   function stop(sequence) {
     if (sequence) {
+      if (sequence.playing?.buffering) pictureStatus.textContent = '';
       sequence.playing = false;
+      sequence.autoplay = false;
       clearTimeout(sequence.timer);
     }
     play.textContent = '播放';
+  }
+
+  async function startPlayback(sequence) {
+    if (!sequence || !active(sequence) || sequence.playing || play.disabled) return;
+    const playback = sequence.playing = {buffering:true,fetching:false,unavailable:new Set()};
+    sequence.autoplay = false;
+    const playing = () => active(sequence) && sequence.playing === playback;
+    play.textContent = '暂停';
+    const count = sequence.frames.length;
+    const capacity = count <= imageCacheSize ? count : playbackLookahead;
+    let rate;
+    let nextFrameTime;
+    function begin() {
+      if (!playing() || !playback.buffering) return;
+      playback.buffering = false;
+      pictureStatus.textContent = '';
+      rate = Number(fps.value);
+      nextFrameTime = performance.now() + 1000 / rate;
+      sequence.timer = setTimeout(advance,1000 / rate);
+    }
+    async function advance() {
+      if (!playing()) return;
+      await showFrame(sequence,sequence.number >= sequence.last ? sequence.first : sequence.number + 1,playback);
+      if (!playing()) return;
+      if (sequence.images.size + playback.unavailable.size < count) void bufferFrames(sequence,playback,playbackLookahead);
+      const now = performance.now();
+      const selectedRate = Number(fps.value);
+      const reference = rate === selectedRate ? nextFrameTime : now;
+      rate = selectedRate;
+      nextFrameTime = Math.max(now,reference + 1000 / rate);
+      sequence.timer = setTimeout(advance,nextFrameTime - now);
+    }
+    await bufferFrames(sequence,playback,capacity,begin);
+    begin();
+  }
+
+  async function readPreview(sequence,frame,isCurrent) {
+    while (isCurrent()) {
+      const cached = sequence.images.get(frame.path);
+      if (cached) return cached;
+      const pending = sequence.pendingPreview;
+      if (pending) {
+        if (pending.path === frame.path) return pending.promise;
+        await pending.promise.catch(() => {});
+        continue;
+      }
+      const promise = Promise.resolve().then(() => previewFrame({path:frame.path,size:768})).then(preview => {
+        if (!active(sequence) || !preview || preview.length > imageCacheBudget) return preview;
+        while (sequence.images.size >= imageCacheSize || sequence.imageChars + preview.length > imageCacheBudget) {
+          const oldest = sequence.images.keys().next().value;
+          sequence.imageChars -= sequence.images.get(oldest).length;
+          sequence.images.delete(oldest);
+        }
+        sequence.images.set(frame.path,preview);
+        sequence.imageChars += preview.length;
+        return preview;
+      }).finally(() => { sequence.pendingPreview = null; });
+      sequence.pendingPreview = {path:frame.path,promise};
+      return promise;
+    }
+  }
+
+  async function bufferFrames(sequence,playback,limit,begin) {
+    if (playback.fetching) return;
+    playback.fetching = true;
+    const playing = () => active(sequence) && sequence.playing === playback;
+    const {frames,images} = sequence;
+    const next = frames.findIndex(frame => frame.number > sequence.number);
+    const first = next < 0 ? 0 : next;
+    const requested = Math.min(limit,frames.length);
+    let firstBuffered;
+    let readCount = 0;
+    let readTime = 0;
+    try {
+      for (let offset = 0; offset < requested && playing(); offset++) {
+        const frame = frames[(first + offset) % frames.length];
+        if (playback.buffering && offset % 4 === 0) pictureStatus.textContent = `正在缓存播放帧 ${offset} / ${requested}`;
+        if (playback.unavailable.has(frame.path)) continue;
+        if (!images.has(frame.path)) {
+          const started = performance.now();
+          const preview = await readPreview(sequence,frame,playing).catch(() => {});
+          readTime += performance.now() - started;
+          readCount++;
+          if (!preview && playing()) playback.unavailable.add(frame.path);
+        }
+        // If preparation fills the memory budget, keep the remaining range on demand.
+        if (images.has(frame.path)) firstBuffered ??= frame.path;
+        if (playback.buffering && firstBuffered && !images.has(firstBuffered)) break;
+        if (playback.buffering && begin) {
+          const processed = offset + 1;
+          const minimumLead = Math.min(8,Math.ceil(requested / 2));
+          const remainingTime = (requested - processed) * (readCount ? readTime / readCount : 0);
+          const playbackTime = (requested - 1) * 1000 / Number(fps.value);
+          if (processed >= minimumLead && remainingTime <= playbackTime * 0.9) begin();
+        }
+      }
+    } finally { playback.fetching = false; }
   }
 
   function markers(sequence) {
@@ -107,41 +215,37 @@ export function initRenderSequenceViewer({api,onCompareExr,
     issues.replaceChildren(...issueNodes);
   }
 
-  async function showFrame(sequence,number) {
+  async function showFrame(sequence,number,playback) {
     if (!active(sequence)) return;
     const request = ++sequence.request;
-    sequence.number = number;
-    seek.value = number;
-    frameLabel.textContent = `${label(sequence,number)} / ${label(sequence,sequence.last)}`;
-    seek.setAttribute('aria-valuetext',`第 ${label(sequence,number)} 帧`);
+    const isCurrent = () => active(sequence) && request === sequence.request && (!playback || sequence.playing === playback);
     const frame = sequence.byNumber.get(number);
-    exrCompare.hidden = !onCompareExr || !frame || sequence.group.extension !== 'exr';
+    function updatePosition() {
+      sequence.number = number;
+      seek.value = number;
+      frameLabel.textContent = `${label(sequence,number)} / ${label(sequence,sequence.last)}`;
+      seek.setAttribute('aria-valuetext',`第 ${label(sequence,number)} 帧`);
+      exrCompare.hidden = !onCompareExr || !frame || sequence.group.extension !== 'exr';
+    }
     if (!frame) {
+      updatePosition();
       image.hidden = true;
       pictureStatus.textContent = sequence.truncated ? '该帧未出现在本次扫描范围内' : `缺帧 ${label(sequence,number)}`;
       return;
     }
-    pictureStatus.textContent = `正在读取 ${label(sequence,number)}…`;
+    if (!playback && !sequence.images.has(frame.path)) pictureStatus.textContent = `正在读取 ${label(sequence,number)}…`;
     try {
-      let preview = sequence.images.get(frame.path);
-      if (!preview) {
-        if (sequence.pendingPreview) await sequence.pendingPreview.catch(() => {});
-        if (!active(sequence) || request !== sequence.request) return;
-        const reading = previewFrame({path:frame.path,size:768});
-        sequence.pendingPreview = reading;
-        try { preview = await reading; }
-        finally { if (sequence.pendingPreview === reading) sequence.pendingPreview = null; }
-        if (!active(sequence)) return;
-        if (preview) sequence.images.set(frame.path,preview);
-        if (sequence.images.size > imageCacheSize) sequence.images.delete(sequence.images.keys().next().value);
-      }
-      if (!active(sequence) || request !== sequence.request) return;
+      const preview = await readPreview(sequence,frame,isCurrent);
+      if (!isCurrent()) return;
       if (!preview) throw Error('此帧暂无可用预览');
+      playback?.unavailable.delete(frame.path);
+      updatePosition();
       image.src = preview;
       image.hidden = false;
       pictureStatus.textContent = '';
     } catch (failure) {
-      if (!active(sequence) || request !== sequence.request) return;
+      if (!isCurrent()) return;
+      updatePosition();
       image.hidden = true;
       pictureStatus.textContent = String(failure?.message || failure);
     }
@@ -167,7 +271,7 @@ export function initRenderSequenceViewer({api,onCompareExr,
     markers(sequence);
   }
 
-  function choose(group,path) {
+  function choose(group,path,autoplay = false) {
     stop(current.sequence);
     const {frames} = group;
     const first = frames[0].number;
@@ -176,18 +280,21 @@ export function initRenderSequenceViewer({api,onCompareExr,
     for (const frame of frames) if (!byNumber.has(frame.number)) byNumber.set(frame.number,frame);
     const samePath = (a,b) => a === b || (/^[a-z]:|^\\\\/i.test(a) && a.toLowerCase() === b.toLowerCase());
     const number = path ? frames.find(frame => samePath(frame.path,path))?.number ?? first : first;
-    const sequence = current.sequence = {group,first,last,number,byNumber,request:0,images:new Map(),sizes:new Map(),truncated:current.report.truncated};
+    const sequence = current.sequence = {group,first,last,number,byNumber,frames:[...byNumber.values()],request:0,
+      autoplay,images:new Map(),imageChars:0,sizes:new Map(),truncated:current.report.truncated};
     image.removeAttribute('src');
     image.hidden = true;
     seek.min = first;
     seek.max = last;
     seek.disabled = play.disabled = first === last;
     markers(sequence);
-    void showFrame(sequence,number);
+    void showFrame(sequence,number).then(() => {
+      if (sequence.autoplay && sequence.request === 1) startPlayback(sequence);
+    });
     void scanSizes(sequence,current.report.directory);
   }
 
-  async function show({path,isDirectory}) {
+  async function show({path,isDirectory,autoplay = false}) {
     if (dialog.open) return;
     const draft = current = {};
     seek.disabled = play.disabled = groups.disabled = true;
@@ -210,7 +317,7 @@ export function initRenderSequenceViewer({api,onCompareExr,
       groups.replaceChildren(...report.sequences.map(item => new Option(`${item.label} · ${item.frames.length} 帧`,item.key)));
       groups.value = group.key;
       groups.disabled = report.sequences.length < 2;
-      choose(group,isDirectory ? null : path);
+      choose(group,isDirectory ? null : path,autoplay);
     } catch (failure) {
       if (current === draft) pictureStatus.textContent = String(failure?.message || failure);
     }
@@ -222,6 +329,9 @@ export function initRenderSequenceViewer({api,onCompareExr,
     if (!frame || sequence.group.extension !== 'exr') return;
     stop(sequence);
     onCompareExr?.({path:frame.path});
+  });
+  fps.addEventListener('change',() => {
+    try { localStorage.setItem(frameRateStorageKey,fps.value); } catch {}
   });
   groups.addEventListener('change',() => choose(current.report.sequences.find(item => item.key === groups.value)));
   seek.addEventListener('input',() => {
@@ -239,22 +349,15 @@ export function initRenderSequenceViewer({api,onCompareExr,
   });
   play.addEventListener('click',() => {
     const sequence = current?.sequence;
-    if (!sequence?.byNumber.size) return;
-    if (sequence.playing) { stop(sequence); return; }
-    sequence.playing = true;
-    play.textContent = '暂停';
-    async function advance() {
-      if (!active(sequence) || !sequence.playing) return;
-      const start = performance.now();
-      await showFrame(sequence,sequence.number >= sequence.last ? sequence.first : sequence.number + 1);
-      if (active(sequence) && sequence.playing) sequence.timer = setTimeout(advance,Math.max(0,1000 / Number(fps.value) - (performance.now() - start)));
-    }
-    void advance();
+    if (sequence?.playing) stop(sequence);
+    else startPlayback(sequence);
   });
   dialog.querySelector('[data-close]').addEventListener('click',() => dialog.close());
   dialog.addEventListener('close',() => {
-    stop(current?.sequence);
+    const sequence = current?.sequence;
+    stop(sequence);
     current = null;
+    sequence?.images.clear();
     exrCompare.hidden = true;
     image.removeAttribute('src');
   });

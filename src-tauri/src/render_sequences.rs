@@ -11,6 +11,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
+use tauri::Emitter;
+
+mod mp4;
 
 const MAX_DIRECTORY_ENTRIES: usize = 20_000;
 const MAX_FRAME_RECORDS: usize = 8_000;
@@ -18,6 +21,7 @@ const MAX_HEADER_BATCH: usize = 24;
 const MAX_HEADER_BYTES: usize = 256 * 1024;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(6);
 static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static EXPORT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -327,6 +331,99 @@ pub(crate) async fn render_sequence_frame_sizes(
         frame_sizes(&directory, &paths, cancelled)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn pick_render_sequence_mp4_destination(
+    window: tauri::WebviewWindow,
+    path: PathBuf,
+) -> Result<Option<String>, String> {
+    validate_file_path(&path)?;
+    let (prefix, _, _, _) = sequence_name(&path).ok_or("请选择编号图像序列")?;
+    let prefix = prefix.trim_end_matches(['.', '_', ' ', '-']);
+    let filename = if prefix.is_empty() {
+        "渲染序列"
+    } else {
+        prefix
+    };
+    let filename = format!("{filename}.mp4");
+    tauri::async_runtime::spawn_blocking(move || {
+        let directory = path.parent().ok_or("文件没有可读取的父目录")?;
+        Ok(rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("导出序列为 MP4")
+            .set_directory(directory)
+            .set_file_name(&filename)
+            .add_filter("MP4 视频", &["mp4"])
+            .save_file()
+            .map(|path| clean_path(&path)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportProgress {
+    job_id: String,
+    completed: usize,
+    total: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExportResult {
+    path: String,
+    frame_count: usize,
+}
+
+#[tauri::command]
+pub(crate) async fn export_render_sequence_mp4(
+    window: tauri::WebviewWindow,
+    path: PathBuf,
+    destination: PathBuf,
+    fps: u32,
+    job_id: String,
+) -> Result<ExportResult, String> {
+    if !matches!(fps, 25 | 30) {
+        return Err("请选择 25 或 30 fps".into());
+    }
+    if job_id.is_empty() || job_id.len() > 80 {
+        return Err("导出任务编号无效".into());
+    }
+    let permit = EXPORT.try_acquire().map_err(|_| "已有序列正在导出")?;
+    let report = inspect_render_sequences(path, false).await?;
+    if report.truncated {
+        return Err("渲染目录超出扫描上限，无法确认序列完整性".into());
+    }
+    let sequence = report
+        .sequences
+        .into_iter()
+        .find(|sequence| Some(&sequence.key) == report.active_key.as_ref())
+        .ok_or("找不到所选图像序列")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let total = sequence.frames.len();
+        let target = tauri::EventTarget::webview_window(window.label());
+        let progress = |completed| {
+            let _ = window.emit_to(
+                target.clone(),
+                "render-sequence-export-progress",
+                ExportProgress {
+                    job_id: job_id.clone(),
+                    completed,
+                    total,
+                },
+            );
+        };
+        let path = mp4::export(&sequence.frames, destination, fps, progress)?;
+        Ok(ExportResult {
+            path: clean_path(&path),
+            frame_count: total,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]

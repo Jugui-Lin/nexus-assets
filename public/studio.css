@@ -283,10 +283,8 @@ input[type="checkbox"] { accent-color: #a4adff; }
 .render-sequence-dialog { inline-size: min(850px,calc(100vw - 32px)); }
 .render-sequence-actions,.render-sequence-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; margin-block: 10px; }
 .render-sequence-actions select { max-inline-size: min(420px,62vw); }
-.render-sequence-picture { position: relative; display: grid; place-items: center; block-size: min(37vh,340px); overflow: hidden; background: #121619; border-radius: 5px; }
+.render-sequence-picture { position: relative; block-size: min(37vh,340px); overflow: hidden; background: #121619; border-radius: 5px; }
 .render-sequence-picture img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: contain; }
-.render-sequence-picture [data-picture-status] { z-index: 1; padding: 4px 7px; background: #1c2632dd; border-radius: 4px; color: #edf4fa; }
-.render-sequence-picture [data-picture-status]:empty { display: none; }
 .render-sequence-transport label { display: flex; align-items: center; gap: 6px; flex: 1; min-inline-size: 90px; }
 .render-sequence-transport input { flex: 1; min-inline-size: 45px; }
 .render-sequence-transport output { min-inline-size: 77px; font-variant-numeric: tabular-nums; }

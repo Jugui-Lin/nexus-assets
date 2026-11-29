@@ -10,6 +10,7 @@ import {explorerShortcutAction,normalizeExplorerShortcuts} from './local-explore
 import {distinguishTabLabels} from './workspace-tab-labels.js';
 import {simplifyAssetQuery} from './asset-empty-search.js';
 import {groupExplorerRenderSequences,isExplorerRenderFrame} from './local-explorer-render-sequences.js';
+import {initSequenceHover} from './local-explorer-sequence-hover.js';
 import {addMaterialVideoCard,isFileMaterialVideo} from './file-material-video.js';
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -266,7 +267,7 @@ function createTab() {
   };
 }
 
-function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbnail,fileIcon},isActive,onPreview) {
+function gridThumbnails(scroller,tbody,{root,thumbnail,folderThumbnail,sequenceThumbnail,fileIcon,sequenceAt},isActive,onPreview) {
   const owner = tbody.ownerDocument;
   const Observer = owner.defaultView.IntersectionObserver;
   if (!(thumbnail || folderThumbnail || sequenceThumbnail || fileIcon) || !Observer) return () => {};
@@ -340,6 +341,12 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
     return work;
   }
 
+  function previewJob(entry,isSequence,size,load,showPreviews) {
+    return {path:entry.path,isDirectory:entry.isDirectory,isSequence,size,load,showPreviews,
+      teamAssetId:entry.teamAssetId,revision,
+      key:JSON.stringify([revision,pathKey(entry.path),entry.isDirectory,isSequence,entry.modified,entry.size,size,showPreviews,entry.teamAssetId])};
+  }
+
   async function decodeImage(source) {
     if (!source) return null;
     const image = owner.createElement('img');
@@ -409,12 +416,23 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
     pump();
   },{root:scroller,rootMargin:'64px 0px'});
 
+  const sequenceHover = sequenceThumbnail && initSequenceHover({
+    root,tbody,scroller,sequenceAt,
+    canPreview:() => isActive() && !tbody.parentElement.hidden && currentPreviews &&
+      currentSequenceSize > 0 && !owner.hidden && !owner.querySelector('dialog[open]'),
+    async readFrame(entry) {
+      const preview = await requestPreview(previewJob(entry,true,currentSequenceSize,sequencePreview,true));
+      return decodeImage(preview?.source);
+    },
+  });
+
   return (entries,size = 0,refresh = false,folderSize = 0,showPreviews = true,sequenceSize = 0) => {
     const firstRow = tbody.firstElementChild;
     const lastRow = tbody.lastElementChild;
     const sameSettings = !refresh && currentSize === size && currentFolderSize === folderSize &&
       currentPreviews === showPreviews && currentSequenceSize === sequenceSize;
     if (sameSettings && currentFirstRow === firstRow && currentLastRow === lastRow) return;
+    sequenceHover?.stop();
     const removePreviews = currentPreviews && !showPreviews;
     currentSize = size;
     currentFolderSize = folderSize;
@@ -456,9 +474,7 @@ function gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbn
       const load = isSequence ? sequenceThumbnail && sequencePreview : entry.isDirectory ? folderThumbnail && folderPreview : filePreview;
       const previewSize = isSequence ? sequenceSize : entry.isDirectory ? folderSize : size;
       if (!load || !previewSize) continue;
-      candidates.set(row,{path:entry.path,isDirectory:entry.isDirectory,isSequence,size:previewSize,load,showPreviews,
-        teamAssetId:entry.teamAssetId,revision,
-        key:JSON.stringify([revision,pathKey(entry.path),entry.isDirectory,isSequence,entry.modified,entry.size,previewSize,showPreviews,entry.teamAssetId])});
+      candidates.set(row,previewJob(entry,isSequence,previewSize,load,showPreviews));
       observer.observe(row);
     }
   };
@@ -555,7 +571,7 @@ export function initLocalExplorer({
   root,tabBar,browse,open,openWith,reveal,contextMenu,systemContextMenu,computer,driveDetails,thumbnail,columns,
   folderThumbnail,sequenceThumbnail,fileIcon,entryDetails,hoverDetails,selectAllEntries,clipboard,pasteConflicts,fileAction,onOpenAssetLibrary,onOpenFiles,treeChildren,
   onBrowseAssets,onAddToAssets,onOpenAssetDetails,onSelectionChange,onFolderNavigation,onQuickPreview,onDetachTab,onInspectRenderSequence,onCompareExrChannels,
-  onOpenMaterialVideo,onCompareMaterialVideos,
+  onExportRenderSequence,onOpenMaterialVideo,onCompareMaterialVideos,
   canCloseLastTab,
   lookupAssets,onLoadAssets,onToggleFavorite,assetRating,assetComparison,onAddToCollection,onSendToC4d,
   canMoveIndexedFiles,onMoveIndexedFiles,onProjectDependencies,onCreateFolderShortcut,onInspectCleanup,searchAssets,assetSearchKey,
@@ -710,7 +726,10 @@ export function initLocalExplorer({
     read:treeChildren && (params => treeChildren({...params,...(prefs.showHidden && {showHidden:true})})),
     isActive:() => isActive() && !tab.request && !tab.fileAction,
   });
-  const showThumbnails = gridThumbnails(scroller,tbody,{thumbnail,folderThumbnail,sequenceThumbnail,fileIcon},isActive,scheduleMaterialMasonry);
+  const showThumbnails = gridThumbnails(scroller,tbody,{root,thumbnail,folderThumbnail,sequenceThumbnail,fileIcon,
+    sequenceAt:image => !menuOpen && !tab.request && !tab.fileAction && !image.closest('tr[hidden]')
+      ? sequenceGroups.get(Number(image.parentElement.dataset.explorerSequenceToggle)) : null,
+  },isActive,scheduleMaterialMasonry);
   const tabPath = item => item.history[item.index] ?? item.initialPath ?? '';
   const tabLocation = item => item.request?.destination ?? item.snapshot?.directory ?? tabPath(item);
   const getTabCount = () => tabs.length;
@@ -1863,9 +1882,12 @@ export function initLocalExplorer({
       if (dot > 0) button.dataset.materialFormat = sequence.frames[0].entry.name.slice(dot + 1).toUpperCase();
     }
     button.setAttribute('aria-expanded',String(open));
+    if (contextMenu) button.setAttribute('aria-haspopup','menu');
     const number = frame => String(frame).padStart(sequence.padding,'0');
     button.title = `${sequence.label} · ${number(sequence.first)}–${number(sequence.last)}`;
-    button.append(svg('chevron'),svg('stack'),element('span','',sequence.label),
+    const chevron = svg('chevron');
+    chevron.setAttribute('data-explorer-sequence-chevron','');
+    button.append(chevron,svg('stack'),element('span','',sequence.label),
       element('span','local-explorer-sequence-count',displayNumber.format(sequence.frames.length) + ' 帧'));
     cell.append(button);
     return row;
@@ -3896,6 +3918,10 @@ export function initLocalExplorer({
     const result = await systemContextMenu({directoryPath,selectedPaths:paths,...(bounds && {anchor:{
       x:Math.round(bounds.left * scale),y:Math.round(bounds.bottom * scale),
     }})});
+    if (result?.action === 'open' && stillCurrent()) {
+      void navigate(path,{focusList:true,revealTree:false});
+      return true;
+    }
     if (result?.commandInvoked && stillCurrent()) {
       if (isDriveView(tab.snapshot)) refresh({afterFileChange:true});
       else refreshAfterTransfer({directoryPath:path,paths,effect:'move'});
@@ -3957,6 +3983,51 @@ export function initLocalExplorer({
         void performFileAction(copy,files.map(entry => entry.name).join('\n'),'已复制本页此组文件名。');
     } catch (failure) {
       report(item,String(failure?.message || failure),true);
+    } finally {
+      menuOpen = false;
+    }
+  }
+
+  async function showSequenceMenu(button,position = {},quick = false) {
+    if (!contextMenu || !isActive() || !tab.snapshot || tab.request || tab.fileAction || menuOpen) return;
+    const index = Number(button.dataset.explorerSequenceToggle);
+    const sequence = sequenceGroups.get(index);
+    const path = sequence?.frames[0]?.entry.path;
+    if (!path) return;
+    const item = tab;
+    const current = item.snapshot;
+    button.focus({preventScroll:true});
+    menuOpen = true;
+    try {
+      const toggle = {id:'toggle-sequence-frames',label:item.expandedSequences.has(sequence.key) ? '收起帧' : '展开帧'};
+      const playback = onInspectRenderSequence ? [{id:'play-render-sequence',label:'在内置播放器中播放'}] : [];
+      const sequenceActions = [
+        ...playback,
+        ...(onInspectRenderSequence ? [{id:'inspect-render-sequence',label:'检查渲染序列…'}] : []),
+        ...(onExportRenderSequence ? [{id:'export-render-sequence-mp4',label:'转换为 MP4…'}] : []),
+      ];
+      const items = quick ? [toggle,...playback] : [
+        ...sequenceActions,
+        ...(sequenceActions.length ? [{separator:true}] : []),
+        toggle,
+        {id:'copy-first-frame-path',label:'复制首帧路径'},
+        ...(reveal ? [{id:'reveal-first-frame',label:'在资源管理器中显示首帧'}] : []),
+      ];
+      const action = await contextMenu({...position,items});
+      if (!action || tab !== item || item.snapshot !== current || !isActive() ||
+          !button.isConnected || sequenceGroups.get(index) !== sequence) return;
+      if (action === 'play-render-sequence' || action === 'inspect-render-sequence') {
+        void performFileAction(target => onInspectRenderSequence({
+          path:target,isDirectory:false,...(action === 'play-render-sequence' && {autoplay:true}),
+        }),path);
+      } else if (action === 'export-render-sequence-mp4') {
+        const stem = sequence.label.slice(0,-(sequence.padding + sequence.extension.length + 1));
+        onExportRenderSequence({path,label:sequence.label,stem,frameCount:sequence.frames.length});
+      } else if (action === 'toggle-sequence-frames') toggleSequence(button);
+      else if (action === 'copy-first-frame-path') void performFileAction(copy,path,'首帧路径已复制。');
+      else if (action === 'reveal-first-frame') void performFileAction(target => reveal({path:target}),path);
+    } catch (failure) {
+      if (tab === item && item.snapshot === current) report(item,String(failure?.message || failure),true);
     } finally {
       menuOpen = false;
     }
@@ -4643,7 +4714,13 @@ export function initLocalExplorer({
     if (event.target.closest('thead')) return;
     const sequence = event.target.closest('[data-explorer-sequence-toggle]');
     if (sequence) {
-      if (event.detail < 2) toggleSequence(sequence);
+      if (useAlternateMenu(event)) {
+        event.preventDefault();
+        void showSequenceMenu(sequence,{x:event.clientX,y:event.clientY});
+      } else if (event.detail < 2 && (!contextMenu || event.target.closest('[data-explorer-sequence-chevron]'))) {
+        toggleSequence(sequence);
+      } else if (event.detail === 0) void showSequenceMenu(sequence,{},true);
+      else sequence.focus({preventScroll:true});
       return;
     }
     if (event.target.closest('.local-explorer-sequence-stack')) return;
@@ -4679,6 +4756,13 @@ export function initLocalExplorer({
   scroller.addEventListener('dblclick',event => {
     if (catalogOnly() || catalogPane?.contains(event.target) || event.target.closest('[data-explorer-row-asset],[data-material-video-open]')) return;
     if (suppressMarqueeClick || event.altKey || event.metaKey || event.shiftKey || tab.request || tab.fileAction) return;
+    const sequence = event.target.closest('[data-explorer-sequence-toggle]');
+    if (sequence) {
+      if (!event.ctrlKey && !event.target.closest('[data-explorer-sequence-chevron]')) {
+        void showSequenceMenu(sequence,{x:event.clientX,y:event.clientY},true);
+      }
+      return;
+    }
     const entry = clickedEntry(event.target);
     if (event.ctrlKey) {
       if (prefs.ctrlDoubleClickTab && entry?.isDirectory) void addTab(entry.path,{afterCurrent:true});
@@ -4694,9 +4778,13 @@ export function initLocalExplorer({
   if (contextMenu) scroller.addEventListener('contextmenu',event => {
     event.preventDefault();
     event.stopPropagation();
-    if (catalogOnly() || catalogPane?.contains(event.target) ||
-        event.target.closest('.local-explorer-sequence-stack')) return;
+    if (catalogOnly() || catalogPane?.contains(event.target)) return;
     const position = {x:event.clientX,y:event.clientY};
+    const sequence = event.target.closest('.local-explorer-sequence-stack')?.querySelector('[data-explorer-sequence-toggle]');
+    if (sequence) {
+      void showSequenceMenu(sequence,position);
+      return;
+    }
     const group = event.target.closest('[data-explorer-group-toggle]');
     if (group) {
       group.focus({preventScroll:true});
@@ -4793,6 +4881,15 @@ export function initLocalExplorer({
     const assetSearchResult = catalogOnly() || catalogPane?.contains(event.target);
     const space = key === ' ' || key === 'spacebar';
     if ((space || key === 'enter') && event.target.closest?.('[data-material-video-open]')) return;
+    if (sequence && !assetSearchResult && !event.altKey && !modified && !event.shiftKey && (space || key === 'enter')) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        if (contextMenu) void showSequenceMenu(sequence,{},true);
+        else toggleSequence(sequence);
+      }
+      return;
+    }
     if (!assetSearchResult && !editing && !event.altKey && space && (focused || event.target === scroller) &&
         !event.target.closest?.('[data-explorer-row-asset]')) {
       event.preventDefault();
@@ -4808,9 +4905,13 @@ export function initLocalExplorer({
       return;
     }
     if (!assetSearchResult && !editing && contextMenu && (key === 'contextmenu' || key === 'f10' && event.shiftKey)) {
-      if (sequence || event.target.closest?.('[data-explorer-tab-id]')) return;
+      if (event.target.closest?.('[data-explorer-tab-id]')) return;
       event.preventDefault();
       event.stopPropagation();
+      if (sequence) {
+        void showSequenceMenu(sequence);
+        return;
+      }
       const pin = event.target.closest('[data-explorer-pin-path]');
       const folder = sidebarFolderMenuAnchor(event.target);
       const group = event.target.closest('[data-explorer-group-toggle]');

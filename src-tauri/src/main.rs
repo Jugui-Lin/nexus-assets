@@ -1194,6 +1194,10 @@ fn shell_folder_argument_accepts_drive_and_unicode_paths() {
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     #[cfg(windows)]
+    if args.len() == 2 && args[1] == local_explorer_menu::SHELL_MENU_WORKER_ARG {
+        std::process::exit(local_explorer_menu::run_shell_menu_worker());
+    }
+    #[cfg(windows)]
     if args.len() == 2 && args[1] == "--restore-system-folders" {
         let status = if folder_shell::restore_for_uninstall().is_ok() { 0 } else { 1 };
         std::process::exit(status);
@@ -1429,6 +1433,8 @@ fn main() {
             project_dependencies::write_project_dependency_copy,
             render_sequences::inspect_render_sequences,
             render_sequences::render_sequence_frame_sizes,
+            render_sequences::pick_render_sequence_mp4_destination,
+            render_sequences::export_render_sequence_mp4,
             thumbnail_desktop::render_sequence_frame_preview,
             asset_cover::change_asset_cover,
             asset_cover::set_clipboard_cover,
