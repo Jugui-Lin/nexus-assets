@@ -2224,7 +2224,8 @@ async fn service_info(State(store): State<Store>, headers: HeaderMap) -> ApiResu
             "memberId": member.id,
             "memberName": member.name,
             "role": member.role,
-            "serverVersion": env!("CARGO_PKG_VERSION")
+            "serverVersion": env!("CARGO_PKG_VERSION"),
+            "thumbnailCache": thumbnail_cache_config(conn)?
         }))
     })
     .await

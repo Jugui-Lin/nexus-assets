@@ -2566,10 +2566,10 @@ function renderTeamPresence(members = team.active ? team.online : [], legacy = t
 
 const usingFileTeamSettings = () => nativeDragOut && !fileWorkspace.hidden;
 let fileTeamControlsRequest;
-function refreshFileTeamControls() {
+function refreshFileTeamControls({forceThumbnailSettings = false} = {}) {
   if (!usingFileTeamSettings() || !$('#team-dialog').open || !team.configured)
     return Promise.resolve();
-  const thumbnailSettings = readFileTeamThumbnailCacheSettings();
+  const thumbnailSettings = readFileTeamThumbnailCacheSettings({force:forceThumbnailSettings});
   if (fileTeamControlsRequest) return Promise.all([fileTeamControlsRequest,thumbnailSettings]);
   fileTeamControlsRequest = Promise.all([
     fileTeamOrganizer.refresh(),
@@ -4517,6 +4517,10 @@ let teamThumbnailCacheMutation = 0;
 let teamThumbnailUsageRequest = null;
 let fileTeamThumbnailCacheSettings;
 let fileTeamThumbnailCacheRequest;
+let fileTeamConnectionRequest;
+let fileTeamThumbnailCacheNextPoll;
+let fileTeamThumbnailCacheSyncError;
+const fileTeamThumbnailCacheInterval = 30_000;
 
 async function readHostedTeam() {
   const request = ++hostedStatusRequest;
@@ -4544,7 +4548,7 @@ function openTeamDialog() {
   openDialog('#team-dialog');
   if (usingFileTeamSettings()) {
     renderTeamPresence([],false);
-    void refreshFileTeamControls();
+    void refreshFileTeamControls({forceThumbnailSettings:true});
   }
   readTeamThumbnailCacheUsage();
   readHostedTeam();
@@ -4590,34 +4594,90 @@ function canSetTeamThumbnailCache(context = teamThumbnailCacheState()) {
   return Boolean(context && (!context.data.thumbnailCacheShared || context.member.role === 'admin'));
 }
 
-function readFileTeamThumbnailCacheSettings() {
-  if (!usingFileTeamSettings() || !team.configured || teamSetupMode !== 'join' || teamThumbnailCacheBusy)
+function fileTeamThumbnailCacheTarget(data) {
+  const root = data?.thumbnailCacheRoot;
+  if (!root || data.thumbnailCacheNeedsTrust || data.thumbnailCacheUnsupportedPlatform) return null;
+  return JSON.stringify([data.team?.id,data.member?.id,root,data.thumbnailCacheShared === true]);
+}
+
+function applyFileTeamThumbnailCacheSettings(data) {
+  const previous = fileTeamThumbnailCacheTarget(fileTeamThumbnailCacheSettings?.data);
+  fileTeamThumbnailCacheSettings = data ? {epoch:team.epoch,data} : undefined;
+  if (previous !== fileTeamThumbnailCacheTarget(data)) localExplorer.refreshPreviewCacheSettings();
+}
+
+function resetFileTeamThumbnailCacheSettings() {
+  fileTeamThumbnailCacheRequest = undefined;
+  fileTeamThumbnailCacheNextPoll = undefined;
+  fileTeamThumbnailCacheSyncError = undefined;
+  applyFileTeamThumbnailCacheSettings(undefined);
+}
+
+function readConfiguredTeamStatus() {
+  const epoch = team.epoch;
+  if (fileTeamConnectionRequest?.epoch === epoch) return fileTeamConnectionRequest.result;
+  const request = fileTeamConnectionRequest = {epoch};
+  request.result = api('team_status').then(saved => {
+    if (team.epoch !== epoch || team.active) return;
+    team.configured = Boolean(saved?.configured);
+    const known = fileTeamThumbnailCacheSettings?.data;
+    const identityChanged = known && ((saved?.teamId && saved.teamId !== known.team.id) ||
+      (saved?.memberId && saved.memberId !== known.member.id));
+    if (!team.configured || identityChanged) resetFileTeamThumbnailCacheSettings();
+    if (team.configured) {
+      $('#team-url').value = saved.url;
+      $('#team-allow-lan').checked = saved.allowLanHttp;
+    }
+  }).finally(() => {
+    if (fileTeamConnectionRequest === request) fileTeamConnectionRequest = undefined;
+  });
+  return request.result;
+}
+
+async function syncConfiguredFileThumbnailCache({force = false} = {}) {
+  if (!usingFileTeamSettings() || document.hidden) return;
+  if (!team.active) await readConfiguredTeamStatus().catch(() => {});
+  await readFileTeamThumbnailCacheSettings({force});
+}
+
+function readFileTeamThumbnailCacheSettings({force = false} = {}) {
+  if (!usingFileTeamSettings() || !team.configured || teamThumbnailCacheBusy)
     return Promise.resolve();
   const epoch = team.epoch;
   if (fileTeamThumbnailCacheRequest?.epoch === epoch) return fileTeamThumbnailCacheRequest.result;
+  const now = performance.now();
+  if (!force && fileTeamThumbnailCacheNextPoll?.epoch === epoch && now < fileTeamThumbnailCacheNextPoll.at)
+    return Promise.resolve();
+  fileTeamThumbnailCacheNextPoll = {epoch,at:now + fileTeamThumbnailCacheInterval};
   const request = {epoch};
   const mutation = teamThumbnailCacheMutation;
   fileTeamThumbnailCacheRequest = request;
   const current = () => fileTeamThumbnailCacheRequest === request && team.configured && team.epoch === epoch &&
-    usingFileTeamSettings() && mutation === teamThumbnailCacheMutation;
-  renderTeamThumbnailCache();
+    mutation === teamThumbnailCacheMutation;
+  const visible = () => $('#team-dialog').open && usingFileTeamSettings() && teamSetupMode === 'join';
+  if (visible() && fileTeamThumbnailCacheSettings?.epoch !== epoch) renderTeamThumbnailCache();
   request.result = api('team_thumbnail_cache_settings').then(data => {
     if (!current()) return;
     if (typeof data?.team?.id !== 'string' || typeof data?.member?.id !== 'string')
       throw Error('无法读取当前团队的缓存设置。');
-    fileTeamThumbnailCacheSettings = {epoch,data};
-    if ($('#team-dialog').open && teamSetupMode === 'join') {
-      renderTeamThumbnailCache();
-      void readTeamThumbnailCacheUsage();
-    }
+    applyFileTeamThumbnailCacheSettings(data);
+    const status = $('#team-thumbnail-cache-status');
+    if (status.textContent === fileTeamThumbnailCacheSyncError?.message) status.textContent = '';
+    fileTeamThumbnailCacheSyncError = undefined;
   }).catch(failure => {
-    if (current() && $('#team-dialog').open && teamSetupMode === 'join')
-      $('#team-thumbnail-cache-status').textContent = String(failure?.message || failure);
+    if (current()) {
+      const message = String(failure?.message || failure);
+      fileTeamThumbnailCacheSyncError = {epoch,message};
+      if (visible() && (force || fileTeamThumbnailCacheSettings?.epoch !== epoch))
+        $('#team-thumbnail-cache-status').textContent = message;
+    }
   }).finally(() => {
     if (fileTeamThumbnailCacheRequest !== request) return;
     fileTeamThumbnailCacheRequest = undefined;
-    if ($('#team-dialog').open && usingFileTeamSettings() && teamSetupMode === 'join')
+    if (visible()) {
       renderTeamThumbnailCache();
+      void readTeamThumbnailCacheUsage();
+    }
   });
   return request.result;
 }
@@ -4675,6 +4735,8 @@ function renderTeamThumbnailCache() {
   const {thumbnailCacheRoot:root, thumbnailCacheShared:shared, thumbnailCacheNeedsTrust:needsTrust,
     thumbnailCacheUnsupportedPlatform:unsupported} = context?.data || {};
   const canSet = canSetTeamThumbnailCache(context);
+  $('#team-thumbnail-cache-local-label').textContent = shared && root && !unsupported && !needsTrust
+    ? '本机备用缓存' : '本机默认缓存';
   $('#team-thumbnail-cache-help').textContent = !context ? '' : shared
     ? '管理员设置一次，成员同步后会自动收到共享路径。缓存可与素材目录分开保存。'
     : '当前团队服务未提供统一设置。这里选择的缓存目录仅在此电脑生效。';
@@ -4684,12 +4746,14 @@ function renderTeamThumbnailCache() {
   path.title = root || '';
   let mode = '此电脑正在使用默认缓存。';
   if (!context) {
-    mode = fileTeamThumbnailCacheRequest ? '正在读取缓存设置…' : '';
+    mode = fileTeamThumbnailCacheRequest ? '正在读取缓存设置…'
+      : usingFileTeamSettings() && fileTeamThumbnailCacheSyncError?.epoch === team.epoch ? '暂时无法读取团队缓存设置。' : '';
     $('#team-thumbnail-cache-local-path').textContent = $('#team-thumbnail-cache-local-path').title = '';
     $('#team-thumbnail-cache-local-usage').textContent = '';
   } else if (unsupported) mode = '当前平台使用本机默认缓存。团队共享路径目前由 Windows 客户端使用。';
   else if (needsTrust) mode = '此电脑正在使用默认缓存。确认共享路径后即可使用团队缓存。';
   else if (root) mode = shared ? '共享目录可用时，此电脑会使用团队缓存。' : '此电脑使用所选缓存目录。';
+  if (context?.data.thumbnailCacheSettingsStale) mode += ' · 使用上次同步的设置';
   $('#team-thumbnail-cache-mode').textContent = mode;
   const pick = $('#team-thumbnail-cache-pick');
   pick.classList.toggle('hidden', !canSet || unsupported);
@@ -5059,7 +5123,7 @@ async function changeTeamThumbnailCache(action) {
       {teamId,path,...(fileWorkspace && {fileWorkspace})});
     if (!current()) return;
     teamThumbnailCacheMutation++;
-    if (fileWorkspace) fileTeamThumbnailCacheSettings = {epoch,data:{...context.data,...result}};
+    if (fileWorkspace) applyFileTeamThumbnailCacheSettings({...context.data,...result});
     else if (updateTeamThumbnailCache(result) && isAssetView()) loadVisibleThumbs();
     const {thumbnailCacheRoot,thumbnailCacheShared} = teamThumbnailCacheState().data;
     status.textContent = trust ? '此电脑已允许使用共享缓存路径'
@@ -5090,7 +5154,7 @@ $('#team-refresh').addEventListener('click', async event => {
   const button = event.currentTarget;
   button.disabled = true;
   try {
-    if (usingFileTeamSettings()) await refreshFileTeamControls();
+    if (usingFileTeamSettings()) await refreshFileTeamControls({forceThumbnailSettings:true});
     else await Promise.all([refreshCurrentWorkspace(), teamAssetMessages.refresh()]);
   }
   finally { button.disabled = false; }
@@ -5107,6 +5171,7 @@ function acceptTeamSettings(data) {
   team.configured = true;
   team.active = false;
   team.epoch++;
+  resetFileTeamThumbnailCacheSettings();
   team.info = null;
   assetWorkspaceReady = null;
   localStorage.setItem('nexus-workspace','team');
@@ -5114,6 +5179,7 @@ function acceptTeamSettings(data) {
   fileTeamOrganizer.reset();
   fileMaterialFavorites?.reset();
   renderTeamSettings();
+  void readFileTeamThumbnailCacheSettings({force:true});
   void refreshFileTeamControls();
 }
 
@@ -5122,6 +5188,7 @@ $('#team-disconnect').addEventListener('click', async () => {
     await api('team_disconnect');
     team.configured = false;
     team.info = null;
+    resetFileTeamThumbnailCacheSettings();
     fileTeamOrganizer.reset();
     fileMaterialFavorites?.reset();
     localStorage.removeItem('nexus-team-name');
@@ -6995,10 +7062,14 @@ fileTeamOrganizer = initFileTeamOrganizer({
   },
   notify:toast,
 });
-if (nativeDragOut) setInterval(() => {
-  if (!fileAssetDock.hidden && !document.hidden) void fileTeamOrganizer.refresh();
-  if ($('#team-dialog').open && !document.hidden) void refreshFileTeamControls();
-},10000);
+if (nativeDragOut) {
+  setInterval(() => {
+    if (!fileAssetDock.hidden && !document.hidden) void fileTeamOrganizer.refresh();
+    if ($('#team-dialog').open && !document.hidden) void refreshFileTeamControls();
+  },10000);
+  setInterval(syncConfiguredFileThumbnailCache,fileTeamThumbnailCacheInterval);
+  document.addEventListener('visibilitychange',() => void syncConfiguredFileThumbnailCache());
+}
 
 if (nativeDragOut) {
   fileMaterialVideo = initFileMaterialVideo({
@@ -7363,14 +7434,8 @@ function sendExplorerC4dPlan(chosen,checkSelection) {
 
 async function openTeamSettingsFromHeader() {
   if (native && !team.active) {
-    try {
-      const saved = await api('team_status');
-      team.configured = Boolean(saved?.configured);
-      if (team.configured) {
-        $('#team-url').value = saved.url;
-        $('#team-allow-lan').checked = saved.allowLanHttp;
-      }
-    } catch (failure) { error(failure); }
+    try { await readConfiguredTeamStatus(); }
+    catch (failure) { error(failure); }
   }
   openTeamDialog();
 }
@@ -8364,6 +8429,11 @@ async function readExplorerThumbnail({teamAssetId,...args}) {
       const cached = await invoke('read_preview',{id:teamAssetId,mode:'thumbnail_cached',size}).catch(() => null);
       if (cached?.url?.startsWith('data:image/')) return cached.url;
     }
+    const settings = teamThumbnailCacheState()?.data;
+    if (settings?.thumbnailCacheShared && fileTeamThumbnailCacheTarget(settings)) {
+      const shared = await invoke('read_preview',{id:teamAssetId,mode:'thumbnail',size:args.size}).catch(() => null);
+      if (shared?.url?.startsWith('data:image/')) return shared.url;
+    }
   }
   const cover = await readExplorerPreview('local_explorer_thumbnail',args).catch(() => null);
   if (cover || !fileAssetWorkspaceActive || fileWorkspace.hidden) return cover;
@@ -8908,6 +8978,7 @@ function revealFileWorkspace() {
   filesOverlay.classList.add('hidden');
   appRoot.classList.add('hidden');
   fileWorkspace.hidden = false;
+  if (nativeDragOut) void syncConfiguredFileThumbnailCache({force:true});
   renderWorkspaceMode();
   fileWorkspaceShown = true;
   startupStatus.classList.add('hidden');

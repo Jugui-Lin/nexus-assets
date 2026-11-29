@@ -1,6 +1,10 @@
 const cacheKey = 'nexus-release-notes-v1';
 const releasesUrl = 'https://github.com/Jugui-Lin/nexus-assets/releases';
 const bundledNotes = new Map([
+  ['0.10.66', [
+    'Windows 客户端连接团队后会自动同步 NAS 共享缩略图设置。目录可用时，可直接读写团队共享缓存。',
+    '临时离线时保留上次同步的缓存路径。客户端重新联网后会自动同步设置。',
+  ]],
   ['0.10.65', [
     '素材工作区直接浏览文件夹，默认使用瀑布流。滚动时自动加载更多素材，支持缩略图、序列和视频预览。',
     '包含子文件夹时会优先使用本机缓存和已有团队索引。工作区刷新读取缓存，设置中的「更新索引」可主动扫描所选 NAS 目录。',

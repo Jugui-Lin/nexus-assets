@@ -13,7 +13,7 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
@@ -22,6 +22,7 @@ const MAX_AVATAR_BYTES: usize = 65_536;
 const MAX_PROFILE_RESPONSE_BYTES: usize = 96 * 1024;
 const AVATAR_DATA_URL_PREFIX: &str = "data:image/png;base64,";
 const TEAM_CATALOG_CACHE_FILE: &str = "team-catalog-v1.json";
+const THUMBNAIL_SETTINGS_COALESCE: Duration = Duration::from_secs(5);
 
 #[path = "team_folder_links.rs"]
 mod folder_links;
@@ -76,6 +77,26 @@ struct TeamServiceInfo {
     team_name: Option<String>,
     member_name: Option<String>,
     role: Option<String>,
+    thumbnail_cache: Option<TeamThumbnailCacheConfig>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct SyncedThumbnailSettings {
+    identity: ConnectionIdentity,
+    team_name: String,
+    member_name: String,
+    role: String,
+    catalog_revision: Option<u64>,
+    configuration: Option<TeamThumbnailCacheConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogThumbnailSettings {
+    team: Team,
+    member: Member,
+    revision: u64,
+    thumbnail_cache: Option<TeamThumbnailCacheConfig>,
 }
 
 #[derive(PartialEq)]
@@ -125,6 +146,8 @@ struct Preferences {
     thumbnail_cache_roots: HashMap<String, String>,
     approved_thumbnail_cache_roots: HashMap<String, String>,
     favorites: HashMap<String, HashSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    synced_thumbnail_settings: Option<SyncedThumbnailSettings>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -213,6 +236,8 @@ struct Workspace {
     cache: Option<Cached>,
     pending_join: Option<Connection>,
     connection_generation: u64,
+    thumbnail_settings_checked: Option<(u64, Instant)>,
+    thumbnail_catalog_checked: Option<u64>,
 }
 
 impl Workspace {
@@ -227,9 +252,13 @@ impl Workspace {
     }
 
     fn manual_mounts(&self, cached: &Cached) -> impl Iterator<Item = &str> {
+        self.manual_mounts_for(&cached.team.id)
+    }
+
+    fn manual_mounts_for(&self, team_id: &str) -> impl Iterator<Item = &str> {
         self.prefs
             .mounts
-            .get(&cached.team.id)
+            .get(team_id)
             .into_iter()
             .flat_map(|mounts| mounts.values().map(String::as_str))
     }
@@ -244,36 +273,70 @@ impl Workspace {
             .then(|| unc.text())
     }
 
-    fn thumbnail_cache_root<'a>(&'a self, cached: &'a Cached) -> Option<&'a str> {
-        if let Some(config) = &cached.thumbnail_cache {
-            return config.root.as_deref();
+    fn synced_thumbnail_settings(&self, identity: &ConnectionIdentity) -> Option<&SyncedThumbnailSettings> {
+        self.prefs.synced_thumbnail_settings.as_ref()
+            .filter(|settings| settings.identity == *identity)
+    }
+
+    fn team_thumbnail_config<'a>(
+        &'a self,
+        identity: &ConnectionIdentity,
+        cached: Option<&'a Cached>,
+    ) -> Option<&'a TeamThumbnailCacheConfig> {
+        let cached_config = cached.and_then(|cached| cached.thumbnail_cache.as_ref());
+        match self.synced_thumbnail_settings(identity) {
+            Some(settings) => match (settings.configuration.as_ref(), cached_config) {
+                (Some(synced), Some(cached)) if cached.revision > synced.revision => Some(cached),
+                (synced, _) => synced,
+            },
+            None => cached_config,
         }
-        self.prefs.thumbnail_cache_roots.get(&cached.team.id).map(String::as_str)
+    }
+
+    fn thumbnail_cache_root<'a>(&'a self, cached: &'a Cached) -> Option<&'a str> {
+        let identity = cached.identity();
+        self.thumbnail_cache_root_for(&identity, self.team_thumbnail_config(&identity, Some(cached)))
+    }
+
+    fn thumbnail_cache_root_for<'a>(
+        &'a self,
+        identity: &ConnectionIdentity,
+        shared: Option<&'a TeamThumbnailCacheConfig>,
+    ) -> Option<&'a str> {
+        match shared {
+            Some(config) => config.root.as_deref(),
+            None => self.prefs.thumbnail_cache_roots.get(&identity.team_id).map(String::as_str),
+        }
     }
 
     fn thumbnail_cache_trusted(&self, cached: &Cached, path: &str) -> bool {
+        self.thumbnail_cache_trusted_for(&cached.team.id, path)
+    }
+
+    fn thumbnail_cache_trusted_for(&self, team_id: &str, path: &str) -> bool {
         let Some(root) = network_paths::UncDirectory::parse(path) else { return false; };
-        let team_id = &cached.team.id;
         let approved = [self.prefs.approved_thumbnail_cache_roots.get(team_id), self.prefs.thumbnail_cache_roots.get(team_id)]
             .into_iter()
             .flatten()
             .filter_map(|path| network_paths::UncDirectory::parse(path))
             .any(|path| root.relative_to(&path).as_deref() == Some(""));
         approved || self.prefs.connection.as_ref().is_some_and(|connection| {
-            root.trusted(&connection.url, self.manual_mounts(cached))
+            root.trusted(&connection.url, self.manual_mounts_for(team_id))
         })
     }
 
     fn thumbnail_cache_for_preview(&self, cached: &Cached) -> Option<PathBuf> {
-        let root = self.thumbnail_cache_root(cached)?;
-        if cached.thumbnail_cache.is_none() || cfg!(windows) && self.thumbnail_cache_trusted(cached, root) {
+        let identity = cached.identity();
+        let shared = self.team_thumbnail_config(&identity, Some(cached));
+        let root = self.thumbnail_cache_root_for(&identity, shared)?;
+        if shared.is_none() || cfg!(windows) && self.thumbnail_cache_trusted(cached, root) {
             return Some(PathBuf::from(root));
         }
         None
     }
 
     fn thumbnail_cache_needs_trust(&self, cached: &Cached) -> bool {
-        cfg!(windows) && cached.thumbnail_cache.as_ref().and_then(|cache| cache.root.as_deref())
+        cfg!(windows) && self.team_thumbnail_config(&cached.identity(), Some(cached)).and_then(|cache| cache.root.as_deref())
             .is_some_and(|root| !self.thumbnail_cache_trusted(cached, root))
     }
 
@@ -305,6 +368,7 @@ pub struct Desktop {
     db_dir: PathBuf,
     data: Mutex<Workspace>,
     connecting: tokio::sync::Mutex<()>,
+    thumbnail_settings_sync: tokio::sync::Mutex<()>,
 }
 
 pub(crate) struct TeamPreviewAsset {
@@ -638,6 +702,7 @@ impl Desktop {
                 ..Workspace::default()
             }),
             connecting: tokio::sync::Mutex::new(()),
+            thumbnail_settings_sync: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -693,6 +758,76 @@ impl Desktop {
             "INSERT INTO settings VALUES('team_preferences',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [serde_json::to_string(prefs).map_err(|e| e.to_string())?],
         ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    async fn synchronize_thumbnail_settings(&self) -> Result<(), String> {
+        let _worker = self.thumbnail_settings_sync.lock().await;
+        let (config, generation, revision) = {
+            let data = self.data.lock().map_err(|_| "无法读取团队连接设置")?;
+            let config = data.prefs.connection.clone().ok_or("请先连接团队")?;
+            let generation = data.connection_generation;
+            if data.thumbnail_settings_checked.is_some_and(|(checked_generation, checked)| {
+                checked_generation == generation && checked.elapsed() < THUMBNAIL_SETTINGS_COALESCE
+            }) {
+                return Ok(());
+            }
+            let revision = data.cache.as_ref().map(|cached| cached.revision)
+                .into_iter()
+                .chain(data.prefs.synced_thumbnail_settings.as_ref().and_then(|settings| settings.catalog_revision))
+                .max();
+            (config, generation, revision)
+        };
+        let info: TeamServiceInfo = self.request(&config, Method::GET, "/v1/info", None).await?;
+        if Uuid::parse_str(&info.identity.team_id).is_err()
+            || Uuid::parse_str(&info.identity.member_id).is_err()
+        {
+            return Err("团队服务返回了无效的团队或成员编号".into());
+        }
+        let mut settings = SyncedThumbnailSettings {
+            identity: info.identity,
+            team_name: info.team_name.unwrap_or_else(|| "团队".into()),
+            member_name: info.member_name.unwrap_or_else(|| "团队成员".into()),
+            role: info.role.unwrap_or_else(|| "member".into()),
+            catalog_revision: revision,
+            configuration: info.thumbnail_cache,
+        };
+        if settings.configuration.is_none() {
+            // Older servers publish this small configuration in their catalog envelope.
+            // Keep its revision so subsequent polling can omit the catalog body entirely.
+            let route = format!("/v1/catalog/{}", revision.unwrap_or_default());
+            let result: CatalogThumbnailSettings = self.request(&config, Method::GET, &route, None).await?;
+            if ConnectionIdentity::new(&result.team, &result.member) != settings.identity {
+                return Err("团队连接已切换，请重新打开设置".into());
+            }
+            settings.team_name = result.team.name;
+            settings.member_name = result.member.name;
+            settings.role = result.member.role;
+            settings.catalog_revision = Some(result.revision);
+            settings.configuration = result.thumbnail_cache;
+        }
+        let mut data = self.data.lock().map_err(|_| "无法读取团队连接设置")?;
+        if data.connection_generation != generation
+            || data.prefs.connection.as_ref() != Some(&config)
+            || data.prefs.connection_identity.as_ref().is_some_and(|identity| *identity != settings.identity)
+        {
+            return Err("团队连接已切换，请重新打开设置".into());
+        }
+        if let Some(current) = data.synced_thumbnail_settings(&settings.identity)
+            .and_then(|settings| settings.configuration.as_ref())
+        {
+            if settings.configuration.as_ref().is_some_and(|incoming| incoming.revision < current.revision) {
+                settings.configuration = Some(current.clone());
+            }
+        }
+        if data.prefs.synced_thumbnail_settings.as_ref() != Some(&settings) {
+            let mut prefs = data.prefs.clone();
+            prefs.connection_identity = Some(settings.identity.clone());
+            prefs.synced_thumbnail_settings = Some(settings);
+            self.save(&prefs)?;
+            data.prefs = prefs;
+        }
+        data.thumbnail_settings_checked = Some((generation, Instant::now()));
         Ok(())
     }
 
@@ -977,6 +1112,9 @@ impl Desktop {
         let mut prefs = data.prefs.clone();
         prefs.connection = Some(config);
         prefs.connection_identity = Some(info.identity.clone());
+        if !keep_cache {
+            prefs.synced_thumbnail_settings = None;
+        }
         self.save(&prefs)?;
         data.prefs = prefs;
         if !keep_cache {
@@ -1003,6 +1141,11 @@ impl Desktop {
     fn save_connection(&self, config: Connection, cache: Cached) -> Result<Value, String> {
         let mut data = self.data.lock().unwrap();
         let mut prefs = data.prefs.clone();
+        if prefs.connection.as_ref() != Some(&config)
+            || prefs.connection_identity.as_ref() != Some(&cache.identity())
+        {
+            prefs.synced_thumbnail_settings = None;
+        }
         prefs.connection = Some(config);
         prefs.connection_identity = Some(cache.identity());
         self.save(&prefs)?;
@@ -1600,7 +1743,7 @@ impl Desktop {
             team_id,
             storage: TeamAssetStorage::for_asset(canonical_root, &asset),
             thumbnail_cache_root,
-            unified_thumbnail_cache_configured: cached.thumbnail_cache.as_ref()
+            unified_thumbnail_cache_configured: data.team_thumbnail_config(&cached.identity(), Some(cached))
                 .is_some_and(|config| config.root.is_some()),
             relative_path: asset.relative_path,
         })
@@ -1816,9 +1959,9 @@ fn view(workspace: &Workspace, include_assets: bool) -> Result<Value, String> {
         "team":cached.team,"member":cached.member,"revision":cached.revision,
         "libraries":libraries,"assets":assets,"allLibraries":all_libraries,
         "thumbnailCacheRoot":workspace.thumbnail_cache_root(cached),
-        "thumbnailCacheShared":cached.thumbnail_cache.is_some(),
+        "thumbnailCacheShared":workspace.team_thumbnail_config(&cached.identity(), Some(cached)).is_some(),
         "thumbnailCacheNeedsTrust":workspace.thumbnail_cache_needs_trust(cached),
-        "thumbnailCacheUnsupportedPlatform":!cfg!(windows) && cached.thumbnail_cache.is_some(),
+        "thumbnailCacheUnsupportedPlatform":!cfg!(windows) && workspace.team_thumbnail_config(&cached.identity(), Some(cached)).is_some(),
         "folderVisibility":cached.folder_visibility,"hiddenFolders":cached.catalog.hidden_folders,
         "linkedFolders":cached.catalog.linked_folders,"definedTags":cached.catalog.defined_tags
     }))
@@ -1912,15 +2055,20 @@ pub fn team_status(state: tauri::State<'_, Desktop>) -> Value {
         Some(config) => {
             let cached = data.cache.as_ref();
             let identity = data.prefs.connection_identity.as_ref();
-            let thumbnail_cache_shared = cached.is_some_and(|cached| cached.thumbnail_cache.is_some());
+            let shared = identity.and_then(|identity| {
+                data.team_thumbnail_config(identity, cached.filter(|cached| cached.identity() == *identity))
+            });
+            let root = identity.and_then(|identity| data.thumbnail_cache_root_for(identity, shared));
+            let needs_trust = cfg!(windows) && shared.and_then(|config| config.root.as_deref())
+                .zip(identity).is_some_and(|(root, identity)| !data.thumbnail_cache_trusted_for(&identity.team_id, root));
             json!({
                 "configured":true, "url":config.url,"allowLanHttp":config.allow_lan_http,
                 "teamId":identity.map(|identity| &identity.team_id),
                 "memberId":identity.map(|identity| &identity.member_id),
-                "thumbnailCacheRoot":cached.and_then(|cached| data.thumbnail_cache_root(cached)),
-                "thumbnailCacheShared":thumbnail_cache_shared,
-                "thumbnailCacheNeedsTrust":cached.is_some_and(|cached| data.thumbnail_cache_needs_trust(cached)),
-                "thumbnailCacheUnsupportedPlatform":!cfg!(windows) && thumbnail_cache_shared,
+                "thumbnailCacheRoot":root,
+                "thumbnailCacheShared":shared.is_some(),
+                "thumbnailCacheNeedsTrust":needs_trust,
+                "thumbnailCacheUnsupportedPlatform":!cfg!(windows) && shared.is_some(),
             })
         }
         None => json!({"configured":false}),
@@ -1939,95 +2087,77 @@ fn file_thumbnail_connection(data: &Workspace) -> Result<ActiveConnection, Strin
     })
 }
 
-fn file_thumbnail_cache_view(
-    data: &Workspace,
-    info: Option<&TeamServiceInfo>,
-) -> Result<Value, String> {
+fn file_thumbnail_cache_view(data: &Workspace) -> Result<Value, String> {
     let active = file_thumbnail_connection(data)?;
     let identity = &active.identity;
     let cached = data
         .cache
         .as_ref()
         .filter(|cache| cache.identity() == *identity);
-    let shared = cached.is_some_and(|cache| cache.thumbnail_cache.is_some());
-    let root = match cached {
-        Some(cache) => data.thumbnail_cache_root(cache),
-        None => data
-            .prefs
-            .thumbnail_cache_roots
-            .get(&identity.team_id)
-            .map(String::as_str),
-    };
-    let team_name = info
-        .and_then(|info| info.team_name.as_deref())
+    let synced = data.synced_thumbnail_settings(identity);
+    let shared = data.team_thumbnail_config(identity, cached);
+    let root = data.thumbnail_cache_root_for(identity, shared);
+    let team_name = synced.map(|settings| settings.team_name.as_str())
         .or_else(|| cached.map(|cache| cache.team.name.as_str()))
         .unwrap_or("团队");
-    let member_name = info
-        .and_then(|info| info.member_name.as_deref())
+    let member_name = synced.map(|settings| settings.member_name.as_str())
         .or_else(|| cached.map(|cache| cache.member.name.as_str()))
         .unwrap_or("团队成员");
-    let role = info
-        .and_then(|info| info.role.as_deref())
+    let role = synced.map(|settings| settings.role.as_str())
         .or_else(|| cached.map(|cache| cache.member.role.as_str()))
         .unwrap_or("member");
     Ok(json!({
         "team":{"id":identity.team_id,"name":team_name},
         "member":{"id":identity.member_id,"name":member_name,"role":role},
         "thumbnailCacheRoot":root,
-        "thumbnailCacheShared":shared,
-        "thumbnailCacheNeedsTrust":cached.is_some_and(|cache| data.thumbnail_cache_needs_trust(cache)),
-        "thumbnailCacheUnsupportedPlatform":!cfg!(windows) && shared,
+        "thumbnailCacheShared":shared.is_some(),
+        "thumbnailCacheNeedsTrust":cfg!(windows) && shared.and_then(|config| config.root.as_deref())
+            .is_some_and(|root| !data.thumbnail_cache_trusted_for(&identity.team_id, root)),
+        "thumbnailCacheUnsupportedPlatform":!cfg!(windows) && shared.is_some(),
     }))
 }
 
 #[tauri::command]
 pub async fn team_thumbnail_cache_settings(app: tauri::AppHandle) -> Result<Value, String> {
     let local = app.clone();
-    let next = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+    let Some(generation) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
         let desktop = local.state::<Desktop>();
         let mut data = desktop.data.lock().map_err(|_| "无法读取团队连接设置")?;
-        let Some(config) = data.prefs.connection.clone() else {
-            return Ok((Some(Value::Null), None));
-        };
-        if data.cache.is_none() {
+        if data.prefs.connection.is_none() {
+            return Ok(None);
+        }
+        let generation = data.connection_generation;
+        if data.cache.is_none()
+            && data.prefs.synced_thumbnail_settings.is_none()
+            && data.thumbnail_catalog_checked != Some(generation)
+        {
             data.cache = desktop.load_local_catalog(&data);
+            data.thumbnail_catalog_checked = Some(generation);
         }
-        if data.prefs.connection_identity.is_some() {
-            return Ok((Some(file_thumbnail_cache_view(&data, None)?), None));
-        }
-        Ok((None, Some((config, data.connection_generation))))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    if let Some(settings) = next.0 {
-        return Ok(settings);
-    }
-    let (config, generation) = next.1.ok_or("请先连接团队")?;
+        Ok(Some(generation))
+    }).await.map_err(|error| error.to_string())??
+    else {
+        return Ok(Value::Null);
+    };
     let desktop = app.state::<Desktop>();
-    let info: TeamServiceInfo = desktop
-        .request(&config, Method::GET, "/v1/info", None)
-        .await?;
-    if Uuid::parse_str(&info.identity.team_id).is_err()
-        || Uuid::parse_str(&info.identity.member_id).is_err()
-    {
-        return Err("团队服务返回了无效的团队或成员编号".into());
-    }
-    let mut data = desktop.data.lock().map_err(|_| "无法读取团队连接设置")?;
-    if data.connection_generation != generation
-        || data.prefs.connection.as_ref() != Some(&config)
-        || data
-            .prefs
-            .connection_identity
-            .as_ref()
-            .is_some_and(|identity| *identity != info.identity)
-    {
+    let synchronized = desktop.synchronize_thumbnail_settings().await;
+    let data = desktop.data.lock().map_err(|_| "无法读取团队连接设置")?;
+    if data.connection_generation != generation {
         return Err("团队连接已切换，请重新打开设置".into());
     }
-    let mut prefs = data.prefs.clone();
-    prefs.connection_identity = Some(info.identity.clone());
-    desktop.save(&prefs)?;
-    data.prefs = prefs;
-    file_thumbnail_cache_view(&data, Some(&info))
+    if let Err(error) = synchronized {
+        let cached = data.prefs.connection_identity.as_ref().is_some_and(|identity| {
+            data.synced_thumbnail_settings(identity).is_some()
+                || data.cache.as_ref().is_some_and(|cached| cached.identity() == *identity && cached.thumbnail_cache.is_some())
+        });
+        if !cached {
+            return Err(error);
+        }
+        let mut view = file_thumbnail_cache_view(&data)?;
+        view["thumbnailCacheSettingsStale"] = json!(true);
+        return Ok(view);
+    }
+    file_thumbnail_cache_view(&data)
 }
 
 #[tauri::command]
@@ -2316,6 +2446,7 @@ pub fn team_disconnect(state: tauri::State<'_, Desktop>) -> Result<(), String> {
     let mut prefs = data.prefs.clone();
     prefs.connection = None;
     prefs.connection_identity = None;
+    prefs.synced_thumbnail_settings = None;
     state.save(&prefs)?;
     data.prefs = prefs;
     data.cache = None;
@@ -2457,6 +2588,10 @@ pub async fn team_set_thumbnail_cache_root(
     let state = state.inner();
     let _operation = state.begin_storage_operation()?;
     let file_workspace = file_workspace.unwrap_or_default();
+    if file_workspace {
+        state.synchronize_thumbnail_settings().await?;
+    }
+    let _settings = state.thumbnail_settings_sync.lock().await;
     let (active, shared) = {
         let data = state.data.lock().unwrap();
         let active = if file_workspace {
@@ -2471,16 +2606,21 @@ pub async fn team_set_thumbnail_cache_root(
             .cache
             .as_ref()
             .filter(|cache| cache.identity() == active.identity);
-        let shared = cached.is_some_and(|cache| cache.thumbnail_cache.is_some());
-        if shared && cached.is_some_and(|cache| cache.member.role != "admin") {
+        let shared = data.team_thumbnail_config(&active.identity, cached).is_some();
+        let role = data.synced_thumbnail_settings(&active.identity).map(|settings| settings.role.as_str())
+            .or_else(|| cached.map(|cache| cache.member.role.as_str()));
+        if shared && role != Some("admin") {
             return Err("只有管理员可以设置团队共享缩略图缓存".into());
         }
         (active, shared)
     };
     let root = resolve_team_thumbnail_cache_root(path, shared).await?;
     if shared {
-        if state.active_connection()? != active {
-            return Err("团队工作空间已切换，请重新打开设置".into());
+        {
+            let data = state.data.lock().unwrap();
+            if file_thumbnail_connection(&data)? != active {
+                return Err("团队工作空间已切换，请重新打开设置".into());
+            }
         }
         let body = serde_json::to_vec(&json!({"teamId":team_id, "root":root}))
             .map_err(|error| error.to_string())?;
@@ -2496,13 +2636,11 @@ pub async fn team_set_thumbnail_cache_root(
             return Err("团队服务返回了不同的缓存路径，请同步后核对".into());
         }
         let mut data = state.data.lock().unwrap();
-        if data.active_connection()? != active {
+        if file_thumbnail_connection(&data)? != active {
             return Err("团队工作空间已切换，请重新打开设置".into());
         }
-        let cached = data.cache.as_ref().ok_or("请先同步团队目录")?;
-        let newer = cached
-            .thumbnail_cache
-            .as_ref()
+        let cached = data.cache.as_ref().filter(|cached| cached.identity() == active.identity);
+        let newer = data.team_thumbnail_config(&active.identity, cached)
             .is_some_and(|known| known.revision > config.revision);
         if !newer {
             let mut prefs = data.prefs.clone();
@@ -2514,14 +2652,20 @@ pub async fn team_set_thumbnail_cache_root(
             } else {
                 prefs.approved_thumbnail_cache_roots.remove(&team_id);
             }
-            if state.save(&prefs).is_ok() {
-                data.prefs = prefs;
+            if let Some(settings) = prefs.synced_thumbnail_settings.as_mut()
+                .filter(|settings| settings.identity == active.identity)
+            {
+                settings.configuration = Some(config.clone());
             }
-            data.cache
-                .as_mut()
-                .ok_or("请先同步团队目录")?
-                .thumbnail_cache = Some(config);
-            let _ = state.persist_local_catalog(&data);
+            state.save(&prefs)?;
+            data.prefs = prefs;
+            if let Some(cache) = data.cache.as_mut().filter(|cached| cached.identity() == active.identity) {
+                cache.thumbnail_cache = Some(config);
+                let _ = state.persist_local_catalog(&data);
+            }
+        }
+        if file_workspace {
+            return file_thumbnail_cache_view(&data);
         }
         return view(&data, false);
     }
@@ -2534,14 +2678,13 @@ pub async fn team_set_thumbnail_cache_root(
     if current != active {
         return Err("团队工作空间已切换，请重新选择缩略图缓存目录".into());
     }
-    if data.cache.as_ref().is_some_and(|cached| {
-        cached.identity() == active.identity && cached.thumbnail_cache.is_some()
-    }) {
+    let cached = data.cache.as_ref().filter(|cached| cached.identity() == active.identity);
+    if data.team_thumbnail_config(&active.identity, cached).is_some() {
         return Err("团队服务已支持统一缓存，请重新选择共享目录".into());
     }
     store_local_team_thumbnail_root(state, &mut data, team_id, root)?;
     if file_workspace {
-        file_thumbnail_cache_view(&data, None)
+        file_thumbnail_cache_view(&data)
     } else {
         view(&data, false)
     }
@@ -2559,17 +2702,17 @@ pub fn team_trust_thumbnail_cache_root(
     }
     let _operation = state.begin_storage_operation()?;
     let mut data = state.data.lock().unwrap();
-    let cached = data.cache.as_ref().ok_or("请先同步团队目录")?;
     let file_workspace = file_workspace.unwrap_or_default();
-    if cached.team.id != team_id
-        || file_workspace && file_thumbnail_connection(&data)?.identity != cached.identity()
-    {
+    let active = if file_workspace {
+        file_thumbnail_connection(&data)?
+    } else {
+        data.active_connection()?
+    };
+    if active.identity.team_id != team_id {
         return Err("团队工作空间已切换，请重新打开设置".into());
     }
-    let root = cached
-        .thumbnail_cache
-        .as_ref()
-        .and_then(|config| config.root.as_deref());
+    let cached = data.cache.as_ref().filter(|cached| cached.identity() == active.identity);
+    let root = data.team_thumbnail_config(&active.identity, cached).and_then(|config| config.root.as_deref());
     if root != Some(path.as_str()) || network_paths::UncDirectory::parse(&path).is_none() {
         return Err("团队缓存目录已变更，请核对新的共享路径".into());
     }
@@ -2578,7 +2721,7 @@ pub fn team_trust_thumbnail_cache_root(
     state.save(&prefs)?;
     data.prefs = prefs;
     if file_workspace {
-        file_thumbnail_cache_view(&data, None)
+        file_thumbnail_cache_view(&data)
     } else {
         view(&data, false)
     }
@@ -3784,12 +3927,108 @@ mod tests {
         let restarted = Desktop::new(&catalog).unwrap();
         let mut data = restarted.data.lock().unwrap();
         assert!(data.cache.is_none());
-        let view = file_thumbnail_cache_view(&data, None).unwrap();
+        let view = file_thumbnail_cache_view(&data).unwrap();
         assert_eq!(view["team"]["id"], identity.team_id);
         assert_eq!(view["thumbnailCacheRoot"], "chosen-cache");
         assert_eq!(view["thumbnailCacheShared"], false);
         store_local_team_thumbnail_root(&restarted, &mut data, identity.team_id, None).unwrap();
-        assert!(file_thumbnail_cache_view(&data, None).unwrap()["thumbnailCacheRoot"].is_null());
+        assert!(file_thumbnail_cache_view(&data).unwrap()["thumbnailCacheRoot"].is_null());
+    }
+
+    #[test]
+    fn thumbnail_settings_syncs_and_reuses_revision_independently_of_catalog() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            const TEAM: &str = "c6c0d6cf-884f-4321-a368-40e0cd3be350";
+            const MEMBER: &str = "b45af50a-e438-4f76-82fc-c6450f5d0f31";
+            const ROOT: &str = r"\\127.0.0.1\shared\Thumbnails";
+            let scratch = tempfile::tempdir().unwrap();
+            let catalog = Catalog::open(scratch.path()).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let requests = Arc::new(AtomicU64::new(0));
+            let app = Router::new()
+                .route("/v1/info", get(|| async { Json(json!({"teamId":TEAM,"memberId":MEMBER,"serverVersion":"0.10.65"})) }))
+                .route("/v1/catalog/{since}", get({
+                    let requests = requests.clone();
+                    move |axum::extract::Path(since): axum::extract::Path<u64>| {
+                        let request = requests.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            assert_eq!(since, if request == 0 {0} else {19});
+                            Json(json!({
+                                "team":{"id":TEAM,"name":"团队"},"member":{"id":MEMBER,"name":"管理员","role":"admin"},
+                                "revision":19,
+                                "catalog":(since == 0).then(|| json!({"assets":[{"extra":"not used by settings"}]})),
+                                "thumbnailCache":{"revision":request+1,"root":if request==0 {Some(ROOT)} else {None}},
+                            }))
+                        }
+                    }
+                }));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let desktop = Desktop::new(&catalog).unwrap();
+            desktop.save_file_workspace_connection(
+                Connection {url,token:"ab".repeat(32),allow_lan_http:false},
+                serde_json::from_value(json!({"teamId":TEAM,"memberId":MEMBER,"role":"member"})).unwrap(),
+            ).unwrap();
+
+            desktop.synchronize_thumbnail_settings().await.unwrap();
+            {
+                let data = desktop.data.lock().unwrap();
+                let view = file_thumbnail_cache_view(&data).unwrap();
+                assert!(data.cache.is_none());
+                assert_eq!(view["thumbnailCacheRoot"], ROOT);
+                assert_eq!(view["member"]["role"], "admin");
+                assert_eq!(view["thumbnailCacheNeedsTrust"], false);
+                assert!(!desktop.local_catalog_path().exists());
+            }
+            desktop.synchronize_thumbnail_settings().await.unwrap();
+            assert_eq!(requests.load(Ordering::SeqCst), 1, "simultaneous calls are coalesced");
+
+            let reopened = Desktop::new(&catalog).unwrap();
+            assert_eq!(file_thumbnail_cache_view(&reopened.data.lock().unwrap()).unwrap()["thumbnailCacheRoot"], ROOT);
+            reopened.synchronize_thumbnail_settings().await.unwrap();
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+            let data = reopened.data.lock().unwrap();
+            let view = file_thumbnail_cache_view(&data).unwrap();
+            assert!(data.cache.is_none());
+            assert_eq!(view["thumbnailCacheShared"], true);
+            assert!(view["thumbnailCacheRoot"].is_null());
+        });
+    }
+
+    #[test]
+    fn thumbnail_settings_reads_lightweight_info_and_drives_legacy_preview() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            const TEAM: &str = "381e2aa8-7e9c-4b69-b3b6-9cb7aebbaa40";
+            const MEMBER: &str = "f60ecb86-3676-4863-ac99-69f2ccd4783c";
+            const ROOT: &str = r"\\127.0.0.1\shared\Thumbnails";
+            let scratch = tempfile::tempdir().unwrap();
+            let catalog = Catalog::open(scratch.path()).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let app = Router::new().route("/v1/info", get(|| async {
+                Json(json!({
+                    "teamId":TEAM,"memberId":MEMBER,"role":"member",
+                    "thumbnailCache":{"root":ROOT,"revision":4}
+                }))
+            }));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let desktop = Desktop::new(&catalog).unwrap();
+            let mut old = index_snapshot(TEAM, true);
+            old.member.id = MEMBER.into();
+            desktop.save_connection(
+                Connection {url,token:"ab".repeat(32),allow_lan_http:false},
+                cache_from(old).unwrap(),
+            ).unwrap();
+            desktop.synchronize_thumbnail_settings().await.unwrap();
+            let preview = desktop.indexed_preview_asset("asset").unwrap();
+            assert_eq!(preview.thumbnail_cache_root, cfg!(windows).then(|| PathBuf::from(ROOT)));
+            let data = desktop.data.lock().unwrap();
+            assert_eq!(view(&data, false).unwrap()["thumbnailCacheRoot"], ROOT);
+            assert!(data.cache.as_ref().unwrap().thumbnail_cache.is_none(), "old catalog need not be rewritten");
+        });
     }
 
     #[test]

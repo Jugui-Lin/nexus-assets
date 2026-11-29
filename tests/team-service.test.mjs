@@ -85,6 +85,9 @@ test('team thumbnail cache settings sync to members independently of the asset c
     assert.deepEqual(initial.json.thumbnailCache, {root:null,revision:0});
     const unchanged = async expected => {
       for (const identity of [admin,member]) {
+        const info = await request('GET', 'info', identity);
+        assert.equal(info.status, 200);
+        assert.deepEqual(info.json.thumbnailCache, expected);
         const response = await request('GET', 'catalog/' + revision, identity);
         assert.equal(response.status, 200);
         assert.equal(response.json.revision, revision);
@@ -554,8 +557,9 @@ test('members edit only their own profile and share versioned avatars through th
     const catalogRevision = initialCatalog.revision;
     const info = await request('GET', 'info', first);
     assert.equal(info.status, 200);
-    const {serverVersion, ...existingIdentity} = info.json;
+    const {serverVersion, thumbnailCache, ...existingIdentity} = info.json;
     assert.match(serverVersion, /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/);
+    assert.deepEqual(thumbnailCache, {root:null,revision:0});
     assert.deepEqual(existingIdentity, {
       teamId:initialCatalog.team.id, teamName:initialCatalog.team.name,
       memberId:first.id, memberName:'美术甲', role:'member',
