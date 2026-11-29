@@ -1,5 +1,5 @@
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
     Extension, Json, Router,
@@ -1336,6 +1336,160 @@ struct MemberAvatar {
     avatar_url: Option<String>,
 }
 
+const MEMBERS_PAGE_SIZE: usize = 128;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RosterMember {
+    #[serde(flatten)]
+    member: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar_revision: Option<String>,
+}
+
+fn roster_member_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RosterMember> {
+    Ok(RosterMember {
+        member: member_from_row(row)?,
+        avatar_revision: row.get(3)?,
+    })
+}
+
+#[derive(Deserialize)]
+struct MembersQuery {
+    cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MembersPage {
+    team_id: String,
+    self_id: String,
+    self_role: String,
+    members: Vec<RosterMember>,
+    next_cursor: Option<String>,
+}
+
+async fn list_members(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    Query(query): Query<MembersQuery>,
+) -> ApiResult<MembersPage> {
+    with_member(store, headers, move |conn, caller| {
+        let cursor = query.cursor.as_deref().map(member_id).transpose()?.unwrap_or_default();
+        let team_id = conn
+            .query_row("SELECT id FROM team WHERE singleton=1", [], |row| row.get(0))
+            .map_err(db_error)?;
+        let mut statement = conn.prepare_cached(
+            "SELECT m.id, m.name, m.role, a.revision FROM members m
+             LEFT JOIN member_avatars a ON a.member=m.id
+             WHERE m.enabled=1 AND m.id>?1 ORDER BY m.id LIMIT ?2",
+        ).map_err(db_error)?;
+        let mut members = statement
+            .query_map(params![cursor, MEMBERS_PAGE_SIZE + 1], roster_member_from_row)
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        let next_cursor = if members.len() > MEMBERS_PAGE_SIZE {
+            members.truncate(MEMBERS_PAGE_SIZE);
+            members.last().map(|entry| entry.member.id.clone())
+        } else {
+            None
+        };
+        Ok(MembersPage { team_id, self_id: caller.id, self_role: caller.role, members, next_cursor })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberRolePatch {
+    team_id: String,
+    role: String,
+}
+
+fn member_id(value: &str) -> Result<String, ApiError> {
+    Uuid::parse_str(value)
+        .map(|id| id.to_string())
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "团队成员编号无效"))
+}
+
+fn enabled_roster_member(conn: &Connection, id: &str) -> Result<RosterMember, ApiError> {
+    conn.query_row(
+        "SELECT m.id, m.name, m.role, a.revision FROM members m
+         LEFT JOIN member_avatars a ON a.member=m.id WHERE m.enabled=1 AND m.id=?1",
+        [id],
+        roster_member_from_row,
+    )
+    .optional()
+    .map_err(db_error)?
+    .ok_or_else(|| error(StatusCode::NOT_FOUND, "未找到启用中的团队成员"))
+}
+
+fn require_another_admin(conn: &Connection, member: &Member) -> Result<(), ApiError> {
+    if member.role == "admin" {
+        let another_admin: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM members WHERE enabled=1 AND role='admin' AND id<>?1)",
+            [&member.id],
+            |row| row.get(0),
+        ).map_err(db_error)?;
+        if !another_admin {
+            return Err(error(StatusCode::CONFLICT, "团队必须保留至少一位启用的管理员"));
+        }
+    }
+    Ok(())
+}
+
+fn membership_cli_error((status, Json(body)): ApiError) -> String {
+    body["error"].as_str().map_or_else(|| status.to_string(), str::to_owned)
+}
+
+fn set_enabled_member_role(conn: &Connection, id: &str, role: &str) -> Result<RosterMember, ApiError> {
+    if !matches!(role, "admin" | "member") {
+        return Err(error(StatusCode::BAD_REQUEST, "团队成员角色无效"));
+    }
+    let id = member_id(id)?;
+    let mut entry = enabled_roster_member(conn, &id)?;
+    if entry.member.role != role {
+        require_another_admin(conn, &entry.member)?;
+        conn.execute("UPDATE members SET role=?1 WHERE id=?2", params![role, id])
+            .map_err(db_error)?;
+        role.clone_into(&mut entry.member.role);
+    }
+    Ok(entry)
+}
+
+async fn patch_member_role(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<MemberRolePatch>,
+) -> ApiResult<RosterMember> {
+    with_member(store, headers, move |conn, caller| {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        // The host CLI can change roles concurrently, so authorize inside the write transaction.
+        let authorized: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM members WHERE id=?1 AND enabled=1 AND role='admin')",
+            [&caller.id],
+            |row| row.get(0),
+        ).map_err(db_error)?;
+        if !authorized {
+            return Err(error(StatusCode::FORBIDDEN, "只有管理员可以更改团队成员角色"));
+        }
+        let team_id: String = tx
+            .query_row("SELECT id FROM team WHERE singleton=1", [], |row| row.get(0))
+            .map_err(db_error)?;
+        if team_id != payload.team_id {
+            return Err(error(StatusCode::CONFLICT, "团队已切换，请重新打开团队设置"));
+        }
+        let member = set_enabled_member_role(&tx, &id, &payload.role)?;
+        tx.commit().map_err(db_error)?;
+        Ok(member)
+    })
+    .await
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum AvatarAction {
@@ -2110,7 +2264,9 @@ fn router(
                 .patch(patch_profile)
                 .layer(DefaultBodyLimit::max(128 * 1024)),
         )
+        .route("/v1/members", get(list_members))
         .route("/v1/members/{id}/avatar", get(get_member_avatar))
+        .route("/v1/members/{id}/role", patch(patch_member_role).layer(DefaultBodyLimit::max(4 * 1024)))
         .route(
             "/v1/presence",
             post(presence).layer(Extension(TeamPresence::default())),
@@ -2299,7 +2455,7 @@ fn configure_library_watch(
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Nexus Team\n  nexus-team --data <服务数据目录> init <团队名> <管理员名>\n  nexus-team --data <服务数据目录> member-add <姓名> [member|admin]\n  nexus-team --data <服务数据目录> members\n  nexus-team --data <服务数据目录> member-disable <成员编号>\n  nexus-team --data <服务数据目录> libraries\n  nexus-team --data <服务数据目录> library-watch <库编号> <服务器可访问的 NAS 文件夹>\n  nexus-team --data <服务数据目录> library-unwatch <库编号>\n  nexus-team --data <服务数据目录> serve [监听地址:端口] [--allow-lan-http] [--allow-address-join]");
+        println!("Nexus Team\n  nexus-team --data <服务数据目录> init <团队名> <管理员名>\n  nexus-team --data <服务数据目录> member-add <姓名> [member|admin]\n  nexus-team --data <服务数据目录> members\n  nexus-team --data <服务数据目录> member-role <成员编号> <admin|member>\n  nexus-team --data <服务数据目录> member-disable <成员编号>\n  nexus-team --data <服务数据目录> libraries\n  nexus-team --data <服务数据目录> library-watch <库编号> <服务器可访问的 NAS 文件夹>\n  nexus-team --data <服务数据目录> library-unwatch <库编号>\n  nexus-team --data <服务数据目录> serve [监听地址:端口] [--allow-lan-http] [--allow-address-join]");
         return Ok(());
     }
     if args.len() < 3 || args[0] != "--data" {
@@ -2354,14 +2510,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        [cmd, id, role] if cmd == "member-role" => {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let member = set_enabled_member_role(&tx, id, role).map_err(membership_cli_error)?.member;
+            tx.commit()?;
+            println!("已将成员 {} 的角色设为 {}", member.id, member.role);
+        }
         [cmd, id] if cmd == "member-disable" => {
-            let changed = conn.execute(
-                "UPDATE members SET enabled=0 WHERE id=?1 AND enabled=1",
-                [id],
-            )?;
-            if changed == 0 {
-                return Err("没有找到启用中的成员编号".into());
-            }
+            let id = member_id(id).map_err(membership_cli_error)?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let member = enabled_roster_member(&tx, &id).map_err(membership_cli_error)?.member;
+            require_another_admin(&tx, &member).map_err(membership_cli_error)?;
+            tx.execute("UPDATE members SET enabled=0 WHERE id=?1", [&id])?;
+            tx.commit()?;
             println!("已停用成员 {id}");
         }
         [cmd] if cmd == "libraries" => {

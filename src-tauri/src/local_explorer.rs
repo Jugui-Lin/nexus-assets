@@ -14,6 +14,8 @@ use tauri::Manager;
 use url::Url;
 
 mod material_cache;
+#[cfg(windows)]
+mod open_with;
 mod places;
 
 #[tauri::command]
@@ -1325,18 +1327,58 @@ pub(crate) async fn open_local_file(path: String) -> Result<(), String> {
         return Err("请在文件列表中选择要打开的文件".into());
     };
     folder_browser::read_location(READ_TIMEOUT, move |cancelled| {
-        let target = fs::canonicalize(path).map_err(location_error)?;
-        validate_file_path(&target)?;
-        if !target.is_file() {
-            return Err("请在文件列表中选择要打开的文件".into());
-        }
-        if launches_program(&target) {
-            return Err("程序、脚本和快捷方式请在系统文件管理器中定位后打开".into());
-        }
+        let target = resolve_local_file(&path)?;
         check_cancelled(cancelled)?;
+        if launches_program(&target) {
+            return reveal_path(&nexus_core::clean_path(&path));
+        }
         open_in_default_app(&target)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn open_local_file_with(window: tauri::Window, path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let Address::Path(path) = parse_address(&path)? else {
+            return Err("请在文件列表中选择要打开的文件".into());
+        };
+        let target = folder_browser::read_location(READ_TIMEOUT, move |cancelled| {
+            let target = resolve_local_file(&path)?;
+            check_cancelled(cancelled)?;
+            Ok(target)
+        })
+        .await?;
+
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let source = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let result = source
+                    .hwnd()
+                    .map_err(|error| error.to_string())
+                    .and_then(|hwnd| open_with::show(hwnd, &target));
+                let _ = send.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        receive.await.map_err(|error| error.to_string())?
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (window, path);
+        Err("打开方式目前仅支持 Windows".into())
+    }
+}
+
+fn resolve_local_file(path: &Path) -> Result<PathBuf, String> {
+    let target = fs::canonicalize(path).map_err(location_error)?;
+    validate_file_path(&target)?;
+    if !target.is_file() {
+        return Err("请在文件列表中选择要打开的文件".into());
+    }
+    Ok(target)
 }
 
 #[tauri::command]
@@ -2367,6 +2409,27 @@ fn open_in_default_app(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_regular_files_before_selecting_an_open_action() {
+        let directory = tempfile::tempdir().unwrap();
+        let document = directory.path().join("素材 文档.txt");
+        fs::write(&document, "document").unwrap();
+        assert_eq!(
+            resolve_local_file(&document).unwrap(),
+            fs::canonicalize(&document).unwrap()
+        );
+        for name in ["program.EXE", "shortcut.LNK", "script.CmD"] {
+            let program = directory.path().join(name);
+            fs::write(&program, "").unwrap();
+            assert!(
+                launches_program(&resolve_local_file(&program).unwrap()),
+                "{name}"
+            );
+        }
+        assert!(resolve_local_file(directory.path()).is_err());
+        assert!(resolve_local_file(&directory.path().join("missing.txt")).is_err());
+    }
 
     fn page_at(offset: usize) -> ListingPage<'static> {
         ListingPage {

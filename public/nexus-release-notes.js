@@ -1,6 +1,12 @@
 const cacheKey = 'nexus-release-notes-v1';
 const releasesUrl = 'https://github.com/Jugui-Lin/nexus-assets/releases';
 const bundledNotes = new Map([
+  ['0.10.67', [
+    '团队设置增加成员名单、昵称和头像。管理员可调整其他成员的角色。',
+    '收藏卡片支持拖动原件和右键文件操作。按住 Ctrl 拖到左侧文件夹可复制。',
+    '文件夹右键接入 Windows 系统菜单。普通文件和收藏卡片可从「打开方式…」直接选择应用。',
+    '完整成员名单和管理员设置需要更新 NAS 团队服务。',
+  ]],
   ['0.10.66', [
     'Windows 客户端连接团队后会自动同步 NAS 共享缩略图设置。目录可用时，可直接读写团队共享缓存。',
     '临时离线时保留上次同步的缓存路径。客户端重新联网后会自动同步设置。',

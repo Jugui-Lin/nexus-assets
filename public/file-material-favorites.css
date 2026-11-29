@@ -80,6 +80,11 @@
   object-fit: var(--favorite-fit);
 }
 
+.local-explorer-drag-ghost > .file-material-favorite-preview {
+  inline-size: 112px;
+  --favorite-fit: contain;
+}
+
 .file-material-favorites[data-favorite-view="masonry"] .file-material-favorite-preview[data-has-thumbnail] { aspect-ratio: auto; }
 .file-material-favorites[data-favorite-view="masonry"] .file-material-favorite-preview > img { position: relative; block-size: auto; max-block-size: 420px; }
 

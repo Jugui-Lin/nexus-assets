@@ -587,6 +587,11 @@ test('members edit only their own profile and share versioned avatars through th
     assert.equal(visible.name, '新昵称 🎨');
     assert.match(visible.avatarRevision, /^[0-9a-f]{64}$/);
     assert.equal(Object.hasOwn(visible, 'avatarUrl'), false);
+    const roster = await request('GET', 'members', peer);
+    assert.equal(roster.status, 200);
+    assert.deepEqual(roster.json.members.find(member => member.id === first.id), {
+      id: first.id, name: '新昵称 🎨', role: 'member', avatarRevision: visible.avatarRevision,
+    });
     const sameRevision = (await request('GET', 'catalog/' + catalogRevision, first)).json;
     assert.equal(sameRevision.member.name, '新昵称 🎨');
     assert.equal(sameRevision.catalog, null);
@@ -607,6 +612,64 @@ test('members edit only their own profile and share versioned avatars through th
     await cli('member-disable', first.id);
     assert.equal((await request('GET', 'profile', first)).status, 401);
     assert.equal((await request('GET', url, peer)).status, 404);
+  } finally {
+    await stopTeamServer(server);
+    await removeTeamScratch(scratch);
+  }
+});
+
+test('the team roster identifies admins and role changes preserve an enabled admin', {timeout: 25_000}, async () => {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'nexus-team-test-'));
+  const database = path.join(scratch, 'db');
+  const cli = async (...args) => (await exec(binary, ['--data', database, ...args], {windowsHide: true})).stdout;
+  let server;
+  try {
+    const first = credentials(await cli('init', '团队成员测试', '初始管理员'));
+    const member = credentials(await cli('member-add', '普通成员'));
+    const disabled = credentials(await cli('member-add', '已停用成员'));
+    await cli('member-disable', disabled.id);
+    const running = await startTeamServer(database);
+    server = running.server;
+    const request = teamRequest(running.address);
+    const {teamId} = (await request('GET', 'info', first)).json;
+
+    assert.equal((await request('GET', 'members')).status, 401);
+    assert.equal((await request('GET', 'members', disabled)).status, 401);
+    assert.equal((await request('GET', 'members?cursor=invalid', member)).status, 400);
+    const members = [
+      {id: first.id, name: '初始管理员', role: 'admin'},
+      {id: member.id, name: '普通成员', role: 'member'},
+    ].sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual(await request('GET', 'members', member), {
+      status: 200, json: {teamId, selfId: member.id, selfRole: 'member', members, nextCursor: null},
+    });
+    assert.deepEqual((await request('GET', 'members?cursor=' + members[0].id, member)).json.members, members.slice(1));
+
+    const change = (actor, target, role, targetTeam = teamId) =>
+      request('PATCH', 'members/' + target + '/role', actor, {teamId: targetTeam, role});
+    assert.equal((await change(undefined, member.id, 'admin')).status, 401);
+    assert.equal((await change(member, member.id, 'admin')).status, 403);
+    assert.equal((await change(first, disabled.id, 'admin')).status, 404);
+    assert.equal((await change(first, member.id, 'admin', randomUUID())).status, 409);
+    assert.equal((await change(first, member.id, 'owner')).status, 400);
+    assert.equal((await change(first, first.id, 'member')).status, 409);
+    await assert.rejects(cli('member-disable', first.id));
+    await assert.rejects(cli('member-role', first.id, 'member'));
+
+    assert.deepEqual(await change(first, member.id, 'admin'), {
+      status: 200, json: {id: member.id, name: '普通成员', role: 'admin'},
+    });
+    assert.equal((await request('GET', 'info', member)).json.role, 'admin');
+    const changes = await Promise.all([
+      change(first, first.id, 'member'),
+      change(member, member.id, 'member'),
+    ]);
+    assert.deepEqual(changes.map(change => change.status).sort(), [200, 409]);
+    const updated = await request('GET', 'members', member);
+    assert.equal(updated.json.members.filter(item => item.role === 'admin').length, 1);
+
+    await cli('member-role', member.id, 'admin');
+    assert.equal((await request('GET', 'info', member)).json.role, 'admin');
   } finally {
     await stopTeamServer(server);
     await removeTeamScratch(scratch);

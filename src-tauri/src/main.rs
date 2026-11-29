@@ -48,6 +48,7 @@ mod desktop_shortcut;
 mod local_explorer_clipboard;
 mod local_explorer_details;
 mod local_explorer_drop;
+mod local_explorer_menu;
 mod local_explorer_new;
 mod local_explorer_paste;
 mod mesh_preview;
@@ -1364,6 +1365,7 @@ fn main() {
             local_explorer::local_explorer_drive_details,
             local_explorer_drop::local_explorer_drop_files,
             local_explorer_drop::local_explorer_file_action,
+            local_explorer_menu::show_local_explorer_context_menu,
             indexed_file_move::move_indexed_local_files,
             indexed_file_move::indexed_file_move_recovery_status,
             indexed_file_move::recover_indexed_local_file_moves,
@@ -1376,6 +1378,7 @@ fn main() {
             thumbnail_desktop::local_explorer_folder_thumbnail,
             thumbnail_desktop::local_explorer_file_icon,
             local_explorer::open_local_file,
+            local_explorer::open_local_file_with,
             local_explorer::reveal_local_file,
             take_shell_folder_launches,
             folder_shell::folder_shell_status,
@@ -1456,6 +1459,8 @@ fn main() {
             team_desktop::team_online_members,
             team_desktop::team_get_profile,
             team_desktop::team_save_profile,
+            team_desktop::team_list_members,
+            team_desktop::team_set_member_role,
             team_desktop::team_rename_workspace,
             team_desktop::team_member_avatar,
             team_desktop::team_create_tag,

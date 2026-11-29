@@ -33,7 +33,7 @@ function mergeFavorites(snapshot,legacy) {
   return [...entries.values()];
 }
 
-export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbnail,openEntry,removeFavorite,
+export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbnail,openEntry,removeFavorite,onContextMenu,
   onBack,onCount = () => {},onSelectionChange = () => {},notify = () => {}}) {
   const doc = host.ownerDocument;
   const create = (tag,className,label) => {
@@ -131,6 +131,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     const image = create('img');
     image.alt = '';
     image.decoding = 'async';
+    image.draggable = false;
     image.addEventListener('load',() => { target.dataset.hasThumbnail = ''; },{once:true});
     image.addEventListener('error',() => { image.remove(); delete target.dataset.hasThumbnail; },{once:true});
     image.src = url;
@@ -176,6 +177,20 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     select(entry);
     Promise.resolve().then(() => openEntry(entry)).catch(handleError);
   }
+  function showContextMenu(entry,card,position) {
+    card.querySelector('.file-material-favorite-trigger').focus({preventScroll:true});
+    select(entry);
+    const stillCurrent = () => visible && selectedEntry?.key === entry.key && selectedEntry.path === entry.path;
+    Promise.resolve().then(() => onContextMenu(entry,position,stillCurrent)).catch(handleError);
+  }
+  if (onContextMenu) host.addEventListener('contextmenu',event => {
+    if (!visible) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const card = event.target.closest('[data-favorite-key]');
+    const entry = cardEntries.get(card);
+    if (entry) showContextMenu(entry,card,{x:event.clientX,y:event.clientY});
+  });
   function render() {
     if (!visible) return;
     const snapshot = organizer.getSnapshot();
@@ -224,6 +239,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
       cardEntries.set(card,entry);
       const open = button('file-material-favorite-trigger','选择 '+entry.name);
       open.setAttribute('aria-pressed','false');
+      if (onContextMenu) open.setAttribute('aria-haspopup','menu');
       open.title = entry.path || entry.name;
       const preview = create('span','file-material-favorite-preview');
       preview.append(svg('stack'));
@@ -238,6 +254,12 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
       open.addEventListener('click',() => select(entry));
       open.addEventListener('dblclick',() => activate(entry));
       open.addEventListener('keydown',event => {
+        if (onContextMenu && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) showContextMenu(entry,card,{});
+          return;
+        }
         if (!['Enter',' '].includes(event.key) || event.repeat) return;
         event.preventDefault();
         event.stopPropagation();
@@ -361,6 +383,16 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     getSelectedEntry() { return visible ? selectedEntry : null; },
     entryForElement(element) {
       return visible ? cardEntries.get(element?.closest?.('[data-favorite-key]')) || null : null;
+    },
+    getDragSource(hit) {
+      if (!visible || hit.closest('[data-material-video-open]')) return null;
+      const trigger = hit.closest('.file-material-favorite-trigger');
+      const card = trigger?.closest('[data-favorite-key]');
+      const entry = cardEntries.get(card);
+      if (!entry?.path) return null;
+      const {path,name,size} = entry;
+      return {element:card,preview:trigger.querySelector('.file-material-favorite-preview'),
+        entries:[{path,name,size,isDirectory:false}],paths:[path]};
     },
     getVisibleEntries() { return visible ? visibleEntries.slice() : []; },
     getFacetEntries() { return visible ? facetEntries.slice() : []; },

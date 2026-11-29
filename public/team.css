@@ -29,6 +29,17 @@
 .team-library-actions:empty { display: none; }
 .team-form { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .team-storage-help { margin: 4px 0 7px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+#team-members-title { margin: 0; }
+#team-members-list { display: grid; gap: 0; max-height: min(40vh, 250px); overflow-y: auto; list-style: none; padding: 0; margin: 6px 0 0; }
+#team-members-list:empty, #team-members-status:empty, #team-member-role-status:empty { display: none; }
+.team-member-row { display: flex; align-items: center; gap: 10px; padding-block: 6px; }
+.team-member-row + .team-member-row { border-top: 1px solid var(--line); }
+.team-member-row .team-profile-avatar { width: 32px; height: 32px; font-size: 13px; }
+.team-member-details { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.team-member-details strong { overflow-wrap: anywhere; }
+.team-member-details small { color: var(--muted); }
+.team-member-row .text-button { flex: none; }
+#team-members-more { margin-top: 4px; }
 .team-thumbnail-storage h3 { margin: 0; }
 .team-thumbnail-storage-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .team-thumbnail-cache-locations { flex: 1 1 220px; min-width: 0; }

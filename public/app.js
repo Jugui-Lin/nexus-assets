@@ -210,6 +210,8 @@ let fileMaterialVideo;
 let fileMaterialFavorites;
 let workbenchTabs;
 let indexedMoveRecovery;
+const explorerContextMenu = native ? initExplorerContextMenu(fileWorkspace) : undefined;
+const openExplorerFileWith = nativeDragOut ? path => invoke('open_local_file_with',{path}) : undefined;
 const localExplorer = initLocalExplorer({
   root:fileWorkspace,
   detachedWindow,
@@ -222,6 +224,7 @@ const localExplorer = initLocalExplorer({
   entryDetails:nativeDragOut ? args => invoke('local_explorer_entry_details',args) : undefined,
   hoverDetails:nativeDragOut ? args => invoke('local_explorer_hover_details',args) : undefined,
   open:native ? args => invoke('open_local_file',args) : undefined,
+  openWith:openExplorerFileWith,
   reveal:native ? args => invoke('reveal_local_file',args) : undefined,
   computer:nativeDragOut ? () => invoke('local_explorer_places') : undefined,
   driveDetails:nativeDragOut ? readExplorerDriveDetails : undefined,
@@ -229,7 +232,8 @@ const localExplorer = initLocalExplorer({
   folderThumbnail:native ? args => readExplorerPreview('local_explorer_folder_thumbnail',args) : undefined,
   sequenceThumbnail:native ? args => readExplorerPreview('render_sequence_frame_preview',args) : undefined,
   fileIcon:nativeDragOut ? args => invoke('local_explorer_file_icon',args) : undefined,
-  contextMenu:native ? initExplorerContextMenu(fileWorkspace) : undefined,
+  contextMenu:explorerContextMenu,
+  systemContextMenu:nativeDragOut ? args => invoke('show_local_explorer_context_menu',args) : undefined,
   fileAction:nativeDragOut ? args => invoke('local_explorer_file_action',args) : undefined,
   clipboard:nativeDragOut ? args => invoke('local_explorer_clipboard',args) : undefined,
   pasteConflicts:nativeDragOut ? {
@@ -305,6 +309,7 @@ if (nativeDragOut) fileInspector = initExplorerInspector({
 const explorerFileDrop = nativeDragOut ? initExplorerFileDrop({
   root:fileWorkspace,
   explorer:localExplorer,
+  getAdditionalDragSource:hit => fileMaterialFavorites?.getDragSource(hit),
   transfer:args => invoke('local_explorer_drop_files',args),
   report:toast,
   pinAssetFolders:pinExplorerAssetFolders,
@@ -2510,14 +2515,15 @@ function fetchTeamAvatar(member) {
   if (!member.avatarRevision) return Promise.resolve(null);
   const epoch = team.epoch;
   let entry = teamAvatars.get(member.id);
-  if (entry?.revision !== member.avatarRevision) {
-    entry = {revision:member.avatarRevision, request:api('team_member_avatar', {memberId:member.id})
+  if (entry?.epoch !== epoch || entry?.revision !== member.avatarRevision) {
+    entry = {epoch, revision:member.avatarRevision, request:api('team_member_avatar', {memberId:member.id})
       .then(result => result.avatarUrl)
       .catch(() => {
-        if (teamAvatars.get(member.id)?.revision === member.avatarRevision && team.epoch === epoch) teamAvatars.delete(member.id);
+        if (teamAvatars.get(member.id) === entry) teamAvatars.delete(member.id);
         return null;
       })};
     teamAvatars.set(member.id, entry);
+    if (teamAvatars.size > 256) teamAvatars.delete(teamAvatars.keys().next().value);
   }
   return entry.request.then(url => team.epoch === epoch && isAvatarUrl(url) ? url : null);
 }
@@ -2525,7 +2531,7 @@ function fetchTeamAvatar(member) {
 function loadTeamAvatar(member, chip) {
   if (chip.querySelector('img')) return;
   fetchTeamAvatar(member).then(url => {
-    if (chip.isConnected && url) drawAvatar(chip, url, member.letters);
+    if (chip.isConnected && url) drawAvatar(chip, url, Array.from(member.name.trim())[0] || '?');
   });
 }
 
@@ -2547,7 +2553,7 @@ function renderTeamPresence(members = team.active ? team.online : [], legacy = t
     const recipient = member => canShare && member && !member.self ? ` data-team-message-recipient="${escape(member.id)}"` : '';
     const identity = member => member ? ` data-team-member-avatar="${escape(member.id)}"` : '';
     const avatar = (label, letters, content, tone, member, overflow = false) => `<div class="online-avatar"${overflow && canShare ? ' data-team-message-overflow' : ''}>
-      <button type="button" class="online-avatar-chip" aria-label="${escape(label)}" data-tone="${tone}"${member ? ' data-dot' : ''}${legacy && member?.self ? ' data-team-profile aria-haspopup="dialog"' : member && canPoke ? ' aria-haspopup="menu"' : ''}${identity(member)}${recipient(member)}>${escape(letters)}</button>
+      <button type="button" class="online-avatar-chip" aria-label="${escape(label)}" data-tone="${tone}"${member ? ' data-dot' : ''}${member?.self ? ' data-team-profile aria-haspopup="dialog"' : member && canPoke ? ' aria-haspopup="menu"' : ''}${identity(member)}${recipient(member)}>${escape(letters)}</button>
       <div class="online-avatar-card"${overflow && (canShare || canPoke) ? '' : ' role="tooltip"'}><div class="online-avatar-details">${content}</div></div>
     </div>`;
     const extra = items.slice(3);
@@ -2560,8 +2566,7 @@ function renderTeamPresence(members = team.active ? team.online : [], legacy = t
       [...member.id].reduce((sum, character) => sum + character.codePointAt(0), 0) % 4, member)).join('') + more;
   }
   const chips = container.querySelectorAll('.online-avatar > .online-avatar-chip');
-  for (const id of teamAvatars.keys()) if (!visible.some(member => member.id === id)) teamAvatars.delete(id);
-  if (legacy) visible.forEach((member, index) => loadTeamAvatar(member, chips[index]));
+  visible.forEach((member, index) => loadTeamAvatar(member, chips[index]));
 }
 
 const usingFileTeamSettings = () => nativeDragOut && !fileWorkspace.hidden;
@@ -4399,7 +4404,7 @@ function updateWorkspaceLabel() {
   folderAction.querySelector('use').setAttribute('href', team.active ? '#i-link' : '#i-plus');
   $('#team-sync-controls').classList.toggle('hidden', !team.active);
   $('#team-folder-settings').classList.toggle('hidden', !team.active);
-  $('#team-profile-option').classList.toggle('hidden', !team.active);
+  $('#team-profile-option').classList.toggle('hidden', !team.active && !team.configured);
   const favoriteTab = $('#main-nav [data-view="favorites"]');
   favoriteTab.title = viewLabel('favorites');
   favoriteTab.setAttribute('aria-label', favoriteTab.title);
@@ -4410,9 +4415,145 @@ const profileDialog = $('#team-profile-dialog');
 const profileName = $('#team-profile-name');
 const profileStatus = $('#team-profile-status');
 let profileDraft = null;
+const hasTeamConnection = () => team.configured || team.active;
+const teamMembersSection = $('#team-members-settings');
+const teamMembersList = $('#team-members-list');
+const teamMemberRoleDialog = $('#team-member-role-dialog');
+const teamRoleLabels = {admin:'管理员', member:'普通成员'};
+let teamMemberRoster;
+let teamMemberRosterRequest;
+let teamMemberRoleDraft;
+
+const currentTeamMemberRoster = () => teamMemberRoster?.epoch === team.epoch ? teamMemberRoster : null;
+const teamMembersVisible = () => $('#team-dialog').open && !teamMembersSection.classList.contains('hidden');
+const teamMemberAvatarObserver = new IntersectionObserver(entries => {
+  const roster = currentTeamMemberRoster();
+  for (const {target,isIntersecting} of entries) {
+    if (!isIntersecting) continue;
+    teamMemberAvatarObserver.unobserve(target);
+    const member = roster?.members.get(target.dataset.memberAvatar);
+    if (member && target.isConnected) loadTeamAvatar(member, target);
+  }
+}, {root:teamMembersList});
+
+function knownOwnTeamMember() {
+  if (team.active && team.info) return team.info.member;
+  if (fileTeamThumbnailCacheSettings?.epoch === team.epoch) return fileTeamThumbnailCacheSettings.data.member;
+  return null;
+}
+
+function renderTeamMemberRoster() {
+  const roster = currentTeamMemberRoster();
+  const ownMember = knownOwnTeamMember();
+  const selfId = roster?.selfId || ownMember?.id;
+  const rows = roster ? [...roster.members.values()] : [];
+  if (ownMember?.id === selfId && ownMember && !roster?.members.has(selfId)) {
+    rows.push({...ownMember, role:roster?.selfRole || ownMember.role});
+  }
+  rows.sort((a,b) => Number(b.id === selfId) - Number(a.id === selfId) ||
+    Number(b.role === 'admin') - Number(a.role === 'admin') || a.name.localeCompare(b.name, 'zh-CN'));
+  const fetching = Boolean(roster && teamMemberRosterRequest?.roster === roster);
+  const canManage = roster?.supported && roster.selfRole === 'admin';
+  const status = $('#team-members-status');
+  status.textContent = roster?.error || (fetching && !roster.members.size ? '正在读取成员…'
+    : roster?.supported === false ? '查看完整名单和管理角色需要更新团队服务。' : '');
+  teamMemberAvatarObserver.disconnect();
+  const scroll = teamMembersList.scrollTop;
+  teamMembersList.innerHTML = rows.map(member => {
+    const self = member.id === selfId;
+    const role = teamRoleLabels[member.role];
+    const avatar = escape(Array.from(member.name.trim())[0] || '?');
+    const action = member.role === 'admin' ? '取消管理员' : '设为管理员';
+    return `<li class="team-member-row">
+      <span class="team-profile-avatar" aria-hidden="true"${member.avatarRevision ? ` data-member-avatar="${escape(member.id)}"` : ''}>${avatar}</span>
+      <div class="team-member-details"><strong>${escape(member.name)}${self ? '（你）' : ''}</strong><small>${role}</small></div>
+      ${canManage && !self ? `<button type="button" class="text-button" data-team-role-member="${escape(member.id)}" aria-label="${escape(action + ' · ' + member.name)}" aria-haspopup="dialog" aria-controls="team-member-role-dialog">${action}</button>` : ''}
+    </li>`;
+  }).join('');
+  teamMembersList.scrollTop = scroll;
+  for (const avatar of teamMembersList.querySelectorAll('[data-member-avatar]')) teamMemberAvatarObserver.observe(avatar);
+  const more = $('#team-members-more');
+  more.classList.toggle('hidden', !roster?.nextCursor);
+  more.disabled = fetching;
+}
+
+function loadTeamMemberRoster({append = false, force = false} = {}) {
+  if (!teamMembersVisible() || !hasTeamConnection()) return Promise.resolve();
+  const epoch = team.epoch;
+  if (!force && teamMemberRosterRequest?.roster.epoch === epoch) return teamMemberRosterRequest.result;
+  const previous = currentTeamMemberRoster();
+  if (append && !previous?.nextCursor) return Promise.resolve();
+  const roster = append ? previous : {epoch, members:new Map()};
+  roster.error = '';
+  teamMemberRoster = roster;
+  const request = teamMemberRosterRequest = {roster};
+  const teamId = roster.teamId || team.info?.team.id || null;
+  const current = () => teamMembersVisible() && currentTeamMemberRoster() === roster && teamMemberRosterRequest === request;
+  renderTeamMemberRoster();
+  request.result = api('team_list_members', {teamId, cursor:append ? roster.nextCursor : null}).then(data => {
+    if (!current()) return;
+    if (!data?.teamId || !Array.isArray(data.members) || (teamId && data.teamId !== teamId))
+      throw Error('无法读取当前团队的成员。');
+    Object.assign(roster, {teamId:data.teamId, selfId:data.selfId, selfRole:data.selfRole,
+      supported:data.supported !== false, nextCursor:data.nextCursor});
+    for (const member of data.members) roster.members.set(member.id, member);
+  }).catch(failure => {
+    if (current()) roster.error = String(failure?.message || failure);
+  }).finally(() => {
+    const visible = current();
+    if (teamMemberRosterRequest === request) teamMemberRosterRequest = undefined;
+    if (visible) renderTeamMemberRoster();
+  });
+  return request.result;
+}
+
+$('#team-members-more').addEventListener('click', () => loadTeamMemberRoster({append:true}));
+teamMembersList.addEventListener('click', event => {
+  const roster = currentTeamMemberRoster();
+  const id = event.target.closest('[data-team-role-member]')?.dataset.teamRoleMember;
+  const member = roster?.members.get(id);
+  if (!member || roster.selfRole !== 'admin' || member.id === roster.selfId || teamMemberRoleDialog.open) return;
+  const role = member.role === 'admin' ? 'member' : 'admin';
+  teamMemberRoleDraft = {roster, id, role, busy:false};
+  $('#team-member-role-description').textContent = `将「${member.name}」的角色改为${teamRoleLabels[role]}？`;
+  $('#team-member-role-status').textContent = '';
+  openDialog('#team-member-role-dialog');
+});
+teamMemberRoleDialog.addEventListener('cancel', event => {
+  if (teamMemberRoleDraft?.busy) event.preventDefault();
+});
+teamMemberRoleDialog.addEventListener('close', () => { teamMemberRoleDraft = null; });
+$('#team-member-role-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const draft = teamMemberRoleDraft;
+  if (!draft || draft.busy || draft.roster !== currentTeamMemberRoster()) return;
+  const current = () => teamMemberRoleDialog.open && teamMemberRoleDraft === draft &&
+    draft.roster === currentTeamMemberRoster();
+  const status = $('#team-member-role-status');
+  const buttons = teamMemberRoleDialog.querySelectorAll('button');
+  draft.busy = true;
+  buttons.forEach(button => { button.disabled = true; });
+  status.textContent = '';
+  try {
+    const {roster,id,role} = draft;
+    const member = await api('team_set_member_role', {teamId:roster.teamId, memberId:id, role});
+    if (!current()) return;
+    if (member?.id !== id || member.role !== role) throw Error('无法确认角色更新。');
+    roster.members.set(id, member);
+    teamMemberRoleDialog.close();
+    renderTeamMemberRoster();
+    teamMembersList.querySelector(`[data-team-role-member="${CSS.escape(id)}"]`)?.focus();
+    toast('成员角色已更新');
+  } catch (failure) {
+    if (current()) status.textContent = String(failure?.message || failure);
+  } finally {
+    draft.busy = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+});
 
 function currentProfile(draft) {
-  return profileDialog.open && draft === profileDraft && team.active && draft.epoch === team.epoch;
+  return profileDialog.open && draft === profileDraft && hasTeamConnection() && draft.epoch === team.epoch;
 }
 
 function renderProfile() {
@@ -4428,11 +4569,18 @@ function renderProfile() {
 }
 
 async function showTeamProfile() {
-  if (!native || !team.active || profileDialog.open) return;
+  if (!native || !hasTeamConnection() || profileDialog.open) return;
   closeTopTools(true);
-  const draft = {epoch:team.epoch, avatarUrl:null, avatarAction:'keep', ready:false, busy:false};
+  const ownMember = knownOwnTeamMember();
+  const roster = currentTeamMemberRoster();
+  const ownRole = $('#team-profile-role');
+  const role = teamRoleLabels[roster?.selfRole || ownMember?.role];
+  ownRole.textContent = role || '';
+  ownRole.hidden = !role;
+  const draft = {epoch:team.epoch, memberId:roster?.selfId || ownMember?.id,
+    avatarUrl:null, avatarAction:'keep', ready:false, busy:false};
   profileDraft = draft;
-  profileName.value = team.info.member.name;
+  profileName.value = ownMember?.name || '';
   profileStatus.textContent = '正在读取资料…';
   renderProfile();
   openDialog('#team-profile-dialog');
@@ -4451,6 +4599,7 @@ async function showTeamProfile() {
 }
 
 $('#team-profile-option').addEventListener('click', showTeamProfile);
+$('#team-edit-profile').addEventListener('click', showTeamProfile);
 $('#online-members').addEventListener('click', event => { if (event.target.closest('[data-team-profile]')) showTeamProfile(); });
 profileDialog.addEventListener('close', () => { profileDraft = null; });
 profileName.addEventListener('input', () => {
@@ -4493,9 +4642,13 @@ $('#team-profile-form').addEventListener('submit', async event => {
     const result = await api('team_save_profile', {name, avatarAction:draft.avatarAction,
       avatarUrl:draft.avatarAction === 'replace' ? draft.avatarUrl : null});
     if (!currentProfile(draft)) return;
-    team.info.member.name = result.name;
+    const member = knownOwnTeamMember();
+    if (member) member.name = result.name;
+    if (draft.memberId) teamAvatars.delete(draft.memberId);
     profileDialog.close();
     toast('团队资料已保存');
+    void loadTeamMemberRoster({force:true});
+    if (usingFileTeamSettings()) return await refreshFileTeamControls();
     if (team.presencePending) await team.presencePending.catch(() => {});
     if (team.epoch === draft.epoch) await refreshTeamPresence();
   } catch (failure) {
@@ -4546,6 +4699,7 @@ function openTeamDialog() {
   teamSetupMode = 'join';
   renderTeamSettings();
   openDialog('#team-dialog');
+  void loadTeamMemberRoster();
   if (usingFileTeamSettings()) {
     renderTeamPresence([],false);
     void refreshFileTeamControls({forceThumbnailSettings:true});
@@ -4554,7 +4708,11 @@ function openTeamDialog() {
   readHostedTeam();
 }
 $('#team-dialog').addEventListener('close', () => {
-  if (!$('#team-dialog').open) teamThumbnailUsageRequest = null;
+  if ($('#team-dialog').open) return;
+  teamThumbnailUsageRequest = null;
+  teamMemberRosterRequest = undefined;
+  teamMemberRoster = undefined;
+  teamMemberAvatarObserver.disconnect();
 });
 $('#team-folder-settings').addEventListener('click', () => {
   closeTopTools(true);
@@ -4620,6 +4778,7 @@ function readConfiguredTeamStatus() {
   request.result = api('team_status').then(saved => {
     if (team.epoch !== epoch || team.active) return;
     team.configured = Boolean(saved?.configured);
+    $('#team-profile-option').classList.toggle('hidden', !team.configured);
     const known = fileTeamThumbnailCacheSettings?.data;
     const identityChanged = known && ((saved?.teamId && saved.teamId !== known.team.id) ||
       (saved?.memberId && saved.memberId !== known.member.id));
@@ -4787,6 +4946,7 @@ function renderTeamSettings() {
   $('#team-disconnect').disabled = nasTeamBusy || hostedTeamBusy;
   $('#team-connect-form').classList.toggle('hidden', !joining || connected);
   $('#team-manage').classList.toggle('hidden', fileTeam || !joining || !team.active);
+  teamMembersSection.classList.toggle('hidden', !joining || !hasTeamConnection());
   $('#team-thumbnail-cache-settings').classList.toggle('hidden', !joining || !connected);
   $('#team-nas-setup').classList.toggle('hidden', !nas);
   $('#team-nas-export').disabled = nasTeamBusy || !hostedTeam;
@@ -5154,8 +5314,9 @@ $('#team-refresh').addEventListener('click', async event => {
   const button = event.currentTarget;
   button.disabled = true;
   try {
-    if (usingFileTeamSettings()) await refreshFileTeamControls({forceThumbnailSettings:true});
-    else await Promise.all([refreshCurrentWorkspace(), teamAssetMessages.refresh()]);
+    const roster = loadTeamMemberRoster();
+    if (usingFileTeamSettings()) await Promise.all([roster, refreshFileTeamControls({forceThumbnailSettings:true})]);
+    else await Promise.all([roster, refreshCurrentWorkspace(), teamAssetMessages.refresh()]);
   }
   finally { button.disabled = false; }
 });
@@ -5179,6 +5340,7 @@ function acceptTeamSettings(data) {
   fileTeamOrganizer.reset();
   fileMaterialFavorites?.reset();
   renderTeamSettings();
+  void loadTeamMemberRoster();
   void readFileTeamThumbnailCacheSettings({force:true});
   void refreshFileTeamControls();
 }
@@ -5220,6 +5382,7 @@ $('#team-join-mode').addEventListener('click', () => {
   teamSetupMode = 'join';
   $('#team-dialog-status').textContent = '';
   renderTeamSettings();
+  void loadTeamMemberRoster();
   void refreshFileTeamControls();
 });
 $('#team-create-mode').addEventListener('click', () => {
@@ -7097,6 +7260,7 @@ if (nativeDragOut) {
     readThumbnail:readMaterialFavoriteThumbnail,
     openEntry:openMaterialFavorite,
     removeFavorite:entry => fileTeamOrganizer.setFavorite(entry.path,false),
+    onContextMenu:showMaterialFavoriteContextMenu,
     onBack:() => fileMaterialToolbar?.setFavorites(false),
     onCount:count => fileMaterialToolbar?.setFavoriteCount(count),
     onSelectionChange() {
@@ -8418,6 +8582,48 @@ async function openMaterialFavorite(entry) {
   if (!result?.count) throw Error('找不到收藏的文件，请检查共享文件夹是否可访问。');
   fileMaterialToolbar.setFavorites(false);
   return true;
+}
+
+async function showMaterialFavoriteContextMenu(entry,position,stillCurrent) {
+  const {path,name} = entry;
+  const video = isFileMaterialVideo(entry);
+  const items = [];
+  const actions = new Map();
+  const separator = {separator:true};
+  function add(id,label,run) {
+    items.push({id,label,disabled:!run});
+    if (run) actions.set(id,run);
+  }
+  async function copyText(text,message) {
+    await copyWorkspaceText(text);
+    toast(message);
+  }
+  const open = video ? () => openMaterialFavorite(entry) : () => invoke('open_local_file',{path});
+  add('open',video ? '在素材工作区播放' : '打开',path ? open : null);
+  if (path) {
+    add('open-with','打开方式…',() => openExplorerFileWith(path));
+    add('locate-asset','在素材工作区查看',() => browseFolderAssets({path,selectedPath:path}));
+    items.push(separator);
+    add('cut','剪切',() => invoke('local_explorer_clipboard',{action:'cut',path}));
+    add('copy','复制',() => invoke('local_explorer_clipboard',{action:'copy',path}));
+    add('copy-path','复制路径',() => copyText(path,'路径已复制。'));
+    const children = explorerPathFormats.map(([format,label]) => {
+      const id = 'copy-path:' + format;
+      actions.set(id,() => copyText(formatExplorerPaths([path],format),'路径已复制。'));
+      return {id,label};
+    });
+    items.push({id:'copy-path-formats',label:'复制路径为',children});
+  }
+  add('copy-names',path ? '复制原文件名' : '复制素材名称',
+    () => copyText(path?.split(/[\\/]/).at(-1) || name,'名称已复制。'));
+  if (path) {
+    items.push(separator);
+    add('reveal','在资源管理器中显示',() => invoke('reveal_local_file',{path}));
+    add('properties','属性',() => invoke('local_explorer_file_action',{action:'properties',path}));
+    if (entry.shared) add('unfavorite','取消收藏',() => fileTeamOrganizer.setFavorite(path,false));
+  }
+  const action = await explorerContextMenu({...position,items});
+  if (stillCurrent() && !fileWorkspace.hidden) await actions.get(action)?.();
 }
 
 const explorerMeshFormats = new Set(['obj','fbx','stl','ply','glb','gltf']);

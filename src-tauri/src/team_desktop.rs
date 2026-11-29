@@ -129,6 +129,27 @@ pub struct TeamMemberAvatar {
     avatar_url: Option<String>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRosterMember {
+    #[serde(flatten)]
+    member: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar_revision: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamMembersPage {
+    team_id: String,
+    self_id: String,
+    self_role: String,
+    members: Vec<TeamRosterMember>,
+    next_cursor: Option<String>,
+    #[serde(skip_deserializing)]
+    supported: bool,
+}
+
 #[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum AvatarAction {
@@ -247,6 +268,18 @@ impl Workspace {
         Ok(ActiveConnection {
             config,
             identity: ConnectionIdentity::new(&cached.team, &cached.member),
+            generation: self.connection_generation,
+        })
+    }
+
+    fn configured_connection(&self) -> Result<ActiveConnection, String> {
+        Ok(ActiveConnection {
+            config: self.prefs.connection.clone().ok_or("请先连接团队")?,
+            identity: self
+                .prefs
+                .connection_identity
+                .clone()
+                .ok_or("请先确认当前团队连接")?,
             generation: self.connection_generation,
         })
     }
@@ -1554,6 +1587,23 @@ impl Desktop {
         self.data.lock().unwrap().active_connection()
     }
 
+    fn configured_connection(&self) -> Result<ActiveConnection, String> {
+        self.data.lock().unwrap().configured_connection()
+    }
+
+    async fn verify_configured_connection(
+        &self,
+        active: &ActiveConnection,
+    ) -> Result<TeamServiceInfo, String> {
+        let info: TeamServiceInfo = self
+            .request(&active.config, Method::GET, "/v1/info", None)
+            .await?;
+        if info.identity != active.identity || self.configured_connection()? != *active {
+            return Err("团队连接已切换，请重新打开团队设置".into());
+        }
+        Ok(info)
+    }
+
     async fn profile_request<T: serde::de::DeserializeOwned>(
         &self,
         active: &ActiveConnection,
@@ -1581,7 +1631,7 @@ impl Desktop {
             }
             data.extend_from_slice(&chunk);
         }
-        if self.active_connection()? != *active {
+        if self.configured_connection()? != *active {
             return Err("团队连接已切换，请重新打开个人资料".into());
         }
         if !status.is_success() {
@@ -1595,7 +1645,7 @@ impl Desktop {
     }
 
     async fn profile(&self) -> Result<TeamProfile, String> {
-        let active = self.active_connection()?;
+        let active = self.configured_connection()?;
         let profile: TeamProfile = self
             .profile_request(&active, Method::GET, "/v1/profile", None)
             .await?;
@@ -1624,30 +1674,35 @@ impl Desktop {
         )
         .map_err(|error| error.to_string())?;
         let _operation = self.begin_storage_operation()?;
-        let active = self.active_connection()?;
-        let identity: ConnectionIdentity = self
-            .request(&active.config, Method::GET, "/v1/info", None)
-            .await?;
-        if identity != active.identity || self.active_connection()? != active {
-            return Err("团队连接已切换，请重新打开个人资料".into());
-        }
+        let active = self.configured_connection()?;
+        self.verify_configured_connection(&active).await?;
         let profile: TeamProfile = self
             .profile_request(&active, Method::PATCH, "/v1/profile", Some(payload))
             .await?;
         profile.validate()?;
         let mut data = self.data.lock().unwrap();
-        if data.active_connection()? != active {
+        if data.configured_connection()? != active {
             return Err("团队连接已切换，请重新打开个人资料".into());
         }
         if let Some(cached) = &mut data.cache {
             cached.member.name.clone_from(&profile.name);
         }
+        if let Some(settings) = data
+            .prefs
+            .synced_thumbnail_settings
+            .as_mut()
+            .filter(|settings| settings.identity == active.identity)
+        {
+            settings.member_name.clone_from(&profile.name);
+            let _ = self.save(&data.prefs);
+        }
+        data.thumbnail_settings_checked = None;
         Ok(profile)
     }
 
     async fn member_avatar(&self, member_id: &str) -> Result<TeamMemberAvatar, String> {
         let member = Uuid::parse_str(member_id).map_err(|_| "团队成员编号无效")?;
-        let active = self.active_connection()?;
+        let active = self.configured_connection()?;
         let route = format!("/v1/members/{member}/avatar");
         let avatar: TeamMemberAvatar = self
             .profile_request(&active, Method::GET, &route, None)
@@ -1656,6 +1711,103 @@ impl Desktop {
             validate_profile_avatar(url)?;
         }
         Ok(avatar)
+    }
+
+    async fn members(
+        &self,
+        team_id: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<TeamMembersPage, String> {
+        let active = self.configured_connection()?;
+        if team_id.is_some_and(|id| id != active.identity.team_id) {
+            return Err("团队连接已切换，请重新打开团队设置".into());
+        }
+        let route = match cursor {
+            Some(cursor) => {
+                let id = Uuid::parse_str(cursor).map_err(|_| "团队成员列表游标无效")?;
+                format!("/v1/members?cursor={id}")
+            }
+            None => "/v1/members".to_owned(),
+        };
+        let request = self.authenticated_request(&active.config, Method::GET, &route, None);
+        let response = Self::send(request).await?;
+        if matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            let info = self.verify_configured_connection(&active).await?;
+            let role = info.role.unwrap_or_else(|| "member".into());
+            return Ok(TeamMembersPage {
+                team_id: info.identity.team_id,
+                self_id: info.identity.member_id.clone(),
+                self_role: role.clone(),
+                members: vec![TeamRosterMember {
+                    member: Member {
+                        id: info.identity.member_id,
+                        name: info.member_name.unwrap_or_else(|| "团队成员".into()),
+                        role,
+                    },
+                    avatar_revision: None,
+                }],
+                next_cursor: None,
+                supported: false,
+            });
+        }
+        let mut page: TeamMembersPage = Self::decode_response(response).await?;
+        if page.team_id != active.identity.team_id
+            || page.self_id != active.identity.member_id
+            || self.configured_connection()? != active
+        {
+            return Err("团队连接已切换，请重新打开团队设置".into());
+        }
+        page.supported = true;
+        Ok(page)
+    }
+
+    async fn set_member_role(
+        &self,
+        team_id: &str,
+        member_id: &str,
+        role: &str,
+    ) -> Result<TeamRosterMember, String> {
+        let member_id = Uuid::parse_str(member_id)
+            .map_err(|_| "团队成员编号无效")?
+            .to_string();
+        if !matches!(role, "admin" | "member") {
+            return Err("团队成员角色无效".into());
+        }
+        let _operation = self.begin_storage_operation()?;
+        let active = self.configured_connection()?;
+        if team_id != active.identity.team_id {
+            return Err("团队连接已切换，请重新打开团队设置".into());
+        }
+        self.verify_configured_connection(&active).await?;
+        let payload = serde_json::to_vec(&json!({"teamId":team_id,"role":role}))
+            .map_err(|error| error.to_string())?;
+        let route = format!("/v1/members/{member_id}/role");
+        let result: TeamRosterMember = self
+            .request(&active.config, Method::PATCH, &route, Some(payload))
+            .await?;
+        let mut data = self.data.lock().unwrap();
+        if data.configured_connection()? != active || result.member.id != member_id {
+            return Err("团队连接已切换，请重新打开团队设置".into());
+        }
+        if member_id == active.identity.member_id {
+            if let Some(cached) = &mut data.cache {
+                cached.member.role.clone_from(&result.member.role);
+            }
+            if let Some(settings) = data
+                .prefs
+                .synced_thumbnail_settings
+                .as_mut()
+                .filter(|settings| settings.identity == active.identity)
+            {
+                settings.role.clone_from(&result.member.role);
+                let _ = self.save(&data.prefs);
+            }
+            data.thumbnail_settings_checked = None;
+        }
+        Ok(result)
     }
 
     async fn create_folder(
@@ -2075,20 +2227,8 @@ pub fn team_status(state: tauri::State<'_, Desktop>) -> Value {
     }
 }
 
-fn file_thumbnail_connection(data: &Workspace) -> Result<ActiveConnection, String> {
-    Ok(ActiveConnection {
-        config: data.prefs.connection.clone().ok_or("请先连接团队")?,
-        identity: data
-            .prefs
-            .connection_identity
-            .clone()
-            .ok_or("请先确认当前团队连接")?,
-        generation: data.connection_generation,
-    })
-}
-
 fn file_thumbnail_cache_view(data: &Workspace) -> Result<Value, String> {
-    let active = file_thumbnail_connection(data)?;
+    let active = data.configured_connection()?;
     let identity = &active.identity;
     let cached = data
         .cache
@@ -2171,7 +2311,7 @@ pub async fn team_thumbnail_cache_usage(
     let (connection, namespaces) = {
         let data = state.data.lock().unwrap();
         let connection = if file_workspace {
-            file_thumbnail_connection(&data)?
+            data.configured_connection()?
         } else {
             data.active_connection()?
         };
@@ -2199,7 +2339,7 @@ pub async fn team_thumbnail_cache_usage(
     .map_err(|error| error.to_string())?;
     let data = state.data.lock().unwrap();
     let current = if file_workspace {
-        file_thumbnail_connection(&data)?
+        data.configured_connection()?
     } else {
         data.active_connection()?
     };
@@ -2239,6 +2379,25 @@ pub async fn team_online_members(
 #[tauri::command]
 pub async fn team_get_profile(state: tauri::State<'_, Desktop>) -> Result<TeamProfile, String> {
     state.profile().await
+}
+
+#[tauri::command]
+pub async fn team_list_members(
+    state: tauri::State<'_, Desktop>,
+    team_id: Option<String>,
+    cursor: Option<String>,
+) -> Result<TeamMembersPage, String> {
+    state.members(team_id.as_deref(), cursor.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn team_set_member_role(
+    state: tauri::State<'_, Desktop>,
+    team_id: String,
+    member_id: String,
+    role: String,
+) -> Result<TeamRosterMember, String> {
+    state.set_member_role(&team_id, &member_id, &role).await
 }
 
 #[derive(Deserialize)]
@@ -2595,7 +2754,7 @@ pub async fn team_set_thumbnail_cache_root(
     let (active, shared) = {
         let data = state.data.lock().unwrap();
         let active = if file_workspace {
-            file_thumbnail_connection(&data)?
+            data.configured_connection()?
         } else {
             data.active_connection()?
         };
@@ -2618,7 +2777,7 @@ pub async fn team_set_thumbnail_cache_root(
     if shared {
         {
             let data = state.data.lock().unwrap();
-            if file_thumbnail_connection(&data)? != active {
+            if data.configured_connection()? != active {
                 return Err("团队工作空间已切换，请重新打开设置".into());
             }
         }
@@ -2636,7 +2795,7 @@ pub async fn team_set_thumbnail_cache_root(
             return Err("团队服务返回了不同的缓存路径，请同步后核对".into());
         }
         let mut data = state.data.lock().unwrap();
-        if file_thumbnail_connection(&data)? != active {
+        if data.configured_connection()? != active {
             return Err("团队工作空间已切换，请重新打开设置".into());
         }
         let cached = data.cache.as_ref().filter(|cached| cached.identity() == active.identity);
@@ -2671,7 +2830,7 @@ pub async fn team_set_thumbnail_cache_root(
     }
     let mut data = state.data.lock().unwrap();
     let current = if file_workspace {
-        file_thumbnail_connection(&data)?
+        data.configured_connection()?
     } else {
         data.active_connection()?
     };
@@ -2704,7 +2863,7 @@ pub fn team_trust_thumbnail_cache_root(
     let mut data = state.data.lock().unwrap();
     let file_workspace = file_workspace.unwrap_or_default();
     let active = if file_workspace {
-        file_thumbnail_connection(&data)?
+        data.configured_connection()?
     } else {
         data.active_connection()?
     };
@@ -3370,6 +3529,13 @@ mod tests {
                 .is_err());
             assert_eq!(server_profile.lock().unwrap()["name"], "新昵称");
             same_team.store(true, Ordering::Release);
+            desktop.data.lock().unwrap().cache = None;
+            assert_eq!(desktop.profile().await.unwrap().name, "新昵称");
+            assert!(desktop.member_avatar(&member).await.unwrap().avatar_url.is_some());
+            let legacy_members = desktop.members(Some("team"), None).await.unwrap();
+            assert!(!legacy_members.supported);
+            assert_eq!(legacy_members.self_id, member);
+            assert_eq!(legacy_members.members[0].member.id, member);
             assert!(desktop
                 .save_profile("新昵称".into(), AvatarAction::Remove, None)
                 .await

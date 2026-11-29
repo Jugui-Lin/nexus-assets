@@ -33,7 +33,7 @@ function dragSummary(count,entries) {
   return [counts,size].filter(Boolean).join(' · ');
 }
 
-export function initExplorerFileDrop({root, explorer, transfer, report, pinAssetFolders, pinTeamFolders, dragOut, waitForExit}) {
+export function initExplorerFileDrop({root, explorer, getAdditionalDragSource, transfer, report, pinAssetFolders, pinTeamFolders, dragOut, waitForExit}) {
   const hint = root.querySelector('[data-explorer-drop-hint]');
   const pinBar = root.querySelector('.local-explorer-pin-bar');
   const pinItems = pinBar.querySelector('[data-explorer-pins]');
@@ -205,11 +205,12 @@ export function initExplorerFileDrop({root, explorer, transfer, report, pinAsset
 
   function startPreview(source) {
     const icon = source.element.querySelector('.local-explorer-folder-preview');
-    const preview = icon?.getClientRects().length ? icon :
-      source.assetPinsOnly ? source.element : source.element.querySelector('.local-explorer-entry');
+    const preview = source.preview || (icon?.getClientRects().length ? icon :
+      source.assetPinsOnly ? source.element : source.element.querySelector('.local-explorer-entry'));
     if (!preview) return;
     const copy = preview.cloneNode(true);
     copy.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+    copy.querySelector('.video-hover-preview')?.remove();
     ghost.replaceChildren(copy);
     ghost.hidden = false;
   }
@@ -245,7 +246,7 @@ export function initExplorerFileDrop({root, explorer, transfer, report, pinAsset
   root.addEventListener('pointerdown', event => {
     if (event.button !== 0 || event.pointerType === 'touch' || gesture || busy || outgoing ||
         document.querySelector('dialog[open]') || explorer.useAlternateMenu?.(event)) return;
-    const source = explorer.getDragSource(event.target);
+    const source = getAdditionalDragSource?.(event.target) || explorer.getDragSource(event.target);
     if (source?.paths.length) gesture = {source,pointer:event.pointerId,x:event.clientX,y:event.clientY};
   });
   root.addEventListener('dragstart', event => {

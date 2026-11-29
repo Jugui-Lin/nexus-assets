@@ -6,11 +6,18 @@ pub(crate) struct LocalExplorerMenuResult {
     command_invoked: bool,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct MenuAnchor {
+    x: i32,
+    y: i32,
+}
+
 #[tauri::command]
 pub(crate) async fn show_local_explorer_context_menu(
     window: tauri::Window,
     directory_path: String,
     selected_paths: Vec<String>,
+    anchor: Option<MenuAnchor>,
     view: Option<String>,
     sort_by: Option<String>,
     descending: Option<bool>,
@@ -18,9 +25,15 @@ pub(crate) async fn show_local_explorer_context_menu(
 ) -> Result<LocalExplorerMenuResult, String> {
     #[cfg(windows)]
     {
-        use std::time::Duration;
+        use std::{path::Path, time::Duration};
 
-        let Some(pointer) = windows_menu::MenuPointer::read() else {
+        if selected_paths.len() > crate::local_explorer::MAX_ENTRIES
+            || crate::local_explorer::validate_file_path(Path::new(&directory_path)).is_err()
+        {
+            return Ok(LocalExplorerMenuResult::default());
+        }
+
+        let Some(mut pointer) = windows_menu::MenuPointer::read() else {
             return Ok(LocalExplorerMenuResult::default());
         };
         let directory = directory_path.clone();
@@ -32,7 +45,8 @@ pub(crate) async fn show_local_explorer_context_menu(
                     cancelled,
                 ))
             })
-            .await?;
+            .await
+            .unwrap_or_default();
         let Some(target) = target else {
             return Ok(LocalExplorerMenuResult::default());
         };
@@ -50,6 +64,7 @@ pub(crate) async fn show_local_explorer_context_menu(
                     .hwnd()
                     .map_err(|error| error.to_string())
                     .and_then(|hwnd| {
+                        pointer.align_to(hwnd, anchor);
                         windows_menu::show(hwnd, &directory_path, pointer, target, layout)
                     });
                 let _ = send.send(result);
@@ -64,6 +79,7 @@ pub(crate) async fn show_local_explorer_context_menu(
             window,
             directory_path,
             selected_paths,
+            anchor.map(|anchor| (anchor.x, anchor.y)),
             view,
             sort_by,
             descending,
@@ -75,7 +91,7 @@ pub(crate) async fn show_local_explorer_context_menu(
 
 #[cfg(windows)]
 mod windows_menu {
-    use super::LocalExplorerMenuResult;
+    use super::{LocalExplorerMenuResult, MenuAnchor};
     use std::{
         os::windows::ffi::OsStrExt,
         path::Path,
@@ -86,6 +102,7 @@ mod windows_menu {
         core::{w, Interface, PCSTR, PCWSTR},
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+            Graphics::Gdi::ClientToScreen,
             System::Com::{
                 CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED,
             },
@@ -121,7 +138,7 @@ mod windows_menu {
     impl ShellId {
         fn from_path(path: &str) -> Option<Self> {
             let path = Path::new(path);
-            crate::folder_browser::validate_directory(path).ok()?;
+            crate::local_explorer::validate_file_path(path).ok()?;
             let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
             if name.contains(&0) {
                 return None;
@@ -196,6 +213,15 @@ mod windows_menu {
                 shift: unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0,
                 control: unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0,
             })
+        }
+
+        pub(super) fn align_to(&mut self, window: HWND, anchor: Option<MenuAnchor>) {
+            if let Some(MenuAnchor { x, y }) = anchor {
+                let mut at = POINT { x, y };
+                if unsafe { ClientToScreen(window, &mut at) }.as_bool() {
+                    self.at = at;
+                }
+            }
         }
     }
 

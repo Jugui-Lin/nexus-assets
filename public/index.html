@@ -1532,6 +1532,7 @@
     </div>
     <label class="field-label" for="team-profile-name">团队昵称</label>
     <input id="team-profile-name" class="text-field" type="text" maxlength="400" required autocomplete="nickname">
+    <p id="team-profile-role" class="team-storage-help" hidden></p>
     <p id="team-profile-status" class="workspace-search-error" role="status"></p>
     <div class="modal-footer"><button type="button" class="button subtle close-modal">取消</button><button id="team-profile-save" type="submit" class="button primary" disabled>保存</button></div>
   </form>
@@ -1614,6 +1615,15 @@
       <div class="team-workspace-actions"><button id="team-publish-save" class="button primary">扫描并发布</button></div>
     </form>
   </section>
+  <section id="team-members-settings" class="team-form hidden" aria-labelledby="team-members-title">
+    <div class="team-library-heading">
+      <h3 id="team-members-title">团队成员</h3>
+      <button id="team-edit-profile" type="button" class="button subtle" aria-haspopup="dialog" aria-controls="team-profile-dialog">编辑我的资料</button>
+    </div>
+    <p id="team-members-status" class="team-dialog-status" role="status"></p>
+    <ul id="team-members-list"></ul>
+    <button id="team-members-more" type="button" class="text-button hidden">显示更多成员</button>
+  </section>
   <section id="team-thumbnail-cache-settings" class="team-form team-thumbnail-storage hidden" aria-labelledby="team-thumbnail-storage-title">
     <h3 id="team-thumbnail-storage-title">团队共享缩略图缓存</h3>
     <p id="team-thumbnail-cache-help" class="team-storage-help"></p>
@@ -1637,6 +1647,14 @@
     <button id="team-folder-list-cache-settings" type="button" class="text-button" aria-haspopup="dialog" aria-controls="thumbnail-dialog">管理文件列表缓存</button>
   </section>
   <p id="team-dialog-status" class="team-dialog-status" role="status"></p>
+</dialog>
+<dialog id="team-member-role-dialog" class="modal compact-dialog" aria-labelledby="team-member-role-title" aria-describedby="team-member-role-description">
+  <form id="team-member-role-form">
+    <div class="modal-header"><h2 id="team-member-role-title">更改成员角色</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <p id="team-member-role-description" class="modal-description"></p>
+    <p id="team-member-role-status" class="team-dialog-status" role="status"></p>
+    <div class="modal-footer"><button type="button" class="button subtle close-modal">取消</button><button type="submit" class="button primary">确认更改</button></div>
+  </form>
 </dialog>
 <dialog id="team-unlink-dialog" class="modal compact-dialog" aria-labelledby="team-unlink-title" aria-describedby="team-unlink-description">
   <form id="team-unlink-form">

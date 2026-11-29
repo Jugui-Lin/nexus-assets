@@ -552,7 +552,7 @@ function visibleEntryDetails(scroller,tbody,entryDetails,isActive,applyDetails) 
 }
 
 export function initLocalExplorer({
-  root,tabBar,browse,open,reveal,contextMenu,computer,driveDetails,thumbnail,columns,
+  root,tabBar,browse,open,openWith,reveal,contextMenu,systemContextMenu,computer,driveDetails,thumbnail,columns,
   folderThumbnail,sequenceThumbnail,fileIcon,entryDetails,hoverDetails,selectAllEntries,clipboard,pasteConflicts,fileAction,onOpenAssetLibrary,onOpenFiles,treeChildren,
   onBrowseAssets,onAddToAssets,onOpenAssetDetails,onSelectionChange,onFolderNavigation,onQuickPreview,onDetachTab,onInspectRenderSequence,onCompareExrChannels,
   onOpenMaterialVideo,onCompareMaterialVideos,
@@ -3641,6 +3641,9 @@ export function initLocalExplorer({
     }
     switch (action) {
       case 'open': return openEntry(entry);
+      case 'open-with':
+        if (entry?.path && !entry.isDirectory && openWith) return performFileAction(openWith,entry.path);
+        break;
       case 'open-system-video': return openEntry(entry,{external:true});
       case 'compare-material-videos': {
         const videos = getSelectedEntries();
@@ -3807,6 +3810,7 @@ export function initLocalExplorer({
     if (entry) {
       const materialVideo = materialFolderView && onOpenMaterialVideo && isFileMaterialVideo(entry);
       tools.push(row('open',materialVideo ? '在素材工作区播放' : '打开','Enter',!materialVideo && !entry.isDirectory && !open));
+      if (openWith && path && !entry.isDirectory) tools.push(row('open-with','打开方式…'));
       if (materialVideo && open) tools.push(row('open-system-video','在系统播放器中打开'));
       if (entry.isDirectory) tools.push(row('open-tab','在新标签页打开',undefined,tabs.length >= tabLimit));
       tools.push(row('select-name',entry.isDirectory ? '选择文件夹名称' : '选择文件名'));
@@ -3884,19 +3888,39 @@ export function initLocalExplorer({
       explorerPathFormats.map(([format,label]) => row('copy-path:' + format,label))};
   }
 
-  async function showContextMenu(entry,position = {}) {
+  async function showSystemFolderMenu(path,paths,anchor,position,stillCurrent) {
+    const parent = pinParent(path);
+    const directoryPath = parent && parent !== networkLocation ? parent : path;
+    const bounds = position.x == null ? anchor.getBoundingClientRect() : null;
+    const scale = owner.defaultView.devicePixelRatio || 1;
+    const result = await systemContextMenu({directoryPath,selectedPaths:paths,...(bounds && {anchor:{
+      x:Math.round(bounds.left * scale),y:Math.round(bounds.bottom * scale),
+    }})});
+    if (result?.commandInvoked && stillCurrent()) {
+      if (isDriveView(tab.snapshot)) refresh({afterFileChange:true});
+      else refreshAfterTransfer({directoryPath:path,paths,effect:'move'});
+    }
+    return result?.shown === true;
+  }
+
+  async function showContextMenu(entry,position = {},systemAnchor) {
     if (!contextMenu || !tab.snapshot || tab.request || tab.fileAction || menuOpen) return;
     const item = tab;
     const current = item.snapshot;
     if (!entry || !tab.selection.has(pathKey(entry.path))) selectEntry(entry);
     const revision = item.selectionRevision;
     const stillSelected = () => item === tab && current === tab.snapshot && isActive() && item.selectionRevision === revision;
-    const entries = entry && !entry.isDirectory && current.directory ? getSelectedEntries() : [];
-    const ratingTarget = entries.length && assetRating?.lookup(entries);
-    const compareTarget = assetComparison?.lookup(entries);
-    const items = contextItems(entry,current,ratingTarget,compareTarget);
     menuOpen = true;
     try {
+      if (systemContextMenu && systemAnchor && entry?.isDirectory) {
+        systemAnchor.focus({preventScroll:true});
+        const paths = getSelectedEntries().map(selected => selected.path);
+        if (await showSystemFolderMenu(entry.path,paths,systemAnchor,position,stillSelected) || !stillSelected()) return;
+      }
+      const entries = entry && !entry.isDirectory && current.directory ? getSelectedEntries() : [];
+      const ratingTarget = entries.length && assetRating?.lookup(entries);
+      const compareTarget = assetComparison?.lookup(entries);
+      const items = contextItems(entry,current,ratingTarget,compareTarget);
       const action = await contextMenu({...position,items});
       if (!action || item !== tab || current !== tab.snapshot || !isActive()) return;
       const rating = /^asset-rating-([0-5])$/.exec(action);
@@ -4011,6 +4035,38 @@ export function initLocalExplorer({
   function pinParent(path) {
     const parent = pathLocations(path).at(-2)?.path || '';
     return /^(?:\\\\\?\\UNC\\|\\\\)[^\\/]+$/i.test(parent) ? networkLocation : parent;
+  }
+
+  function sidebarFolderMenuAnchor(target) {
+    return systemContextMenu && placesHost.contains(target)
+      ? target.closest('.local-explorer-place[data-explorer-drop-path]:not([data-explorer-pin-path])') : null;
+  }
+
+  async function showSidebarFolderMenu(anchor,position = {}) {
+    if (!isActive() || menuOpen || tab.request || tab.fileAction) return;
+    const item = tab;
+    const path = anchor.dataset.explorerDropPath;
+    const stillCurrent = () => item === tab && isActive() && !item.request && !item.fileAction && anchor.isConnected;
+    anchor.focus({preventScroll:true});
+    menuOpen = true;
+    try {
+      if (await showSystemFolderMenu(path,[path],anchor,position,stillCurrent) || !stillCurrent() || !contextMenu) return;
+      const action = await contextMenu({...position,items:[
+        {id:'open',label:'打开'},
+        {id:'copy-path',label:'复制路径'},
+        ...(reveal ? [{id:'reveal',label:'在资源管理器中显示'}] : []),
+        ...(fileAction ? [{id:'properties',label:'属性'}] : []),
+      ]});
+      if (!stillCurrent()) return;
+      if (action === 'open') void navigate(path,{focusList:true,revealTree:false});
+      if (action === 'copy-path') void performFileAction(copy,path,'路径已复制。');
+      if (action === 'reveal') void performFileAction(target => reveal({path:target}),path);
+      if (action === 'properties') void performFileAction(target => fileAction({action,path:target}),path);
+    } catch (failure) {
+      if (stillCurrent()) report(item,String(failure?.message || failure),true);
+    } finally {
+      menuOpen = false;
+    }
   }
 
   async function showPinMenu(anchor,position) {
@@ -4186,11 +4242,14 @@ export function initLocalExplorer({
   },{passive:false});
   pinButton.addEventListener('click',() => togglePin(tabPath(tab)));
   for (const host of [pinRail,placesHost]) host?.addEventListener('contextmenu',event => {
-    const anchor = event.target.closest('[data-explorer-pin-path]');
-    if (!anchor && host !== pinRail) return;
+    const pin = event.target.closest('[data-explorer-pin-path]');
+    const folder = sidebarFolderMenuAnchor(event.target);
+    if (!pin && !folder && host !== pinRail) return;
     event.preventDefault();
     event.stopPropagation();
-    if (anchor) void showPinMenu(anchor,{x:event.clientX,y:event.clientY});
+    const position = {x:event.clientX,y:event.clientY};
+    if (pin) void showPinMenu(pin,position);
+    else if (folder) void showSidebarFolderMenu(folder,position);
   });
   for (const button of viewButtons) button.addEventListener('click',() => {
     setView(button.dataset.explorerView,button.dataset.explorerIconSize);
@@ -4642,7 +4701,11 @@ export function initLocalExplorer({
     if (group) {
       group.focus({preventScroll:true});
       void showGroupNamesMenu(group.dataset.explorerGroupToggle,position);
-    } else void showContextMenu(clickedEntry(event.target),position);
+    } else {
+      const entry = clickedEntry(event.target);
+      const anchor = entry?.isDirectory && itemButton(event.target.closest('[data-entry-index]'));
+      void showContextMenu(entry,position,anchor);
+    }
   });
 
   let typeahead;
@@ -4749,10 +4812,15 @@ export function initLocalExplorer({
       event.preventDefault();
       event.stopPropagation();
       const pin = event.target.closest('[data-explorer-pin-path]');
+      const folder = sidebarFolderMenuAnchor(event.target);
       const group = event.target.closest('[data-explorer-group-toggle]');
       if (pin) void showPinMenu(pin);
+      else if (folder) void showSidebarFolderMenu(folder);
       else if (group) void showGroupNamesMenu(group.dataset.explorerGroupToggle);
-      else if (!columnLayout?.openHeaderMenu(event.target)) void showContextMenu(selected);
+      else if (!columnLayout?.openHeaderMenu(event.target)) {
+        const anchor = selected?.isDirectory && (focused ? itemButton(event.target.closest('[data-entry-index]')) : selectedControl());
+        void showContextMenu(selected,{},anchor);
+      }
       return;
     }
     const binding = explorerShortcutAction(event,prefs.shortcutBindings);
