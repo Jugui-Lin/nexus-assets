@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -8,6 +8,13 @@ pub(crate) enum ClipboardAction {
     Paste,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClipboardPasteOutcome {
+    affected_source_paths: Vec<String>,
+    error: Option<String>,
+}
+
 #[tauri::command]
 pub(crate) async fn local_explorer_clipboard(
     window: tauri::Window,
@@ -15,7 +22,7 @@ pub(crate) async fn local_explorer_clipboard(
     path: String,
     paths: Option<Vec<String>>,
     sequence: Option<u32>,
-) -> Result<(), String> {
+) -> Result<Option<ClipboardPasteOutcome>, String> {
     #[cfg(windows)]
     {
         use crate::local_explorer_drop::{local_explorer_drop_files, DropEffect};
@@ -30,7 +37,8 @@ pub(crate) async fn local_explorer_clipboard(
                     )
                 })
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())??;
+                Ok(None)
             }
             ClipboardAction::Paste => {
                 let (paths, moved, current_sequence) =
@@ -45,14 +53,19 @@ pub(crate) async fn local_explorer_clipboard(
                 } else {
                     DropEffect::Copy
                 };
-                local_explorer_drop_files(window, paths, path, effect).await?;
-                if moved {
+                let affected_source_paths = if moved { paths.clone() } else { Vec::new() };
+                let result = local_explorer_drop_files(window, paths, path, effect).await;
+                if moved && result.is_ok() {
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         windows_clipboard::clear_if_unchanged(owner, current_sequence);
                     })
                     .await;
                 }
-                Ok(())
+                // Windows can finish some operations before an error or cancellation.
+                Ok(Some(ClipboardPasteOutcome {
+                    affected_source_paths,
+                    error: result.err(),
+                }))
             }
         }
     }

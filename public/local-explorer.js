@@ -28,6 +28,7 @@ const pinKey = 'nexus-file-workspace-pins-v1';
 const sidebarPinKey = 'nexus-file-workspace-sidebar-pins-v1';
 const tabSessionKey = 'nexus-file-workspace-tab-session-v1';
 const pendingShellPathKey = 'nexus-file-shell-pending-v1';
+const subfolderDepthKey = 'nexus-file-workspace-subfolder-depth-v1';
 const networkLocation = 'nexus:network';
 const treeWorkers = 2;
 const treeRetryDelays = [180,450,900];
@@ -39,10 +40,20 @@ const materialThumbnailSizes = {small:192,medium:256,large:384,'extra-large':512
 const defaultMaterialDisplay = {view:'masonry',iconSize:'medium',fit:'contain'};
 const materialPageDistance = 480;
 const materialPageWindow = 5;
+const cancelledSystemMenu = Symbol('cancelled system menu');
 const listViews = ['details','grid','list','tiles','content'];
 const sortFields = ['name','date','type','size','created'];
 const searchScopes = ['folder','library','both'];
 let tabSequence = 0;
+
+function subfolderDepth(value) {
+  const depth = Number(value);
+  return Number.isInteger(depth) && depth >= 1 && depth <= 3 ? depth : undefined;
+}
+
+function sameSubfolderScope(scope, include, depth) {
+  return Boolean(scope?.materialSubfolders) === include && scope?.materialSubfolderDepth === depth;
+}
 const defaultPreferences = {startLocation:'computer',showFrequent:true,showHidden:false,showThumbnails:true,
   showStatus:true,showExtensions:true,showNavigation:true,openMode:'double',compact:false,
   startMode:'new',startupPaths:[],showToolbar:true,showBookmarks:true,openBookmarkInNewTab:false,
@@ -568,7 +579,7 @@ function visibleEntryDetails(scroller,tbody,entryDetails,isActive,applyDetails) 
 }
 
 export function initLocalExplorer({
-  root,tabBar,browse,open,openWith,reveal,contextMenu,systemContextMenu,computer,driveDetails,thumbnail,columns,
+  root,tabBar,browse,open,openWith,reveal,contextMenu,systemContextMenu,cancelSystemContextMenu,computer,driveDetails,thumbnail,columns,
   folderThumbnail,sequenceThumbnail,fileIcon,entryDetails,hoverDetails,selectAllEntries,clipboard,pasteConflicts,fileAction,onOpenAssetLibrary,onOpenFiles,treeChildren,
   onBrowseAssets,onAddToAssets,onOpenAssetDetails,onSelectionChange,onFolderNavigation,onQuickPreview,onDetachTab,onInspectRenderSequence,onCompareExrChannels,
   onExportRenderSequence,onOpenMaterialVideo,onCompareMaterialVideos,
@@ -589,6 +600,7 @@ export function initLocalExplorer({
       setMaterialFolderView:(_active,moveContent) => moveContent?.(),setMaterialFormats:() => false,applyMaterialSort:() => false,
       setMaterialSelectionFilter:() => false,setMaterialDisplay:() => false,
       getMaterialIncludeSubfolders:() => false,canMaterialIncludeSubfolders:() => false,setMaterialIncludeSubfolders:() => false,
+      getMaterialSubfolderDepth:() => undefined,setMaterialSubfolderDepth:() => false,
       focusDirectorySearch:() => false,setDirectorySearch:() => false,selectVisibleMaterialRows:() => false,
       getMaterialSort:() => ({sortBy:'name',descending:false}),
       getMaterialDisplay:() => ({view:defaultMaterialDisplay.view,size:defaultMaterialDisplay.iconSize,fit:defaultMaterialDisplay.fit}),
@@ -702,6 +714,7 @@ export function initLocalExplorer({
   const favoriteRequests = new Set();
   let searchTimer;
   let menuOpen = false;
+  let pendingSystemMenu;
   let wheelDelta = 0;
   let lastWheelTime = 0;
   let marqueeGesture;
@@ -710,6 +723,8 @@ export function initLocalExplorer({
   let transferRevision = 0;
   let materialFolderView = null;
   let materialIncludeSubfolders = false;
+  let materialSubfolderDepth;
+  try { materialSubfolderDepth = subfolderDepth(storage.getItem(subfolderDepthKey)); } catch {}
   let materialFormats;
   let materialSelectionFilter;
   const materialFacetsChanged = new EventTarget();
@@ -788,6 +803,7 @@ export function initLocalExplorer({
   const canIncludeSubfolders = directory => Boolean(materialFolderView && directory &&
     directory !== networkLocation && !/^(?:\\\\\?\\UNC\\|\\\\)[^\\/]+[\\/]?$/i.test(directory));
   const materialSubfoldersFor = directory => materialIncludeSubfolders && canIncludeSubfolders(directory);
+  const materialDepthFor = directory => materialSubfoldersFor(directory) ? materialSubfolderDepth : undefined;
   function getMaterialScopeState() {
     const {snapshot,request} = tab;
     return {
@@ -819,6 +835,22 @@ export function initLocalExplorer({
     if (tag === 'button') node.type = 'button';
     return node;
   };
+  const menuProgress = element('div','local-explorer-context-progress','正在加载系统菜单… 按 Esc 取消');
+  menuProgress.setAttribute('role','status');
+  menuProgress.hidden = true;
+  root.append(menuProgress);
+  owner.addEventListener('keydown',event => {
+    if (event.key !== 'Escape' || event.isComposing || !pendingSystemMenu) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pendingSystemMenu.cancel();
+  },true);
+  owner.addEventListener('pointerdown',() => pendingSystemMenu?.cancel(),true);
+  owner.defaultView.addEventListener('blur',() => {
+    if (pendingSystemMenu) pendingSystemMenu.focusLost = true;
+    menuProgress.hidden = true;
+  });
+  owner.defaultView.addEventListener('resize',() => pendingSystemMenu?.cancel());
   const clearEntryHover = initEntryHover({root,scroller,tbody,element,entryAt:clickedEntry,hoverDetails,
     showHidden:() => prefs.showHidden,
     canShow:() => isActive() && !table.hidden && !tab.request && !tab.fileAction && !menuOpen &&
@@ -2028,7 +2060,8 @@ export function initLocalExplorer({
           ...(current.projectFilter && {projectFilter:current.projectFilter}),
           ...(current.formats && {formats:current.formats}),
           ...(current.materialFilter && {materialFilter:current.materialFilter}),
-          ...(current.materialSubfolders && {materialSubfolders:true}),
+          ...(current.materialSubfolders && {materialSubfolders:true,
+            ...(current.materialSubfolderDepth != null && {materialSubfolderDepth:current.materialSubfolderDepth})}),
           ...(current.materialFromTeamIndex && {materialFromTeamIndex:true}),
           ...(prefs.showHidden && {showHidden:true})});
         if (!Array.isArray(listing?.entries)) throw Error('无法选择此目录的项目。');
@@ -2339,7 +2372,8 @@ export function initLocalExplorer({
     const {entries,offset,listingOrderKey,projectFilter} = tab.snapshot;
     directoryPositions.delete(key);
     directoryPositions.set(key,{offset,listingOrderKey,projectFilter,formats:tab.snapshot.formats,materialFilter:tab.snapshot.materialFilter,
-      materialSubfolders:tab.snapshot.materialSubfolders,scrollTop:scroller.scrollTop,anchor:visibleRowAnchor(entries)});
+      materialSubfolders:tab.snapshot.materialSubfolders,materialSubfolderDepth:tab.snapshot.materialSubfolderDepth,
+      scrollTop:scroller.scrollTop,anchor:visibleRowAnchor(entries)});
     if (directoryPositions.size > historyLimit) directoryPositions.delete(directoryPositions.keys().next().value);
   }
 
@@ -2452,6 +2486,7 @@ export function initLocalExplorer({
     const materialFilter = materialFilterFor(destination);
     const materialFacets = Boolean(materialFolderView && destination && destination !== networkLocation);
     const materialSubfolders = materialSubfoldersFor(destination);
+    const depth = materialDepthFor(destination);
     materialCacheOnly ||= materialFacets && !materialSubfolders && !force && !staleRevision && !locate &&
       !item.snapshot?.materialSubfolders && item.snapshot?.materialFromTeamIndex &&
       destinationKey === pathKey(item.snapshot?.directory);
@@ -2461,13 +2496,13 @@ export function initLocalExplorer({
     const positionFor = (path,order) => {
       const saved = canRemember(path) && directoryPositions.get(treePathKey(path));
       return saved && saved.listingOrderKey === order && saved.projectFilter === projectFilter && saved.formats === formats &&
-        saved.materialFilter === materialFilter && Boolean(saved.materialSubfolders) === materialSubfolders ? saved : null;
+        saved.materialFilter === materialFilter && sameSubfolderScope(saved,materialSubfolders,depth) ? saved : null;
     };
     let rememberedPath = locate?.lead || (canRemember(destination) ? directorySelections.get(destination) : undefined);
     force ||= Boolean(staleRevision);
     const {sortBy,descending,groupBy} = orderFor(item,destination);
     const request = {destination,offset,force,materialCacheOnly,query,staleRevision,sortBy,descending,groupBy,restored,locate,clearCatalog,revealTree,extendMaterial,
-      projectFilter,projectFilterBypass,rememberedPath,formats,materialFilter,materialFacets,materialSubfolders};
+      projectFilter,projectFilterBypass,rememberedPath,formats,materialFilter,materialFacets,materialSubfolders,materialSubfolderDepth:depth};
     if (item.request && Object.keys(request).every(key => item.request[key] === request[key])) return;
     if (destinationKey !== pathKey(item.snapshot?.directory)) cancelFrequentVisit();
     if (!revealTree) treeRevealKey = null;
@@ -2500,6 +2535,7 @@ export function initLocalExplorer({
             ...(materialFilter && {materialFilter}),
             ...(materialFacets && {materialFacets}),
             ...(materialSubfolders && {materialSubfolders}),
+            ...(depth != null && {materialSubfolderDepth:depth}),
             ...(locate && {locatePaths:locate.paths,...(locate.includeFiltered && {includeLocated:true})})});
         };
         const requestedOrder = orderFor(item,destination);
@@ -2524,7 +2560,7 @@ export function initLocalExplorer({
         const previous = item.snapshot;
         if (previous.listingOrderKey !== appliedOrder || previous.projectFilter !== projectFilter ||
             previous.formats !== formats || previous.materialFilter !== materialFilter ||
-            previous.materialSubfolders !== materialSubfolders) return false;
+            !sameSubfolderScope(previous,materialSubfolders,depth)) return false;
         item.snapshot = extendMaterialPage(previous,page,extendMaterial,offset);
         committed = true;
         render(previous,{revealTree:false,extendMaterial});
@@ -2541,7 +2577,7 @@ export function initLocalExplorer({
       if (newDirectory && item.selected && !isDriveView(previous))
         directorySelections.remember(previous?.directory,item.selected.path);
       const filterChanged = previous?.projectFilter !== projectFilter || previous?.formats !== formats ||
-        previous?.materialFilter !== materialFilter || Boolean(previous?.materialSubfolders) !== materialSubfolders;
+        previous?.materialFilter !== materialFilter || !sameSubfolderScope(previous,materialSubfolders,depth);
       if (newDirectory) item.collapsedDateGroups.clear();
       if (newDirectory || clearCatalog) item.catalogQuery = '';
       const newScope = newDirectory || item.query !== query;
@@ -2599,14 +2635,15 @@ export function initLocalExplorer({
       }
       const resultRule = projectFilters && projectFilters.resolve(result.directory);
       item.projectFilterBypass = resultRule?.id === projectFilterBypass ? projectFilterBypass : null;
-      item.snapshot = {...page,projectFilter,formats,materialFilter,materialFacets,materialSubfolders,dateGroups,listingOrderKey:appliedOrder,provisionalOrder:Boolean(appliedOrder && !places)};
+      item.snapshot = {...page,projectFilter,formats,materialFilter,materialFacets,materialSubfolders,materialSubfolderDepth:depth,
+        dateGroups,listingOrderKey:appliedOrder,provisionalOrder:Boolean(appliedOrder && !places)};
       committed = true;
       item.query = query;
       seedTreeListing(item.snapshot,query);
       if (!result.directory && !query && !places) listedDrives = result.entries;
       if (result.directory !== previous?.directory || result.offset !== previous?.offset ||
           appliedOrder !== previous?.listingOrderKey || previous?.formats !== formats ||
-          previous?.materialFilter !== materialFilter || Boolean(previous?.materialSubfolders) !== materialSubfolders) item.scrollTop = 0;
+          previous?.materialFilter !== materialFilter || !sameSubfolderScope(previous,materialSubfolders,depth)) item.scrollTop = 0;
       if (restored) item.scrollTop = restored.scrollTop;
       else if (position) item.scrollTop = position.scrollTop;
       remember(item,result.directory || '',index);
@@ -2632,8 +2669,10 @@ export function initLocalExplorer({
       if (isCurrent()) {
         locate?.onFailure?.();
         if (item === tab && materialFolderView && destinationKey === pathKey(item.snapshot?.directory) &&
-            materialSubfolders !== Boolean(item.snapshot?.materialSubfolders))
+            !sameSubfolderScope(item.snapshot,materialSubfolders,depth)) {
           materialIncludeSubfolders = Boolean(item.snapshot?.materialSubfolders);
+          if (materialIncludeSubfolders) saveMaterialSubfolderDepth(item.snapshot.materialSubfolderDepth);
+        }
         const message = String(failure?.message || failure || '无法读取这个位置。');
         report(item,message,true);
         if (entryDetails && recoveryButton && destinationKey && destinationKey === pathKey(item.snapshot?.directory) &&
@@ -3056,14 +3095,17 @@ export function initLocalExplorer({
     const components = path => pathLocations(path).slice(1);
     const locationOf = (parts,location) => parts.findIndex(part => key(part.path) === location);
     const files = paths.slice(0,sourceSelectionLimit).map(path => ({path,parts:components(path)}));
+    const currentDepth = materialDepthFor(current) ?? Infinity;
     const recursiveCurrent = currentKey && materialSubfoldersFor(current) && files.every(({parts}) => {
       const index = locationOf(parts,currentKey);
-      return index >= 0 && index < parts.length - 1;
+      const folderDepth = parts.length - index - 2;
+      return index >= 0 && folderDepth >= 0 && folderDepth <= currentDepth;
     });
     const destination = currentKey && (currentKey === key(directory) || recursiveCurrent) ? current : directory;
     const location = key(destination);
     if (!location) return false;
     const recursive = materialSubfoldersFor(destination);
+    const depth = materialDepthFor(destination) ?? Infinity;
     const separator = /^(?:[a-z]:|[\\/]{2})/i.test(destination) ? '\\' : '/';
     const prefix = destination.replace(/[\\/]+$/,'') + separator;
     const originals = new Map();
@@ -3071,7 +3113,8 @@ export function initLocalExplorer({
       const index = locationOf(parts,location);
       if (index < 0 || index === parts.length - 1) continue;
       const relative = parts.slice(index + 1).map(part => part.label);
-      if (relative.length === 1 || recursive) originals.set(key(path),prefix + relative.join(separator));
+      if (relative.length === 1 || recursive && relative.length - 1 <= depth)
+        originals.set(key(path),prefix + relative.join(separator));
     }
     const leadKey = key(lead);
     const primary = originals.get(leadKey);
@@ -3195,7 +3238,7 @@ export function initLocalExplorer({
     else reconcilePlaceListing(item);
   }
 
-  function refreshAfterTransfer({paths = [],directoryPath,effect}) {
+  function refreshAfterTransfer({paths = [],directoryPath,effect,failure}) {
     const affected = new Set([pathKey(directoryPath)]);
     if (effect === 'move') {
       for (const path of paths) affected.add(pathKey(pathLocations(path).at(-2)?.path));
@@ -3214,7 +3257,15 @@ export function initLocalExplorer({
         if (item.stalePaths.size > historyLimit) item.stalePaths.delete(item.stalePaths.keys().next().value);
       }
     }
-    refreshStaleTab(tab);
+    const item = tab;
+    const directory = item.snapshot?.directory;
+    if (failure?.item === item && failure.snapshot === item.snapshot &&
+        affected.has(pathKey(directory)) && isActive() && !item.request && !item.fileAction) {
+      // A partial Shell transfer still needs a reload. Keep its error visible afterward.
+      void navigate(directory,{index:item.index,offset:item.snapshot.offset,force:true}).then(refreshed => {
+        if (refreshed && item === tab && getCurrentDirectory() === directory) report(item,failure.message,true);
+      });
+    } else refreshStaleTab(item);
   }
 
   function unselectEditedPaths(item,paths) {
@@ -3337,13 +3388,28 @@ export function initLocalExplorer({
     if (currentOrder === listingOrderKey(orderFor(tab,directory)) && current.formats === formatsFor(directory) &&
         current.materialFilter === materialFilterFor(directory) &&
         (materialFolderView ? current.materialFacets : !tab.snapshot?.materialPages) &&
-        Boolean(current.materialSubfolders) === materialSubfoldersFor(directory)) return;
+        sameSubfolderScope(current,materialSubfoldersFor(directory),materialDepthFor(directory))) return;
     return navigate(directory,{query:tab.request?.query ?? tab.query,offset:0});
   }
 
   function setMaterialIncludeSubfolders(value) {
     if (!canIncludeSubfolders(getCurrentDirectory()) || materialIncludeSubfolders === Boolean(value)) return false;
     materialIncludeSubfolders = Boolean(value);
+    return true;
+  }
+
+  function saveMaterialSubfolderDepth(depth) {
+    materialSubfolderDepth = depth;
+    try {
+      if (depth == null) storage.removeItem(subfolderDepthKey);
+      else storage.setItem(subfolderDepthKey,String(depth));
+    } catch {}
+  }
+
+  function setMaterialSubfolderDepth(value) {
+    const depth = subfolderDepth(value);
+    if (!canIncludeSubfolders(getCurrentDirectory()) || depth === materialSubfolderDepth) return false;
+    saveMaterialSubfolderDepth(depth);
     return true;
   }
 
@@ -3632,13 +3698,19 @@ export function initLocalExplorer({
     const item = tab;
     const snapshot = tab.snapshot;
     const current = () => isActive() && item === tab && item.snapshot === snapshot && !catalogOnly();
-    let changed = false;
+    let transfer;
+    let failure;
     await performFileAction(async path => {
       const preview = await pasteConflicts?.preview({path});
       if (!current()) return;
       if (!preview?.signature || !preview.conflicts.length) {
-        await clipboard({action:'paste',path,...(preview?.sequence != null && {sequence:preview.sequence})});
-        changed = true;
+        const outcome = await clipboard({action:'paste',path,...(preview?.sequence != null && {sequence:preview.sequence})});
+        const paths = outcome?.affectedSourcePaths ?? [];
+        transfer = {paths,effect:paths.length ? 'move' : 'copy'};
+        if (outcome?.error) {
+          failure = {item,snapshot,message:outcome.error};
+          throw Error(outcome.error);
+        }
         return;
       }
       const result = await showExplorerPasteConflicts({panel,destination:path,preview,
@@ -3647,9 +3719,9 @@ export function initLocalExplorer({
           return pasteConflicts.apply({path,sequence:preview.sequence,signature:preview.signature,decisions});
         },
       });
-      changed = Boolean(result?.copied);
+      if (result?.copied) transfer = {effect:'copy'};
     },directoryPath);
-    if (changed) refreshAfterTransfer({directoryPath});
+    if (transfer) refreshAfterTransfer({directoryPath,...transfer,failure});
   }
 
   function applyAction(action,entry,current) {
@@ -3910,23 +3982,42 @@ export function initLocalExplorer({
       explorerPathFormats.map(([format,label]) => row('copy-path:' + format,label))};
   }
 
-  async function showSystemFolderMenu(path,paths,anchor,position,stillCurrent) {
+  async function requestSystemEntryMenu(path,paths,anchor,position,canRename) {
     const parent = pinParent(path);
     const directoryPath = parent && parent !== networkLocation ? parent : path;
     const bounds = position.x == null ? anchor.getBoundingClientRect() : null;
     const scale = owner.defaultView.devicePixelRatio || 1;
-    const result = await systemContextMenu({directoryPath,selectedPaths:paths,...(bounds && {anchor:{
-      x:Math.round(bounds.left * scale),y:Math.round(bounds.bottom * scale),
-    }})});
-    if (result?.action === 'open' && stillCurrent()) {
-      void navigate(path,{focusList:true,revealTree:false});
-      return true;
+    const requestId = owner.defaultView.crypto.randomUUID();
+    let dismiss;
+    const cancelled = new Promise(resolve => { dismiss = resolve; });
+    const pending = pendingSystemMenu = {cancel() {
+      if (pendingSystemMenu !== pending) return;
+      pendingSystemMenu = null;
+      menuProgress.hidden = true;
+      dismiss(cancelledSystemMenu);
+      if (cancelSystemContextMenu) void Promise.resolve().then(() => cancelSystemContextMenu(requestId)).catch(() => {});
+    }};
+    const progressTimer = owner.defaultView.setTimeout(() => {
+      if (pendingSystemMenu === pending && !pending.focusLost && isActive()) menuProgress.hidden = false;
+    },200);
+    try {
+      return await Promise.race([cancelled,systemContextMenu({requestId,directoryPath,selectedPaths:paths,
+        ...(canRename != null && {canRename}),anchor:{
+          x:Math.round((bounds?.left ?? position.x) * scale),
+          y:Math.round((bounds?.bottom ?? position.y) * scale),
+        }})]);
+    } finally {
+      owner.defaultView.clearTimeout(progressTimer);
+      if (pendingSystemMenu === pending) {
+        pendingSystemMenu = null;
+        menuProgress.hidden = true;
+      }
     }
-    if (result?.commandInvoked && stillCurrent()) {
-      if (isDriveView(tab.snapshot)) refresh({afterFileChange:true});
-      else refreshAfterTransfer({directoryPath:path,paths,effect:'move'});
-    }
-    return result?.shown === true;
+  }
+
+  function refreshAfterSystemMenu(directoryPath,paths) {
+    if (isDriveView(tab.snapshot)) refresh({afterFileChange:true});
+    else refreshAfterTransfer({directoryPath,paths,effect:'move'});
   }
 
   async function showContextMenu(entry,position = {},systemAnchor) {
@@ -3938,17 +4029,26 @@ export function initLocalExplorer({
     const stillSelected = () => item === tab && current === tab.snapshot && isActive() && item.selectionRevision === revision;
     menuOpen = true;
     try {
-      if (systemContextMenu && systemAnchor && entry?.isDirectory) {
+      if (systemContextMenu && systemAnchor && entry) {
         systemAnchor.focus({preventScroll:true});
         const paths = getSelectedEntries().map(selected => selected.path);
-        if (await showSystemFolderMenu(entry.path,paths,systemAnchor,position,stillSelected) || !stillSelected()) return;
+        const result = await requestSystemEntryMenu(entry.path,paths,systemAnchor,position,!isDriveView(current) && paths.length === 1);
+        if (result === cancelledSystemMenu || !stillSelected() || item.request || item.fileAction) return;
+        if (result?.commandInvoked) refreshAfterSystemMenu(current.directory,paths);
+        if (result?.shown && result.action !== 'nexus-actions') {
+          const {action} = result;
+          if (action === 'rename' && paths.length > 1) batchRename();
+          else if (['open','open-with','properties','rename','copy','cut','paste'].includes(action))
+            void applyAction(action,entry,current);
+          return;
+        }
       }
       const entries = entry && !entry.isDirectory && current.directory ? getSelectedEntries() : [];
       const ratingTarget = entries.length && assetRating?.lookup(entries);
       const compareTarget = assetComparison?.lookup(entries);
       const items = contextItems(entry,current,ratingTarget,compareTarget);
       const action = await contextMenu({...position,items});
-      if (!action || item !== tab || current !== tab.snapshot || !isActive()) return;
+      if (!action || !stillSelected() || item.request || item.fileAction) return;
       const rating = /^asset-rating-([0-5])$/.exec(action);
       if (rating) {
         if (ratingTarget && stillSelected()) void performFileAction(
@@ -3958,7 +4058,7 @@ export function initLocalExplorer({
           if (!scroller.contains(owner.activeElement)) focusContent();
           assetComparison.show(compareTarget,entries);
         }
-      } else if (action !== 'trash' || stillSelected()) void applyAction(action,entry,current);
+      } else void applyAction(action,entry,current);
     } catch (failure) {
       if (item.snapshot === current) report(item,String(failure?.message || failure),true);
     } finally {
@@ -4121,18 +4221,26 @@ export function initLocalExplorer({
     anchor.focus({preventScroll:true});
     menuOpen = true;
     try {
-      if (await showSystemFolderMenu(path,[path],anchor,position,stillCurrent) || !stillCurrent() || !contextMenu) return;
-      const action = await contextMenu({...position,items:[
-        {id:'open',label:'打开'},
-        {id:'copy-path',label:'复制路径'},
-        ...(reveal ? [{id:'reveal',label:'在资源管理器中显示'}] : []),
-        ...(fileAction ? [{id:'properties',label:'属性'}] : []),
-      ]});
+      const result = await requestSystemEntryMenu(path,[path],anchor,position);
+      if (result === cancelledSystemMenu || !stillCurrent()) return;
+      if (result?.commandInvoked) refreshAfterSystemMenu(path,[path]);
+      let action = result?.action;
+      if ((!result?.shown || action === 'nexus-actions') && contextMenu) {
+        action = await contextMenu({...position,items:[
+          {id:'open',label:'打开'},
+          {id:'copy-path',label:'复制路径'},
+          ...(reveal ? [{id:'reveal',label:'在资源管理器中显示'}] : []),
+          ...(fileAction ? [{id:'properties',label:'属性'}] : []),
+        ]});
+      }
       if (!stillCurrent()) return;
       if (action === 'open') void navigate(path,{focusList:true,revealTree:false});
       if (action === 'copy-path') void performFileAction(copy,path,'路径已复制。');
       if (action === 'reveal') void performFileAction(target => reveal({path:target}),path);
-      if (action === 'properties') void performFileAction(target => fileAction({action,path:target}),path);
+      if (action === 'properties' && fileAction) void performFileAction(target => fileAction({action,path:target}),path);
+      if ((action === 'copy' || action === 'cut') && clipboard)
+        void performFileAction(target => clipboard({action,path:target}),path);
+      if (action === 'paste') void paste(path);
     } catch (failure) {
       if (stillCurrent()) report(item,String(failure?.message || failure),true);
     } finally {
@@ -4693,9 +4801,10 @@ export function initLocalExplorer({
 
   function getDragSource(hit) {
     if (!isActive() || !hit || tab.request) return null;
-    const location = hit.closest('.local-explorer-sidebar [data-tree-control="location"][data-explorer-drop-path]');
+    const location = hit.closest('.local-explorer-sidebar :is([data-tree-control="location"],.local-explorer-place-frequent)[data-explorer-drop-path]');
     const kind = location?.closest('[data-tree-kind]')?.dataset.treeKind;
-    if ((kind === 'folder' || kind === 'drive') && root.querySelector('#file-asset-dock:not([hidden]):not([inert])')) {
+    if ((kind === 'folder' || kind === 'drive' || location?.classList.contains('local-explorer-place-frequent')) &&
+        root.querySelector('#file-asset-dock:not([hidden]):not([inert])')) {
       const {explorerDropPath:path,explorerDropLabel:name} = location.dataset;
       return {path,label:name,element:location,isDirectory:true,entries:[{path,name,isDirectory:true}],paths:[path],assetPinsOnly:true};
     }
@@ -4791,7 +4900,7 @@ export function initLocalExplorer({
       void showGroupNamesMenu(group.dataset.explorerGroupToggle,position);
     } else {
       const entry = clickedEntry(event.target);
-      const anchor = entry?.isDirectory && itemButton(event.target.closest('[data-entry-index]'));
+      const anchor = entry && itemButton(event.target.closest('[data-entry-index]'));
       void showContextMenu(entry,position,anchor);
     }
   });
@@ -4919,7 +5028,7 @@ export function initLocalExplorer({
       else if (folder) void showSidebarFolderMenu(folder);
       else if (group) void showGroupNamesMenu(group.dataset.explorerGroupToggle);
       else if (!columnLayout?.openHeaderMenu(event.target)) {
-        const anchor = selected?.isDirectory && (focused ? itemButton(event.target.closest('[data-entry-index]')) : selectedControl());
+        const anchor = selected && (focused ? itemButton(event.target.closest('[data-entry-index]')) : selectedControl());
         void showContextMenu(selected,{},anchor);
       }
       return;
@@ -4977,6 +5086,8 @@ export function initLocalExplorer({
     getMaterialIncludeSubfolders:() => materialSubfoldersFor(getCurrentDirectory()),
     canMaterialIncludeSubfolders:() => canIncludeSubfolders(getCurrentDirectory()),
     setMaterialIncludeSubfolders,
+    getMaterialSubfolderDepth:() => materialSubfolderDepth,
+    setMaterialSubfolderDepth,
     getTabIdentity,showTabIdentity,hasTabIdentity:(identity,path) => Boolean(tabWithIdentity(identity,path)),
     canDuplicateActive,duplicateActive,refreshAssetDetails,refreshPreviewCacheSettings,setMaterialFolderView,setMaterialFormats,applyMaterialSort,
     setMaterialSelectionFilter,setMaterialDisplay,focusDirectorySearch,setDirectorySearch,selectVisibleMaterialRows,

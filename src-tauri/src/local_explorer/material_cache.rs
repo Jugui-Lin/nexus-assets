@@ -1,5 +1,6 @@
 use super::{
-    locate_path_key, parse_address, Address, DirectorySnapshot, LocalFile, MATERIAL_MAX_ENTRIES,
+    locate_path_key, parse_address, Address, DirectorySnapshot, LocalFile, MaterialDepth,
+    MATERIAL_MAX_ENTRIES,
 };
 use crate::workspace_data::workspace_data_directory;
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,7 @@ fn read_listing(key: &Key, folder: &Path) -> Option<DirectorySnapshot> {
     }
     Some(DirectorySnapshot {
         entries: saved.entries,
+        material_depth: MaterialDepth::All,
         truncated: false,
         modified: None,
         created: Instant::now(),
@@ -244,7 +246,10 @@ impl WriteTicket {
         snapshot: &DirectorySnapshot,
         cancelled: &AtomicBool,
     ) -> Result<(), String> {
-        if snapshot.truncated || cancelled.load(Ordering::Acquire) {
+        if snapshot.material_depth != MaterialDepth::All
+            || snapshot.truncated
+            || cancelled.load(Ordering::Acquire)
+        {
             return Err("文件列表未完整读取".into());
         }
         let mut entries = Vec::with_capacity(snapshot.entries.len());
@@ -333,8 +338,8 @@ pub(super) fn usage(root: &Path, raw: &str, clear: bool) -> Result<u64, String> 
 #[cfg(test)]
 mod tests {
     use super::super::{
-        list_path, material_snapshot_page, rebuild_material_index, DirectoryCache, DirectoryScope,
-        ListingPage, MATERIAL_DIRECTORY_DEPTH,
+        list_path, material_snapshot_page, rebuild_material_index, DirectoryCache, ListingPage,
+        MATERIAL_DIRECTORY_DEPTH,
     };
     use super::*;
 
@@ -404,12 +409,34 @@ mod tests {
         assert_eq!(shallow.entries.len(), 2);
         assert_eq!(shallow.material_file_count, Some(1));
         assert_eq!(shallow.material_from_disk, Some(true));
+        let first_level = material_snapshot_page(
+            &share,
+            &snapshot,
+            &cancelled,
+            ListingPage {
+                material_depth: MaterialDepth::Through(1),
+                ..page
+            },
+        )
+        .unwrap();
+        assert_eq!(first_level.material_file_count, Some(1));
+        let second_level = material_snapshot_page(
+            &share,
+            &snapshot,
+            &cancelled,
+            ListingPage {
+                material_depth: MaterialDepth::Through(2),
+                ..page
+            },
+        )
+        .unwrap();
+        assert_eq!(second_level.material_file_count, Some(2));
         let nested = material_snapshot_page(
             &share,
             &snapshot,
             &cancelled,
             ListingPage {
-                material_subfolders: true,
+                material_depth: MaterialDepth::All,
                 query: Some("nested"),
                 ..page
             },
@@ -440,14 +467,10 @@ mod tests {
         fs::create_dir_all(share.join("child")).unwrap();
         fs::write(share.join("old.hdr"), b"old").unwrap();
         let cancelled = AtomicBool::new(false);
-        let scope = DirectoryScope {
-            material_subfolders: true,
-            ..DirectoryScope::default()
-        };
         let rebuild = || {
             rebuild_material_index(
                 &share,
-                scope,
+                false,
                 &write_ticket(&root, &share, false),
                 &cancelled,
             )
@@ -493,6 +516,7 @@ mod tests {
                     }
                 })
                 .collect(),
+            material_depth: MaterialDepth::All,
             truncated: false,
             modified: None,
             created: Instant::now(),
@@ -529,6 +553,7 @@ mod tests {
                 "old".into(),
                 share.join("old").to_str().unwrap().into(),
             )],
+            material_depth: MaterialDepth::All,
             truncated: false,
             modified: None,
             created: Instant::now(),
@@ -538,12 +563,16 @@ mod tests {
             .unwrap();
         let older = write_ticket(&root, &share, false);
         let newer = write_ticket(&root, &share, false);
-        let partial = DirectorySnapshot {
+        let mut partial = DirectorySnapshot {
             entries: Vec::new(),
+            material_depth: MaterialDepth::All,
             truncated: true,
             modified: None,
             created: Instant::now(),
         };
+        assert!(newer.save(&share, &partial, &cancelled).is_err());
+        partial.truncated = false;
+        partial.material_depth = MaterialDepth::Through(1);
         assert!(newer.save(&share, &partial, &cancelled).is_err());
         assert!(older.save(&share, &initial, &cancelled).is_err());
         assert_eq!(disk_snapshot(&root, &share, false).entries[0].name, "old");
@@ -562,7 +591,7 @@ mod tests {
             &DirectoryCache::default(),
             &cancelled,
             ListingPage {
-                material_subfolders: true,
+                material_depth: MaterialDepth::All,
                 material_cache_write: Some(&partial_refresh),
                 ..Default::default()
             },

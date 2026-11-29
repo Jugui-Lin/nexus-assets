@@ -1,5 +1,8 @@
 use serde::Deserialize;
 
+#[cfg(windows)]
+mod properties;
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum DropEffect {
@@ -96,10 +99,14 @@ pub(crate) async fn local_explorer_file_action(
                 return Err("选中的文件数量超出可处理范围".into());
             }
         }
+        let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+        if action == "properties" {
+            properties::show(owner, PathBuf::from(path)).await?;
+            return Ok(None);
+        }
         let permit = FILE_OPERATION
             .try_acquire()
             .map_err(|_| "请等当前文件操作完成")?;
-        let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
         let state = state.inner().clone();
         let pending = if action == "rename" {
             let source = PathBuf::from(&path);
@@ -156,11 +163,10 @@ mod windows_drop {
         collections::HashSet,
         ffi::OsStr,
         fs, io,
-        os::windows::ffi::OsStrExt,
         path::{Component, Path, PathBuf, Prefix},
     };
     use windows::{
-        core::{w, PCWSTR},
+        core::PCWSTR,
         Win32::{
             Foundation::HWND,
             Storage::FileSystem::GetDriveTypeW,
@@ -168,16 +174,11 @@ mod windows_drop {
                 CoCreateInstance, CoInitializeEx, CoUninitialize, IBindCtx, CLSCTX_INPROC_SERVER,
                 COINIT_APARTMENTTHREADED,
             },
-            UI::{
-                Shell::{
-                    FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem,
-                    SHCreateItemFromParsingName, SHQueryRecycleBinW, ShellExecuteExW,
-                    FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
-                    FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_NO_CONNECTED_ELEMENTS,
-                    SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC,
-                    SHELLEXECUTEINFOW, SHQUERYRBINFO,
-                },
-                WindowsAndMessaging::SW_SHOWNORMAL,
+            UI::Shell::{
+                FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem,
+                SHCreateItemFromParsingName, SHQueryRecycleBinW, FOFX_ADDUNDORECORD,
+                FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
+                FOF_NO_CONNECTED_ELEMENTS, SHQUERYRBINFO,
             },
         },
     };
@@ -249,10 +250,6 @@ mod windows_drop {
             }
         }
         Err("无法取得可用的文件夹名称".into())
-    }
-
-    fn wide_path(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain([0]).collect()
     }
 
     pub(super) fn rename_destination(path: &Path, name: &str) -> Result<PathBuf, String> {
@@ -514,26 +511,6 @@ mod windows_drop {
         perform_operations(&operation).map_err(|error| format!("无法移入回收站（{error}）"))
     }
 
-    fn show_properties(owner: HWND, path: &Path) -> Result<(), String> {
-        crate::local_explorer::validate_file_path(path)?;
-        fs::symlink_metadata(path)
-            .map_err(|error| format!("无法读取「{}」（{error}）", path.display()))?;
-        let _apartment = Apartment::initialize()
-            .map_err(|error| format!("无法打开 Windows 文件属性（{error}）"))?;
-        let path = wide_path(Path::new(&nexus_core::clean_path(path)));
-        let mut execute = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-            hwnd: owner,
-            lpVerb: w!("properties"),
-            lpFile: PCWSTR(path.as_ptr()),
-            nShow: SW_SHOWNORMAL.0,
-            ..Default::default()
-        };
-        unsafe { ShellExecuteExW(&mut execute) }
-            .map_err(|error| format!("无法打开 Windows 文件属性（{error}）"))
-    }
-
     pub(super) fn file_action(
         state: &crate::AppState,
         owner: isize,
@@ -552,9 +529,6 @@ mod windows_drop {
                 Ok((Some(result), catalog_rename))
             }
             "trash" => trash(owner, std::iter::once(path)).map(|()| (None, CatalogRename::None)),
-            "properties" => {
-                show_properties(HWND(owner as _), path).map(|()| (None, CatalogRename::None))
-            }
             _ => Err("不支持此文件操作".into()),
         }
     }

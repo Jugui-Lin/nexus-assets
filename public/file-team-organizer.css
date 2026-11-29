@@ -28,13 +28,13 @@
   font-size: .9em;
 }
 .file-team-list { display: grid; gap: 4px; margin-block: 6px 12px; }
-[data-file-team-pin-drop] {
+:is([data-file-team-pin-drop], #file-local-shortcuts) {
   padding: 4px;
   min-block-size: 36px;
   border: 1px dashed var(--line);
   border-radius: 5px;
 }
-[data-file-team-pin-drop][data-explorer-drop-active] { border-color: var(--accent); background: var(--accent-dark); }
+:is([data-file-team-pin-drop], #file-local-shortcuts)[data-explorer-drop-active] { border-color: var(--accent); background: var(--accent-dark); }
 .file-team-file-row { display: flex; gap: 4px; min-inline-size: 0; }
 .file-team-file-row > button:first-child { flex: 1; text-align: start; }
 .file-team-button { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1308,6 +1308,21 @@
   box-shadow: 0 7px 25px #0008;
 }
 
+.local-explorer-context-progress {
+  position: fixed;
+  z-index: 3;
+  inset-inline-end: 14px;
+  inset-block-end: 40px;
+  max-inline-size: calc(100vw - 28px);
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--card);
+  font-size: 12px;
+  pointer-events: none;
+}
+
 #file-workspace .local-explorer-context-menu button {
   display: grid;
   grid-template-columns: 15px minmax(0, 1fr) auto;

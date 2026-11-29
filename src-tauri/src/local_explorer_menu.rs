@@ -13,6 +13,8 @@ pub(crate) struct MenuAnchor {
 }
 
 #[cfg(windows)]
+mod cancellation;
+#[cfg(windows)]
 mod worker;
 #[cfg(windows)]
 pub(crate) use worker::{run as run_shell_menu_worker, SHELL_MENU_WORKER_ARG};
@@ -27,6 +29,8 @@ pub(crate) async fn show_local_explorer_context_menu(
     sort_by: Option<String>,
     descending: Option<bool>,
     group_by: Option<String>,
+    can_rename: Option<bool>,
+    request_id: Option<String>,
 ) -> Result<LocalExplorerMenuResult, String> {
     #[cfg(windows)]
     {
@@ -45,19 +49,37 @@ pub(crate) async fn show_local_explorer_context_menu(
         }) else {
             return Ok(LocalExplorerMenuResult::default());
         };
-        worker::show(worker::MenuRequest {
-            owner,
-            directory_path,
-            selected_paths,
-            pointer,
-            layout: windows_menu::MenuLayout {
-                view,
-                sort_by,
-                descending,
-                group_by,
+        let (reservation, cancel) = match request_id {
+            Some(id) => {
+                let Ok(id) = uuid::Uuid::parse_str(&id) else {
+                    return Ok(LocalExplorerMenuResult::default());
+                };
+                let Some((reservation, cancel)) = cancellation::reserve(window.label(), id) else {
+                    return Ok(LocalExplorerMenuResult::default());
+                };
+                (Some(reservation), Some(cancel))
+            }
+            None => (None, None),
+        };
+        let result = worker::show(
+            worker::MenuRequest {
+                owner,
+                directory_path,
+                selected_paths,
+                pointer,
+                can_rename: can_rename.unwrap_or_default(),
+                layout: windows_menu::MenuLayout {
+                    view,
+                    sort_by,
+                    descending,
+                    group_by,
+                },
             },
-        })
-        .await
+            cancel,
+        )
+        .await;
+        drop(reservation);
+        result
     }
 
     #[cfg(not(windows))]
@@ -71,9 +93,21 @@ pub(crate) async fn show_local_explorer_context_menu(
             sort_by,
             descending,
             group_by,
+            can_rename,
+            request_id,
         );
         Ok(LocalExplorerMenuResult::default())
     }
+}
+
+#[tauri::command]
+pub(crate) fn cancel_local_explorer_context_menu(window: tauri::Window, request_id: String) {
+    #[cfg(windows)]
+    if let Ok(id) = uuid::Uuid::parse_str(&request_id) {
+        cancellation::cancel(window.label(), id);
+    }
+    #[cfg(not(windows))]
+    let _ = (window, request_id);
 }
 
 #[cfg(windows)]
@@ -88,7 +122,10 @@ mod windows_menu {
         core::{w, Interface, PCSTR, PCWSTR, PSTR},
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-            Graphics::Gdi::ClientToScreen,
+            Graphics::Gdi::{
+                ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO,
+                MONITOR_DEFAULTTONEAREST,
+            },
             System::{
                 Com::{CoTaskMemFree, IBindCtx},
                 DataExchange::GetClipboardSequenceNumber,
@@ -100,15 +137,16 @@ mod windows_menu {
                     Common::ITEMIDLIST, DefSubclassProc, IContextMenu, IContextMenu2,
                     IContextMenu3, ILClone, ILFindLastID, ILIsEqual, ILRemoveLastID, IShellFolder,
                     RemoveWindowSubclass, SHBindToParent, SHGetDesktopFolder, SHParseDisplayName,
-                    SetWindowSubclass, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL,
+                    SetWindowSubclass, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL,
                     CMIC_MASK_CONTROL_DOWN, CMIC_MASK_PTINVOKE, CMIC_MASK_SHIFT_DOWN,
                     CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, GCS_VERBW, SEE_MASK_NOASYNC,
                     SEE_MASK_UNICODE,
                 },
                 WindowsAndMessaging::{
                     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetMenuItemCount,
-                    InsertMenuW, PostMessageW, TrackPopupMenuEx, HMENU, MF_BYPOSITION, MF_CHECKED,
-                    MF_POPUP, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL, TPM_RETURNCMD,
+                    InsertMenuW, PostMessageW, SetMenuInfo, TrackPopupMenuEx, HMENU, MENUINFO,
+                    MF_BYPOSITION, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+                    MIM_APPLYTOSUBMENUS, MIM_MAXHEIGHT, SW_SHOWNORMAL, TPM_RETURNCMD,
                     TPM_RIGHTBUTTON, TPM_WORKAREA, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM,
                     WM_MENUCHAR, WM_NULL,
                 },
@@ -154,19 +192,26 @@ mod windows_menu {
 
     pub(super) enum MenuTarget {
         Background(ShellId),
-        Selection(Vec<ShellId>),
+        Selection { ids: Vec<ShellId>, can_rename: bool },
     }
 
     impl MenuTarget {
-        pub(super) fn prepare(directory: &str, selection: &[String]) -> Option<Self> {
+        pub(super) fn prepare(
+            directory: &str,
+            selection: &[String],
+            allow_rename: bool,
+        ) -> Option<Self> {
             if selection.is_empty() {
                 ShellId::from_path(directory).map(Self::Background)
             } else {
+                let can_rename = allow_rename
+                    && selection.len() == 1
+                    && Path::new(&selection[0]).file_name().is_some();
                 selection
                     .iter()
                     .map(|path| ShellId::from_path(path))
                     .collect::<Option<Vec<_>>>()
-                    .map(Self::Selection)
+                    .map(|ids| Self::Selection { ids, can_rename })
             }
         }
     }
@@ -182,6 +227,10 @@ mod windows_menu {
     impl MenuPointer {
         pub(super) fn position(&self) -> (i32, i32) {
             (self.x, self.y)
+        }
+
+        pub(super) fn extended(&self) -> bool {
+            self.shift
         }
 
         pub(super) fn read() -> Option<Self> {
@@ -229,6 +278,31 @@ mod windows_menu {
 
         fn separator(&self) -> windows::core::Result<()> {
             unsafe { AppendMenuW(self.0, MF_SEPARATOR, 0, PCWSTR::null()) }
+        }
+
+        fn fit_work_area(&self, pointer: &MenuPointer) {
+            let point = POINT {
+                x: pointer.x,
+                y: pointer.y,
+            };
+            let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+                let height = info.rcWork.bottom.saturating_sub(info.rcWork.top);
+                if height > 0 {
+                    // Windows otherwise sizes scrolling menus to the full screen, including the taskbar.
+                    let menu = MENUINFO {
+                        cbSize: size_of::<MENUINFO>() as u32,
+                        fMask: MIM_MAXHEIGHT | MIM_APPLYTOSUBMENUS,
+                        cyMax: height as u32,
+                        ..Default::default()
+                    };
+                    let _ = unsafe { SetMenuInfo(self.0, &menu) };
+                }
+            }
         }
 
         fn submenu(
@@ -279,6 +353,7 @@ mod windows_menu {
         GroupNone,
         GroupDate,
         Refresh,
+        NexusActions,
     }
 
     impl MenuAction {
@@ -295,6 +370,7 @@ mod windows_menu {
                 "group-none",
                 "group-date",
                 "refresh",
+                "nexus-actions",
             ];
             let index = command.checked_sub(Self::ViewDetails as i32)?;
             NAMES.get(usize::try_from(index).ok()?).copied()
@@ -474,17 +550,38 @@ mod windows_menu {
         String::from_utf16(&text[..end]).ok()
     }
 
+    fn selection_action(verb: &str, count: usize) -> Option<&'static str> {
+        match (verb.to_ascii_lowercase().as_str(), count) {
+            ("open", 1) => Some("open"),
+            ("properties", 1) => Some("properties"),
+            ("openas" | "openwith", 1) => Some("open-with"),
+            ("rename", 1) => Some("rename"),
+            ("paste", 1) => Some("paste"),
+            ("cut", 1..) => Some("cut"),
+            ("copy", 1..) => Some("copy"),
+            _ => None,
+        }
+    }
+
+    pub(super) enum MenuStage {
+        Show,
+        Invoke,
+    }
+
     pub(super) fn show(
         window: HWND,
         directory_path: &str,
         pointer: MenuPointer,
         target: MenuTarget,
         layout: MenuLayout,
-        before_show: impl FnOnce() -> Result<bool, String>,
+        mut notify: impl FnMut(MenuStage) -> Result<bool, String>,
     ) -> Result<LocalExplorerMenuResult, String> {
         let (context, mut flags) = match &target {
             MenuTarget::Background(directory) => (folder_menu(window, directory), CMF_NORMAL),
-            MenuTarget::Selection(items) => (selection_menu(window, items), CMF_ITEMMENU),
+            MenuTarget::Selection { ids, can_rename } => (
+                selection_menu(window, ids),
+                CMF_ITEMMENU | if *can_rename { CMF_CANRENAME } else { 0 },
+            ),
         };
         let Some(context) = context else {
             return Ok(LocalExplorerMenuResult::default());
@@ -503,8 +600,14 @@ mod windows_menu {
         }
         if matches!(target, MenuTarget::Background(_)) {
             layout.populate(&popup).map_err(|error| error.to_string())?;
+        } else {
+            popup
+                .separator()
+                .and_then(|_| popup.choice(MenuAction::NexusActions, w!("Nexus 操作…"), false))
+                .map_err(|error| error.to_string())?;
         }
 
+        popup.fit_work_area(&pointer);
         let messages = context
             .cast::<IContextMenu3>()
             .map(MenuMessages::WithResult)
@@ -520,7 +623,7 @@ mod windows_menu {
         if messages.is_some() && subclass.is_none() {
             return Ok(LocalExplorerMenuResult::default());
         }
-        if !before_show()? {
+        if !notify(MenuStage::Show)? {
             return Ok(LocalExplorerMenuResult::default());
         }
         let command = unsafe {
@@ -540,17 +643,17 @@ mod windows_menu {
         if command_invoked {
             let verb = (command - FIRST_COMMAND) as usize;
             let canonical = canonical_verb(&context, verb);
-            if matches!(&target, MenuTarget::Selection(items) if items.len() == 1)
-                && canonical
-                    .as_deref()
-                    .is_some_and(|command| command.eq_ignore_ascii_case("open"))
+            if let (MenuTarget::Selection { ids, .. }, Some(verb)) = (&target, canonical.as_deref())
             {
-                return Ok(LocalExplorerMenuResult {
-                    shown: true,
-                    action: Some("open".into()),
-                    command_invoked: false,
-                });
+                if let Some(action) = selection_action(verb, ids.len()) {
+                    return Ok(LocalExplorerMenuResult {
+                        shown: true,
+                        action: Some(action.into()),
+                        command_invoked: false,
+                    });
+                }
             }
+            notify(MenuStage::Invoke)?;
             let directory: Vec<_> = Path::new(directory_path)
                 .as_os_str()
                 .encode_wide()
@@ -598,5 +701,34 @@ mod windows_menu {
             action: MenuAction::name(command).map(str::to_owned),
             command_invoked,
         })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn standard_selection_commands_return_to_nexus() {
+            for (verb, action) in [
+                ("OPEN", "open"),
+                ("properties", "properties"),
+                ("openas", "open-with"),
+                ("rename", "rename"),
+                ("paste", "paste"),
+                ("cut", "cut"),
+                ("copy", "copy"),
+            ] {
+                assert_eq!(selection_action(verb, 1), Some(action));
+            }
+            assert_eq!(selection_action("copy", 2), Some("copy"));
+            assert_eq!(selection_action("cut", 2), Some("cut"));
+            assert_eq!(selection_action("open", 2), None);
+            assert_eq!(selection_action("delete", 1), None);
+            assert_eq!(selection_action("copyaspath", 1), None);
+            assert_eq!(
+                MenuAction::name(MenuAction::NexusActions as i32),
+                Some("nexus-actions")
+            );
+        }
     }
 }

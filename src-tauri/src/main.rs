@@ -1370,6 +1370,7 @@ fn main() {
             local_explorer_drop::local_explorer_drop_files,
             local_explorer_drop::local_explorer_file_action,
             local_explorer_menu::show_local_explorer_context_menu,
+            local_explorer_menu::cancel_local_explorer_context_menu,
             indexed_file_move::move_indexed_local_files,
             indexed_file_move::indexed_file_move_recovery_status,
             indexed_file_move::recover_indexed_local_file_moves,

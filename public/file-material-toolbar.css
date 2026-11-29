@@ -56,7 +56,12 @@
 
 .file-material-toolbar [data-material-tool] > small:empty { display: none; }
 
-.file-material-subfolders {
+.file-material-subfolder-controls {
+  display: inline-flex;
+  align-items: center;
+}
+
+:is(.file-material-subfolders,.file-material-stack-sequences) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -67,14 +72,25 @@
   cursor: pointer;
 }
 
-.file-material-subfolders > input {
+:is(.file-material-subfolders,.file-material-stack-sequences) > input {
   margin: 0;
   accent-color: var(--accent);
 }
 
-.file-material-subfolders:has(> input:disabled) {
+:is(.file-material-subfolders,.file-material-stack-sequences):has(> input:disabled) {
   color: var(--muted);
   cursor: default;
+}
+
+.file-material-subfolder-depth {
+  min-block-size: 28px;
+  padding-inline: 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--panel);
+  font: inherit;
+  font-size: 12px;
 }
 
 .file-material-subfolders-status:not([hidden]) {

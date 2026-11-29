@@ -235,6 +235,7 @@ const localExplorer = initLocalExplorer({
   fileIcon:nativeDragOut ? args => invoke('local_explorer_file_icon',args) : undefined,
   contextMenu:explorerContextMenu,
   systemContextMenu:nativeDragOut ? args => invoke('show_local_explorer_context_menu',args) : undefined,
+  cancelSystemContextMenu:nativeDragOut ? requestId => invoke('cancel_local_explorer_context_menu',{requestId}) : undefined,
   fileAction:nativeDragOut ? args => invoke('local_explorer_file_action',args) : undefined,
   clipboard:nativeDragOut ? args => invoke('local_explorer_clipboard',args) : undefined,
   pasteConflicts:nativeDragOut ? {
@@ -3404,7 +3405,9 @@ initFolderSystemIntegration({api,enabled:nativeDragOut,closeMenu:() => closeTopT
 const filePreferences = initFileWorkspacePreferences({
   apply:preferences => {
     if (nativeDragOut) renderNewTabPreference(preferences.newTabAction);
-    return localExplorer.applyPreferences?.(preferences);
+    const result = localExplorer.applyPreferences?.(preferences);
+    fileMaterialToolbar?.stateChanged();
+    return result;
   },
   resetSidebar:() => fileSidebar?.reset(),
   clearFrequent:() => localExplorer.clearRecentFolders(),
@@ -7280,6 +7283,8 @@ if (nativeDragOut) {
     explorer:localExplorer,
     organizer:fileTeamOrganizer,
     favorites:fileMaterialFavorites,
+    getStackSequences:() => filePreferences.get().stackSequences,
+    setStackSequences:value => filePreferences.replace({stackSequences:value}),
     onFavoritesChange(visible) {
       fileWorkspaceContent.hidden = visible;
       fileMaterialVideo.refresh();

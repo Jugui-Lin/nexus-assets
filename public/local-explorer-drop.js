@@ -90,11 +90,11 @@ export function initExplorerFileDrop({root, explorer, getAdditionalDragSource, t
     if (root.hidden || busy || !hit) return null;
     const entries = dragged?.entries;
     const foldersOnly = entries?.length && entries.every(entry => entry.isDirectory);
-    const sharedPins = foldersOnly && pinTeamFolders &&
-      hit.closest('#file-asset-dock:not([hidden]):not([inert]) #file-team-shortcuts:not([hidden]) [data-team-drop-ready="true"]');
-    if (sharedPins) return {element:sharedPins,assetPins:entries,team:true};
-    const dock = hit.closest('#file-asset-dock:not([hidden]):not([inert])');
-    const assetPins = foldersOnly && pinAssetFolders && dock?.querySelector('#file-team-shortcuts:not([hidden]) #organize-shortcuts:not([hidden])');
+    const shortcuts = hit.closest('#file-asset-dock:not([hidden]):not([inert]) #file-team-shortcuts:not([hidden])');
+    const sharedPins = shortcuts && hit.closest('[data-file-team-pin-drop]');
+    if (sharedPins) return foldersOnly && pinTeamFolders && sharedPins.dataset.teamDropReady === 'true'
+      ? {element:sharedPins,assetPins:entries,team:true} : null;
+    const assetPins = foldersOnly && pinAssetFolders && shortcuts && hit.closest('#file-local-shortcuts');
     if (assetPins) return {element:assetPins,assetPins:entries};
     if (dragged?.assetPinsOnly) return null;
     const tabTarget = explorer.getFolderTabsDropTarget?.(hit);
@@ -146,7 +146,7 @@ export function initExplorerFileDrop({root, explorer, getAdditionalDragSource, t
     const summary = dragged ? draggedSummary : dragSummary(nativePaths.length);
     const volumeLabel = summary && target.path && explorer.getVolumeLabel?.(target.path);
     const description = target.openTabs ? '在新标签页打开文件夹' :
-      target.assetPins ? '固定到资产库快速访问' :
+      target.assetPins ? (target.team ? '固定到团队快速访问' : '固定到本机快速访问') :
       target.pins ? (target.sidebar ? '固定到左侧快速访问' : '固定到快速访问') :
       (target.effect === 'move' ? '移动到 ' : '复制到 ') + target.label;
     const text = [description,summary,volumeLabel && volumeLabel !== target.label && '目标卷 ' + volumeLabel]

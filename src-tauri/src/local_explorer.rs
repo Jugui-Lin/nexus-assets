@@ -159,11 +159,36 @@ struct ListingPage<'a> {
     locate_paths: Option<&'a [String]>,
     include_located: bool,
     show_hidden: bool,
-    material_subfolders: bool,
+    material_depth: MaterialDepth,
     material_from_disk: bool,
     material_from_team_index: bool,
     material_cache_only: bool,
     material_cache_write: Option<&'a material_cache::WriteTicket>,
+}
+
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
+enum MaterialDepth {
+    #[default]
+    Current,
+    Through(u8),
+    All,
+}
+
+impl MaterialDepth {
+    fn from_ipc(include_subfolders: Option<bool>, depth: Option<u8>) -> Result<Self, String> {
+        if !include_subfolders.unwrap_or_default() {
+            return Ok(Self::Current);
+        }
+        match depth {
+            None => Ok(Self::All),
+            Some(levels @ 1..=3) => Ok(Self::Through(levels)),
+            Some(_) => Err("子文件夹层级必须为 1 至 3".into()),
+        }
+    }
+
+    fn recursive(self) -> bool {
+        self != Self::Current
+    }
 }
 
 #[derive(Deserialize)]
@@ -417,6 +442,7 @@ pub(crate) fn visible_windows_entry(metadata: &fs::Metadata, show_hidden: bool) 
 
 struct DirectorySnapshot {
     entries: Vec<LocalFile>,
+    material_depth: MaterialDepth,
     truncated: bool,
     modified: Option<SystemTime>,
     created: Instant,
@@ -424,7 +450,7 @@ struct DirectorySnapshot {
 
 impl DirectorySnapshot {
     fn is_fresh(&self, scope: DirectoryScope) -> bool {
-        let ttl = if scope.material_subfolders && !self.truncated {
+        let ttl = if scope.material_depth.recursive() && !self.truncated {
             MATERIAL_DIRECTORY_TTL
         } else {
             DIRECTORY_TTL
@@ -442,14 +468,14 @@ struct DirectoryKey {
 #[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
 struct DirectoryScope {
     show_hidden: bool,
-    material_subfolders: bool,
+    material_depth: MaterialDepth,
 }
 
 impl DirectoryScope {
     fn immediate(show_hidden: bool) -> Self {
         Self {
             show_hidden,
-            material_subfolders: false,
+            material_depth: MaterialDepth::Current,
         }
     }
 }
@@ -473,7 +499,19 @@ impl DirectoryCache {
         let index = state
             .directories
             .iter()
-            .position(|(key, _)| key.path == path && key.scope == scope)?;
+            .position(|(key, _)| key.path == path && key.scope == scope)
+            .or_else(|| {
+                if !matches!(scope.material_depth, MaterialDepth::Through(_)) {
+                    return None;
+                }
+                let full_scope = DirectoryScope {
+                    material_depth: MaterialDepth::All,
+                    ..scope
+                };
+                state.directories.iter().position(|(key, snapshot)| {
+                    key.path == path && key.scope == full_scope && !snapshot.truncated
+                })
+            })?;
         let stored = state.directories.remove(index)?;
         let snapshot = Arc::clone(&stored.1);
         state.directories.push_back(stored);
@@ -486,7 +524,7 @@ impl DirectoryCache {
             let unchanged = |key: &DirectoryKey| {
                 let cached = PathBuf::from(locate_path_key(&key.path));
                 cached != path
-                    && (!key.scope.material_subfolders
+                    && (!key.scope.material_depth.recursive()
                         || !(path.starts_with(&cached) || cached.starts_with(&path)))
             };
             state.directories.retain(|(key, _)| unchanged(key));
@@ -572,6 +610,7 @@ pub(crate) async fn list_local_files(
     material_filter: Option<MaterialDirectoryFilter>,
     material_facets: Option<bool>,
     material_subfolders: Option<bool>,
+    material_subfolder_depth: Option<u8>,
     material_cache_folder: Option<String>,
     material_prefer_live: Option<bool>,
     material_cache_only: Option<bool>,
@@ -587,7 +626,8 @@ pub(crate) async fn list_local_files(
         .map(MaterialDirectoryFilter::activate)
         .transpose()?;
     let material_facets = material_facets.unwrap_or_default();
-    let material_subfolders = material_subfolders.unwrap_or_default();
+    let material_depth = MaterialDepth::from_ipc(material_subfolders, material_subfolder_depth)?;
+    let material_subfolders = material_depth.recursive();
     let cache_only = material_cache_only.unwrap_or_default();
     let refresh = refresh.unwrap_or_default() && !cache_only;
     let material_prefer_live = material_prefer_live.unwrap_or_default();
@@ -637,10 +677,11 @@ pub(crate) async fn list_local_files(
     let address = parse_address(&address)?;
     let scope = DirectoryScope {
         show_hidden,
-        material_subfolders,
+        material_depth,
     };
     if rebuild_material_index {
-        return rebuild_selected_material_index(&app, address, material_cache_folder, scope).await;
+        return rebuild_selected_material_index(&app, address, material_cache_folder, show_hidden)
+            .await;
     }
     let allow_team_index = cache_only || (material_subfolders && !material_prefer_live);
     let lookup = lookup_folder_listing(
@@ -671,7 +712,7 @@ pub(crate) async fn list_local_files(
                 locate_paths: locate_paths.as_deref(),
                 include_located,
                 show_hidden,
-                material_subfolders,
+                material_depth,
                 material_from_disk: source == SnapshotSource::Disk,
                 material_from_team_index: source == SnapshotSource::TeamIndex,
                 material_cache_only: cache_only,
@@ -713,7 +754,7 @@ pub(crate) async fn list_local_files(
                 locate_paths: locate_paths.as_deref(),
                 include_located,
                 show_hidden,
-                material_subfolders,
+                material_depth,
                 material_cache_write: cache_write.as_ref(),
                 ..ListingPage::default()
             };
@@ -733,8 +774,12 @@ async fn rebuild_selected_material_index(
     app: &tauri::AppHandle,
     address: Address,
     configured: Option<String>,
-    scope: DirectoryScope,
+    show_hidden: bool,
 ) -> Result<LocalFileListing, String> {
+    let scope = DirectoryScope {
+        show_hidden,
+        material_depth: MaterialDepth::All,
+    };
     let material_cache::Lookup::Write(target) =
         lookup_material_cache(app, &address, configured, scope, true, true).await
     else {
@@ -749,7 +794,7 @@ async fn rebuild_selected_material_index(
         MATERIAL_REBUILD_TIMEOUT,
         move |cancelled| {
             let ticket = target.begin().ok_or("文件列表缓存不可用")?;
-            let listing = rebuild_material_index(&path, scope, &ticket, cancelled)?;
+            let listing = rebuild_material_index(&path, show_hidden, &ticket, cancelled)?;
             DIRECTORIES.invalidate(&path);
             Ok(listing)
         },
@@ -759,7 +804,7 @@ async fn rebuild_selected_material_index(
 
 fn rebuild_material_index(
     path: &Path,
-    scope: DirectoryScope,
+    show_hidden: bool,
     ticket: &material_cache::WriteTicket,
     cancelled: &AtomicBool,
 ) -> Result<LocalFileListing, String> {
@@ -770,7 +815,10 @@ fn rebuild_material_index(
     let snapshot = scan_directory(
         path,
         metadata.modified().ok(),
-        scope,
+        DirectoryScope {
+            show_hidden,
+            material_depth: MaterialDepth::All,
+        },
         ScanMode::Rebuild,
         cancelled,
     )?;
@@ -782,9 +830,9 @@ fn rebuild_material_index(
         &snapshot,
         cancelled,
         ListingPage {
-            show_hidden: scope.show_hidden,
+            show_hidden,
             material_facets: true,
-            material_subfolders: true,
+            material_depth: MaterialDepth::All,
             material_from_disk: true,
             ..ListingPage::default()
         },
@@ -831,12 +879,14 @@ async fn lookup_folder_listing(
         return FolderListing::Live(target);
     }
     if allow_memory {
+        let locate_paths = team_index_locate_paths.unwrap_or_default();
         if let Some(snapshot) = DIRECTORIES.get(path, scope).filter(|snapshot| {
-            (!snapshot.truncated || (!cache_only && !scope.material_subfolders))
-                && listing_has_located_paths(
-                    &snapshot.entries,
-                    team_index_locate_paths.unwrap_or_default(),
-                )
+            (!snapshot.truncated || (!cache_only && !scope.material_depth.recursive()))
+                && (locate_paths.is_empty()
+                    || listing_has_located_paths(
+                        &material_snapshot_entries(path, snapshot, scope.material_depth),
+                        locate_paths,
+                    ))
         }) {
             let source = if let Some(ticket) = target.and_then(material_cache::WriteTarget::begin) {
                 let cached = Arc::clone(&snapshot);
@@ -865,7 +915,7 @@ async fn lookup_folder_listing(
             .filter(|snapshot| {
                 paths.is_empty()
                     || listing_has_located_paths(
-                        &material_snapshot_entries(path, snapshot, scope.material_subfolders),
+                        &material_snapshot_entries(path, snapshot, scope.material_depth),
                         paths,
                     )
             })
@@ -913,6 +963,7 @@ fn team_folder_snapshot(seed: crate::team_desktop::CachedFolderListingSeed) -> D
     sort_entries(&mut entries);
     DirectorySnapshot {
         entries,
+        material_depth: MaterialDepth::All,
         truncated: false,
         modified: None,
         created: Instant::now(),
@@ -950,7 +1001,9 @@ async fn lookup_material_cache(
             &path,
             scope.show_hidden,
             refresh,
-            allow_write && (refresh || scope.material_subfolders),
+            allow_write
+                && !matches!(scope.material_depth, MaterialDepth::Through(_))
+                && (refresh || scope.material_depth.recursive()),
         )
     })
     .await
@@ -1169,6 +1222,7 @@ pub(crate) async fn local_explorer_selection(
     formats: Option<Vec<String>>,
     material_filter: Option<MaterialDirectoryFilter>,
     material_subfolders: Option<bool>,
+    material_subfolder_depth: Option<u8>,
     material_cache_folder: Option<String>,
     material_from_team_index: Option<bool>,
     show_hidden: Option<bool>,
@@ -1185,8 +1239,9 @@ pub(crate) async fn local_explorer_selection(
         .flatten();
     let scope = DirectoryScope {
         show_hidden: cfg!(windows) && show_hidden.unwrap_or_default(),
-        material_subfolders: material_subfolders.unwrap_or_default(),
+        material_depth: MaterialDepth::from_ipc(material_subfolders, material_subfolder_depth)?,
     };
+    let recursive = scope.material_depth.recursive();
     let lookup = if material_from_team_index.unwrap_or(false) {
         let Address::Path(path) = &address else {
             return Err("团队文件夹路径无效".into());
@@ -1203,8 +1258,8 @@ pub(crate) async fn local_explorer_selection(
             scope,
             false,
             false,
-            scope.material_subfolders,
-            scope.material_subfolders.then_some(&[]),
+            recursive,
+            recursive.then_some(&[]),
         )
         .await
     };
@@ -1217,8 +1272,7 @@ pub(crate) async fn local_explorer_selection(
                 source,
                 SnapshotSource::Memory | SnapshotSource::IncompleteDiskWrite
             );
-            let entries =
-                material_snapshot_entries(path, &snapshot, scope.material_subfolders || physical);
+            let entries = material_snapshot_entries(path, &snapshot, scope.material_depth);
             return collect_selection(
                 &entries,
                 snapshot.truncated,
@@ -1232,7 +1286,7 @@ pub(crate) async fn local_explorer_selection(
         }
         FolderListing::Live(target) => target.and_then(material_cache::WriteTarget::begin),
     };
-    read_file_listing(scope.material_subfolders, move |cancelled| match address {
+    read_file_listing(recursive, move |cancelled| match address {
         Address::Path(path) => {
             let metadata = fs::metadata(&path).map_err(location_error)?;
             if !metadata.is_dir() {
@@ -1247,7 +1301,7 @@ pub(crate) async fn local_explorer_selection(
                 cancelled,
             )?;
             let selection = collect_selection(
-                &snapshot.entries,
+                &material_snapshot_entries(&path, &snapshot, scope.material_depth),
                 snapshot.truncated,
                 query.as_deref(),
                 project_filter.as_ref(),
@@ -1338,7 +1392,10 @@ pub(crate) async fn open_local_file(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) async fn open_local_file_with(window: tauri::Window, path: String) -> Result<(), String> {
+pub(crate) async fn open_local_file_with(
+    window: tauri::Window,
+    path: String,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         let Address::Path(path) = parse_address(&path)? else {
@@ -1639,7 +1696,11 @@ fn list_path(
         refresh || cache_write.is_some(),
         DirectoryScope {
             show_hidden: page.show_hidden,
-            material_subfolders: page.material_subfolders || cache_write.is_some(),
+            material_depth: if cache_write.is_some() {
+                MaterialDepth::All
+            } else {
+                page.material_depth
+            },
         },
         cache,
         cancelled,
@@ -1672,16 +1733,31 @@ fn list_path(
 fn material_snapshot_entries<'a>(
     folder: &Path,
     snapshot: &'a DirectorySnapshot,
-    recursive: bool,
+    depth: MaterialDepth,
 ) -> std::borrow::Cow<'a, [LocalFile]> {
-    if recursive {
+    if depth == snapshot.material_depth {
         return std::borrow::Cow::Borrowed(&snapshot.entries);
     }
+    let components = match depth {
+        MaterialDepth::Current => 1,
+        MaterialDepth::Through(levels) => usize::from(levels) + 1,
+        MaterialDepth::All => return std::borrow::Cow::Borrowed(&snapshot.entries),
+    };
     std::borrow::Cow::Owned(
         snapshot
             .entries
             .iter()
-            .filter(|entry| Path::new(&entry.path).parent() == Some(folder))
+            .filter(|entry| {
+                let path = Path::new(&entry.path);
+                if entry.is_directory || components == 1 {
+                    // The folder cards represent immediate children at every depth.
+                    path.parent() == Some(folder)
+                } else {
+                    path.strip_prefix(folder).is_ok_and(|relative| {
+                        relative.components().take(components + 1).count() <= components
+                    })
+                }
+            })
             .cloned()
             .collect(),
     )
@@ -1693,7 +1769,7 @@ fn material_snapshot_page(
     cancelled: &AtomicBool,
     page: ListingPage<'_>,
 ) -> Result<LocalFileListing, String> {
-    let entries = material_snapshot_entries(folder, snapshot, page.material_subfolders);
+    let entries = material_snapshot_entries(folder, snapshot, page.material_depth);
     page_listing(
         folder.to_str().map(str::to_owned),
         parent_location(folder),
@@ -1762,10 +1838,10 @@ fn scan_directory(
     };
     let mut visited = 0;
     let mut directories = 1;
-    let recurse = scope.material_subfolders
+    let recurse = scope.material_depth.recursive()
         && fs::symlink_metadata(directory)
             .is_ok_and(|root| !crate::workspace_folder_move::link_or_reparse(&root));
-    if scope.material_subfolders && !recurse {
+    if scope.material_depth.recursive() && !recurse {
         truncated = true;
     }
     let entry_limit = if recurse {
@@ -1848,7 +1924,10 @@ fn scan_directory(
                 kind.is_dir() || (kind.is_symlink() && candidate.is_dir()),
                 kind.is_dir(),
             );
-            if recurse && can_descend {
+            if recurse
+                && can_descend
+                && !matches!(scope.material_depth, MaterialDepth::Through(levels) if depth >= usize::from(levels))
+            {
                 if directories >= MATERIAL_DIRECTORY_LIMIT || depth >= MATERIAL_DIRECTORY_DEPTH {
                     truncated = true;
                 } else {
@@ -1876,7 +1955,7 @@ fn scan_directory(
             file.set_details(metadata);
             // A saved recursive view must show details even with its source offline.
             #[cfg(not(windows))]
-            if scope.material_subfolders {
+            if scope.material_depth.recursive() {
                 if let Ok(metadata) = entry.metadata() {
                     file.set_details(metadata);
                 } else {
@@ -1890,6 +1969,7 @@ fn scan_directory(
     check_cancelled(cancelled)?;
     Ok(DirectorySnapshot {
         entries,
+        material_depth: scope.material_depth,
         truncated,
         modified,
         created: Instant::now(),
@@ -1904,13 +1984,13 @@ fn directory_page(
     page: ListingPage<'_>,
 ) -> Result<LocalFileListing, String> {
     let parent = parent_location(directory);
+    let entries = material_snapshot_entries(directory, snapshot, page.material_depth);
     let directory = directory.to_str().map(str::to_owned);
     let mut selected_path = None;
     if let Some((path, metadata)) = selected {
         selected_path = path.to_str();
         if let Some(selected) = selected_path.filter(|selected| {
-            !snapshot
-                .entries
+            !entries
                 .iter()
                 .any(|entry| same_entry(&entry.path, selected))
         }) {
@@ -1930,7 +2010,7 @@ fn directory_page(
                 team_asset_id: None,
             };
             entry.set_details(metadata);
-            let mut entries = snapshot.entries.clone();
+            let mut entries = entries.into_owned();
             entries.push(entry);
             return finish_listing(
                 directory,
@@ -1947,7 +2027,7 @@ fn directory_page(
         directory,
         parent,
         selected_path,
-        &snapshot.entries,
+        &entries,
         snapshot.truncated,
         cancelled,
         page,
@@ -2920,15 +3000,25 @@ mod tests {
         let offline = fixture.path().join("offline");
         let child = offline.join("child");
         let original = child.join("texture.hdr");
+        let deeper = child.join("deep/deep.obj");
         let snapshot = team_folder_snapshot(CachedFolderListingSeed {
             folders: vec![child],
-            files: vec![CachedFolderListingFile {
-                path: original.clone(),
-                name: "texture.hdr".into(),
-                size: 4321,
-                modified: 9876,
-                team_asset_id: "team:asset".into(),
-            }],
+            files: vec![
+                CachedFolderListingFile {
+                    path: original.clone(),
+                    name: "texture.hdr".into(),
+                    size: 4321,
+                    modified: 9876,
+                    team_asset_id: "team:asset".into(),
+                },
+                CachedFolderListingFile {
+                    path: deeper.clone(),
+                    name: "deep.obj".into(),
+                    size: 5,
+                    modified: 6,
+                    team_asset_id: "team:deep".into(),
+                },
+            ],
         });
         let paths = validated_locate_paths(vec![original.to_string_lossy().into_owned()]).unwrap();
         assert!(listing_has_located_paths(&snapshot.entries, &paths));
@@ -2946,7 +3036,7 @@ mod tests {
             &cancelled,
             ListingPage {
                 material_facets: true,
-                material_subfolders: true,
+                material_depth: MaterialDepth::All,
                 material_from_team_index: true,
                 locate_paths: Some(&paths),
                 ..ListingPage::default()
@@ -2974,9 +3064,35 @@ mod tests {
         assert_eq!(shallow.material_from_team_index, Some(true));
         assert_eq!(shallow.total, 1);
         assert_eq!(shallow.entries[0].name, "child");
+        let first_level = material_snapshot_page(
+            &offline,
+            &snapshot,
+            &cancelled,
+            ListingPage {
+                material_depth: MaterialDepth::Through(1),
+                material_from_team_index: true,
+                material_facets: true,
+                ..page_at(0)
+            },
+        )
+        .unwrap();
+        assert_eq!(first_level.total, 2);
+        assert_eq!(first_level.material_file_count, Some(1));
+        assert_eq!(
+            first_level.entries[1].team_asset_id.as_deref(),
+            Some("team:asset")
+        );
+        let first_level_entries =
+            material_snapshot_entries(&offline, &snapshot, MaterialDepth::Through(1));
+        let deeper_locate =
+            validated_locate_paths(vec![deeper.to_string_lossy().into_owned()]).unwrap();
+        assert!(!listing_has_located_paths(
+            &first_level_entries,
+            &deeper_locate
+        ));
 
         let selection = collect_selection(
-            &snapshot.entries,
+            &first_level_entries,
             snapshot.truncated,
             Some("texture"),
             None,
@@ -3230,7 +3346,7 @@ mod tests {
         let formats = ["obj".to_owned()];
         let recursive_page = ListingPage {
             material_facets: true,
-            material_subfolders: true,
+            material_depth: MaterialDepth::All,
             formats: Some(&formats),
             ..page_at(0)
         };
@@ -3256,7 +3372,7 @@ mod tests {
         );
         let scope = DirectoryScope {
             show_hidden: false,
-            material_subfolders: true,
+            material_depth: MaterialDepth::All,
         };
         let snapshot = cache.get(root, scope).unwrap();
         let selected = collect_selection(
@@ -3295,14 +3411,119 @@ mod tests {
     }
 
     #[test]
+    fn material_depth_bounds_live_scans_and_reuses_complete_recursive_snapshots() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let mut folder = root.to_owned();
+        for level in 0..=4 {
+            if level > 0 {
+                folder.push(format!("level-{level}"));
+                fs::create_dir(&folder).unwrap();
+            }
+            fs::write(folder.join(format!("asset-{level}.png")), b"").unwrap();
+        }
+        let cache = DirectoryCache::default();
+        let cancelled = AtomicBool::new(false);
+        assert!(matches!(
+            MaterialDepth::from_ipc(None, Some(1)).unwrap(),
+            MaterialDepth::Current
+        ));
+        assert!(matches!(
+            MaterialDepth::from_ipc(Some(true), None).unwrap(),
+            MaterialDepth::All
+        ));
+        assert!(MaterialDepth::from_ipc(Some(true), Some(4)).is_err());
+
+        let scoped = |depth| ListingPage {
+            material_depth: depth,
+            material_facets: true,
+            ..page_at(0)
+        };
+        for (depth, files) in [
+            (MaterialDepth::Current, 1),
+            (MaterialDepth::Through(1), 2),
+            (MaterialDepth::Through(2), 3),
+            (MaterialDepth::Through(3), 4),
+            (MaterialDepth::All, 5),
+        ] {
+            let page = list_path(root, false, &cache, &cancelled, scoped(depth)).unwrap();
+            assert_eq!(page.material_file_count, Some(files));
+            assert_eq!(page.total, files + 1);
+            assert_eq!(page.entries[0].name, "level-1");
+            assert!(!page.truncated);
+            assert_eq!(
+                page.material_format_counts.unwrap().get("png"),
+                Some(&files)
+            );
+            let scope = DirectoryScope {
+                material_depth: depth,
+                ..DirectoryScope::default()
+            };
+            let snapshot = cache.get(root, scope).unwrap();
+            // Bounded reads must not even collect the deeper files into the live snapshot.
+            assert_eq!(snapshot.entries.len(), files + 1);
+        }
+
+        let reusable = DirectoryCache::default();
+        list_path(
+            root,
+            false,
+            &reusable,
+            &cancelled,
+            scoped(MaterialDepth::All),
+        )
+        .unwrap();
+        let all = reusable
+            .get(
+                root,
+                DirectoryScope {
+                    material_depth: MaterialDepth::All,
+                    ..DirectoryScope::default()
+                },
+            )
+            .unwrap();
+        let depth = MaterialDepth::Through(2);
+        let shallow = list_path(root, false, &reusable, &cancelled, scoped(depth)).unwrap();
+        assert_eq!(shallow.material_file_count, Some(3));
+        let reused = reusable
+            .get(
+                root,
+                DirectoryScope {
+                    material_depth: depth,
+                    ..DirectoryScope::default()
+                },
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(&reused, &all));
+        let entries = material_snapshot_entries(root, &reused, depth);
+        let selected = collect_selection(
+            &entries,
+            false,
+            Some("asset-"),
+            None,
+            None,
+            None,
+            true,
+            &cancelled,
+        )
+        .unwrap();
+        assert_eq!(selected.total, 3);
+        assert!(selected
+            .entries
+            .iter()
+            .all(|entry| !matches!(entry.name.as_str(), "asset-3.png" | "asset-4.png")));
+    }
+
+    #[test]
     fn complete_recursive_snapshot_outlives_partial_and_shallow_snapshots() {
         let created = Instant::now() - DIRECTORY_TTL - Duration::from_secs(1);
         let scope = DirectoryScope {
             show_hidden: false,
-            material_subfolders: true,
+            material_depth: MaterialDepth::All,
         };
         let mut snapshot = DirectorySnapshot {
             entries: Vec::new(),
+            material_depth: MaterialDepth::All,
             truncated: false,
             modified: None,
             created,

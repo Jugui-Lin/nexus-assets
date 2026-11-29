@@ -42,7 +42,7 @@ function increment(options,key,label,count = 1) {
 }
 
 export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFavoritesChange,networkPaths,searchInput,inspector,
-  showJobs,showConnections,openFolder,notify}) {
+  showJobs,showConnections,openFolder,notify,getStackSequences,setStackSequences}) {
   const doc = root.ownerDocument;
   const query = selector => root.querySelector(selector);
   const tool = name => query('[data-material-tool="'+name+'"]');
@@ -50,7 +50,9 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   const action = name => query('[data-material-action="'+name+'"]');
   const rateValue = query('[data-material-rate-value]');
   const search = query('[data-material-search]');
+  const stackSequences = query('[data-material-stack-sequences]');
   const subfolders = query('[data-material-subfolders]');
+  const subfolderDepth = query('[data-material-subfolder-depth]');
   const scopeStatus = query('[data-material-subfolders-status]');
   const scopeEmpty = root.parentElement.querySelector('[data-material-scope-empty]');
   const scopeMessage = scopeEmpty.querySelector('[data-material-scope-message]');
@@ -113,8 +115,14 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const browsing = visible && !favorites.isVisible();
     const state = explorer.getMaterialScopeState?.();
     const pending = browsing && Boolean(state?.pending);
+    const canInclude = explorer.canMaterialIncludeSubfolders?.() ?? Boolean(directory);
+    stackSequences.checked = getStackSequences();
+    stackSequences.disabled = !browsing || !directory;
     subfolders.checked = explorer.getMaterialIncludeSubfolders?.() ?? false;
-    subfolders.disabled = !(explorer.canMaterialIncludeSubfolders?.() ?? Boolean(directory)) || favoritesSelected || pending;
+    subfolders.disabled = !canInclude || favoritesSelected || pending;
+    subfolderDepth.value = String(explorer.getMaterialSubfolderDepth?.() ?? '');
+    subfolderDepth.hidden = !browsing || !canInclude;
+    subfolderDepth.disabled = subfolders.disabled;
     if (pending !== scopeBusy) {
       scopeBusy = pending;
       clearTimeout(scopeTimer);
@@ -315,7 +323,8 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const base = roots.find(root => key.startsWith(root+'/'));
     if (!base) return null;
     const suffix = source.replaceAll('\\','/').slice(base.length+1);
-    if (!explorer.getMaterialIncludeSubfolders?.() && suffix.includes('/')) return null;
+    const depth = explorer.getMaterialIncludeSubfolders?.() ? explorer.getMaterialSubfolderDepth?.() ?? Infinity : 0;
+    if (suffix.split('/').length - 1 > depth) return null;
     return directory.replace(/[\\/]+$/,'') + '\\' + suffix.replaceAll('/','\\');
   }
   let directoryTagEntries = [];
@@ -398,7 +407,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       updateAvailable();
       refreshFilter();
       if (panel('tag').matches(':popover-open')) void refreshTagChoices();
-    }
+    } else renderMaterialScope();
     renderRating();
     if (!panel('search').matches(':popover-open')) {
       search.value = favorites.isVisible() ? favoritesSearch : searchInput.value;
@@ -491,8 +500,17 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     event.preventDefault();
     if (!facets.format.include.has(extension)) toggleFacet(facets.format,extension,false);
   });
+  stackSequences.addEventListener('change',() => {
+    try { setStackSequences(stackSequences.checked); }
+    catch (failure) { notify(failure); }
+    renderMaterialScope();
+  });
   subfolders.addEventListener('change',() => {
     if (explorer.setMaterialIncludeSubfolders?.(subfolders.checked)) refreshFilter();
+    renderMaterialScope();
+  });
+  subfolderDepth.addEventListener('change',() => {
+    if (explorer.setMaterialSubfolderDepth?.(subfolderDepth.value)) refreshFilter();
     renderMaterialScope();
   });
   for (const button of quick) button.addEventListener('click',() => {
