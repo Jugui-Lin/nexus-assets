@@ -7,7 +7,6 @@ pub(crate) struct RecycledFile {
     name: String,
     original_path: String,
     deleted_at: Option<u64>,
-    directory: bool,
 }
 
 #[derive(Serialize)]

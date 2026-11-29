@@ -30,6 +30,8 @@ export function initExplorerTransfers({button,listenProgress}) {
   const clear = dialog.querySelector('[data-transfer-clear]');
   const badge = button.querySelector('[data-transfer-active-count]');
   const tasks = new Map();
+  const displayed = new Map();
+  let lastActive;
 
   function appendText(container,tag,content,className) {
     const node = owner.createElement(tag);
@@ -84,21 +86,38 @@ export function initExplorerTransfers({button,listenProgress}) {
     return row;
   }
 
-  function render() {
+  function renderSummary() {
     const active = [...tasks.values()].filter(isActive).length;
-    badge.hidden = active === 0;
-    badge.textContent = active ? number.format(active) : '';
-    button.setAttribute('aria-label',active ? `传输任务，${active} 项正在处理` : '传输任务');
+    if (active !== lastActive) {
+      lastActive = active;
+      badge.hidden = active === 0;
+      badge.textContent = active ? number.format(active) : '';
+      button.setAttribute('aria-label',active ? `传输任务，${active} 项正在处理` : '传输任务');
+    }
     if (!dialog.open) return;
-    list.replaceChildren(...[...tasks.values()].reverse().map(renderJob));
     empty.hidden = tasks.size > 0;
     clear.disabled = tasks.size === active;
+  }
+
+  function renderTask(task) {
+    if (!dialog.open) return;
+    const row = renderJob(task);
+    const previous = displayed.get(task.id);
+    if (previous) previous.replaceWith(row);
+    else list.prepend(row);
+    displayed.set(task.id,row);
+  }
+
+  function removeTask(id) {
+    tasks.delete(id);
+    displayed.get(id)?.remove();
+    displayed.delete(id);
   }
 
   function prune() {
     const finished = [...tasks.values()].filter(task => !isActive(task))
       .sort((left,right) => left.finishedAt - right.finishedAt);
-    for (const task of finished.slice(0,Math.max(0,finished.length - retention))) tasks.delete(task.id);
+    for (const task of finished.slice(0,Math.max(0,finished.length - retention))) removeTask(task.id);
   }
 
   function begin({effect,directoryPath,paths,total}) {
@@ -106,24 +125,29 @@ export function initExplorerTransfers({button,listenProgress}) {
     const task = {id,effect,directoryPath,total:count(total) ?? paths?.length,state:'pending',
       failures:[],warnings:[],progressListeners:new Set()};
     tasks.set(id,task);
-    render();
+    renderTask(task);
+    renderSummary();
     const update = data => {
       if (!isActive(task)) return;
-      if (operations[data.effect]) task.effect = data.effect;
-      task.total = count(data.total) ?? task.total;
-      render();
+      const effect = operations[data.effect] ? data.effect : task.effect;
+      const total = count(data.total) ?? task.total;
+      if (effect === task.effect && total === task.total) return;
+      task.effect = effect;
+      task.total = total;
+      renderTask(task);
     };
     const running = () => {
       if (task.state !== 'pending') return;
       task.state = 'running';
-      render();
+      renderTask(task);
     };
     const settle = state => {
       task.state = state;
       task.finishedAt = owner.defaultView.performance.now();
       task.progressListeners.clear();
+      renderTask(task);
       prune();
-      render();
+      renderSummary();
     };
     const complete = (outcome = {}) => {
       if (!isActive(task)) return;
@@ -155,21 +179,35 @@ export function initExplorerTransfers({button,listenProgress}) {
   function updateProgress({transferId,completed,total,estimatedCompleted,estimatedTotal} = {}) {
     const task = tasks.get(transferId);
     if (!task || task.state !== 'running') return;
-    task.progress = {completed:count(completed),total:count(total),estimatedCompleted:count(estimatedCompleted),
+    const progress = {completed:count(completed),total:count(total),estimatedCompleted:count(estimatedCompleted),
       estimatedTotal:count(estimatedTotal)};
-    render();
-    for (const listener of task.progressListeners) listener(task.progress);
+    if (task.progress && Object.keys(progress).every(key => progress[key] === task.progress[key])) return;
+    task.progress = progress;
+    renderTask(task);
+    for (const listener of task.progressListeners) listener(progress);
   }
 
   const subscription = Promise.resolve().then(() => listenProgress?.(updateProgress)).catch(() => {});
   button.addEventListener('click',() => {
-    if (!dialog.open) dialog.showModal();
-    render();
+    if (dialog.open) return;
+    dialog.showModal();
+    displayed.clear();
+    list.replaceChildren(...[...tasks.values()].reverse().map(task => {
+      const row = renderJob(task);
+      displayed.set(task.id,row);
+      return row;
+    }));
+    renderSummary();
   });
   dialog.querySelector('[data-transfer-close]').addEventListener('click',() => dialog.close());
+  dialog.addEventListener('close',() => {
+    if (dialog.open) return;
+    displayed.clear();
+    list.replaceChildren();
+  });
   clear.addEventListener('click',() => {
-    for (const [id,task] of tasks) if (!isActive(task)) tasks.delete(id);
-    render();
+    for (const [id,task] of tasks) if (!isActive(task)) removeTask(id);
+    renderSummary();
   });
   button.hidden = false;
   return {begin,subscription};

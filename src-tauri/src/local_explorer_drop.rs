@@ -128,12 +128,16 @@ pub(crate) async fn local_explorer_undo_file_operation(
     {
         let _permit = FILE_OPERATION.try_acquire().map_err(|_| "请等当前文件操作完成")?;
         let steps = undo::take()?;
-        let moves = steps.iter().filter_map(|step| match step {
+        let moves: Vec<_> = steps.iter().filter_map(|step| match step {
             undo::Step::Rename(change) | undo::Step::Move(change) =>
                 Some((change.current.clone(), change.original.clone())),
             undo::Step::Recycle { .. } => None,
         }).collect();
-        let pending = crate::team_desktop::explorer_moves::prepare(&window, moves).await;
+        let pending = if moves.is_empty() {
+            None
+        } else {
+            crate::team_desktop::explorer_moves::prepare(&window, moves).await
+        };
         let state = state.inner().clone();
         let (outcome, events) = tauri::async_runtime::spawn_blocking(move ||
             windows_drop::undo_steps(&state, steps)
@@ -311,16 +315,16 @@ mod windows_drop {
         Ok(child)
     }
 
-    fn existing_item(path: &Path) -> Result<PathBuf, String> {
+    fn existing_item(path: &Path) -> Result<(PathBuf, fs::Metadata), String> {
         crate::local_explorer::validate_file_path(path)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err("请选择文件或文件夹".into());
         };
         // Resolve the parent without following a junction or symlink at the item itself.
         let item = canonical_path(parent)?.join(name);
-        fs::symlink_metadata(&item)
+        let metadata = fs::symlink_metadata(&item)
             .map_err(|error| format!("无法读取「{}」（{error}）", path.display()))?;
-        Ok(item)
+        Ok((item, metadata))
     }
 
     fn new_folder(directory: &Path, name: Option<&str>) -> Result<String, String> {
@@ -367,8 +371,7 @@ mod windows_drop {
         name: &str,
         expected: Option<FileIdentity>,
     ) -> Result<(String, CatalogRename), String> {
-        let source = existing_item(path)?;
-        let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+        let (source, metadata) = existing_item(path)?;
         let reparse = link_or_reparse(&metadata);
         let source = if reparse {
             source
@@ -603,7 +606,7 @@ mod windows_drop {
         let mut checked_roots = HashSet::new();
         for path in paths {
             verify_recycle_root(path, &mut checked_roots)?;
-            let item = existing_item(path)?;
+            let (item, _) = existing_item(path)?;
             let key = path_key(&item);
             if key != path_key(path) {
                 verify_recycle_root(&item, &mut checked_roots)?;
@@ -695,10 +698,7 @@ mod windows_drop {
             };
             match result {
                 Ok(paths) => {
-                    for path in paths {
-                        crate::local_explorer::invalidate_local_file_parent(&path);
-                        outcome.changed_paths.push(clean_path(&path));
-                    }
+                    outcome.changed_paths.extend(paths.iter().map(|path| clean_path(path)));
                 }
                 Err(error) => {
                     outcome.error = Some(error);
@@ -706,6 +706,12 @@ mod windows_drop {
                     undo::remember_steps(steps);
                     break;
                 }
+            }
+        }
+        let mut invalidated = HashSet::new();
+        for path in outcome.changed_paths.iter().map(Path::new) {
+            if path.parent().is_some_and(|parent| invalidated.insert(path_key(parent))) {
+                crate::local_explorer::invalidate_local_file_parent(path);
             }
         }
         (outcome, events)

@@ -3482,7 +3482,7 @@ const favoriteExpiry = initFavoriteExpiry({scope:collectionScope,
 const workspaceNetworkPath = (path,toLocal) => nativeDragOut
   ? api('workspace_network_path',{path,toLocal}).then(value => typeof value === 'string' && value ? value : path,() => path)
   : Promise.resolve(path);
-initWorkspaceSettingsSearch(topTools, closeTopTools);
+initWorkspaceSettingsSearch(topTools);
 const formatHelp = initFormatHelp({
   api,native,kindName:kind => kinds[kind],
   async context({file,kind,extension}) {
@@ -8796,11 +8796,6 @@ function syncIndexedMoveRecovery() {
   indexedMoveRecovery.sync(fileWorkspace.hidden || teamScope ? null : collectionScope());
 }
 
-function metadataFields(asset) {
-  return {name:asset.name,tags:asset.tags || [],notes:asset.notes || '',rating:asset.rating || 0,
-    workflow:asset.workflow || 'unset'};
-}
-
 function verifyExplorerVersionSource(record, scope) {
   const asset = indexedExplorerFile(record.path, {unique:true});
   if (scope !== collectionScope() || !asset || asset.id !== record.id) throw Error('文件对应的资产已变化');
@@ -8877,37 +8872,6 @@ function showFileCollectionReference(id) {
   }));
   if (!assets.length) list.textContent = '暂无可显示的资产';
   openDialog('#file-collection-reference-dialog');
-}
-
-function explorerFolderMatch(path, address = explorerCatalogAddress) {
-  if (!path) return null;
-  const libraries = state.libraries.map(library => ({id:library.id,path:address(library.path)}));
-  const match = matchFolderAddress(address(path),libraries)?.match;
-  if (!match) return null;
-  const folder = findFolder(folderTrees.get(match.libraryId),match.folder);
-  return {...match,folder:folder?.path ?? match.folder,indexed:Boolean(folder)};
-}
-
-async function resolveExplorerFolder(path) {
-  const direct = explorerFolderMatch(path, value => value);
-  const normal = matchFolderAddress(path,[])?.path;
-  if (direct?.indexed || !nativeDragOut || !normal || !/^[a-z]:|^\\\\/i.test(normal)) return direct;
-
-  const scope = collectionScope();
-  const drives = new Set([normal, ...state.libraries.map(library => matchFolderAddress(library.path,[])?.path)]
-    .map(value => /^[a-z]:/i.exec(value || '')?.[0].toLowerCase()).filter(Boolean));
-  const aliases = await Promise.all([...drives].map(async drive => {
-    const share = await workspaceNetworkPath(drive + '\\', false);
-    return [drive, share.startsWith('\\\\') ? matchFolderAddress(share,[])?.path : null];
-  }));
-  if (scope !== collectionScope()) return null;
-  for (const [drive, share] of aliases) {
-    if (explorerDriveAliases.get(drive) === (share || undefined)) continue;
-    if (share) explorerDriveAliases.set(drive,share);
-    else explorerDriveAliases.delete(drive);
-    explorerAssetPathIndexScope = null;
-  }
-  return explorerFolderMatch(path) || direct;
 }
 
 function pinExplorerAssetFolders(entries) {

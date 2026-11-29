@@ -40,14 +40,16 @@ impl UncDirectory {
         self.host.eq_ignore_ascii_case(&other.host)
     }
 
-    pub(super) fn relative_to_share(&self) -> (String, String) {
+    #[cfg(test)]
+    fn relative_to_share(&self) -> (String, String) {
         (
             format!("\\\\{}\\{}", self.host, self.components[0]),
             self.components[1..].join("/"),
         )
     }
 
-    pub(super) fn basename(&self) -> &str {
+    #[cfg(test)]
+    fn basename(&self) -> &str {
         &self.components[self.components.len() - 1]
     }
 

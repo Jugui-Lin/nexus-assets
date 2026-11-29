@@ -1,6 +1,6 @@
 use crate::local_explorer_recovery::windows::FileIdentity;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -82,15 +82,17 @@ impl PathChange {
                 nexus_core::clean_path(&self.current)
             ));
         }
-        let case_only = rename
-            && self.identity.matches(&self.original)
-            && nexus_core::clean_path(&self.original)
-                .eq_ignore_ascii_case(&nexus_core::clean_path(&self.current));
-        if !is_missing(&self.original) && !case_only {
-            return Err(format!(
-                "原位置已有同名项目：{}",
-                nexus_core::clean_path(&self.original)
-            ));
+        if !is_missing(&self.original) {
+            let case_only = rename
+                && nexus_core::clean_path(&self.original)
+                    .eq_ignore_ascii_case(&nexus_core::clean_path(&self.current))
+                && self.identity.matches(&self.original);
+            if !case_only {
+                return Err(format!(
+                    "原位置已有同名项目：{}",
+                    nexus_core::clean_path(&self.original)
+                ));
+            }
         }
         if !self.original.parent().is_some_and(Path::is_dir) {
             return Err("原文件夹已不存在。请先恢复该文件夹，再重试。".into());
@@ -100,6 +102,10 @@ impl PathChange {
 
     pub(super) fn move_back(&self) -> Result<(), String> {
         self.identity.move_to(&self.current, &self.original)
+    }
+
+    fn was_moved(&self) -> bool {
+        is_missing(&self.original) && self.identity.matches(&self.current)
     }
 }
 
@@ -131,8 +137,11 @@ impl MoveCandidates {
             for path in sources {
                 let candidate = path.file_name().and_then(|name| {
                     let current = destination.join(name);
+                    if !is_missing(&current) {
+                        return None;
+                    }
                     let identity = FileIdentity::read(path)?;
-                    is_missing(&current).then(|| PathChange {
+                    Some(PathChange {
                         original: path.clone(),
                         current,
                         identity,
@@ -152,20 +161,22 @@ impl MoveCandidates {
     }
 
     pub(super) fn finish(self, completed: bool) {
-        let expected = self.matched.len();
-        let moved: Vec<_> = self
-            .matched
-            .into_iter()
-            .filter(|change| {
-                is_missing(&change.original) && change.identity.matches(&change.current)
-            })
-            .map(Step::Move)
-            .collect();
-        if completed && self.tracked_all && !moved.is_empty() && moved.len() == expected {
-            remember_steps(moved);
-        } else if completed || !moved.is_empty() {
-            unavailable("本次移动有重名、跨磁盘或部分完成的项目，无法安全撤销。");
+        if completed {
+            if self.tracked_all && !self.matched.is_empty() {
+                let steps = self
+                    .matched
+                    .into_iter()
+                    .map(|change| change.was_moved().then_some(Step::Move(change)))
+                    .collect::<Option<Vec<_>>>();
+                if let Some(steps) = steps {
+                    remember_steps(steps);
+                    return;
+                }
+            }
+        } else if !self.matched.iter().any(PathChange::was_moved) {
+            return;
         }
+        unavailable("本次移动有重名、跨磁盘或部分完成的项目，无法安全撤销。");
     }
 }
 
@@ -194,20 +205,23 @@ impl RecycleCandidates {
         if self.expected == 0 {
             return;
         }
+        const UNVERIFIED: &str = "无法核对整次删除记录。请在 Windows 回收站中还原所需项目。";
+        if completed && self.expected != self.matched.len() {
+            unavailable(UNVERIFIED);
+            return;
+        }
         let matched =
             crate::local_explorer_recovery::windows::identify_recycled_files(&self.matched)
                 .unwrap_or_default();
         if !matched.is_empty() && matched.len() == self.expected {
-            let mut seen = HashSet::new();
             remember_steps(
                 matched
                     .into_iter()
-                    .filter(|(_, id)| seen.insert(id.clone()))
                     .map(|(original, id)| Step::Recycle { original, id })
                     .collect(),
             );
         } else if completed || !matched.is_empty() {
-            unavailable("无法核对整次删除记录。请在 Windows 回收站中还原所需项目。");
+            unavailable(UNVERIFIED);
         }
     }
 }

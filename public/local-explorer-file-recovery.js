@@ -3,6 +3,7 @@ export function initExplorerFileRecovery({dialog,list,restore,onRestored}) {
   const rows = dialog.querySelector('[data-recycle-files]');
   const status = dialog.querySelector('[data-recycle-status]');
   const refresh = dialog.querySelector('[data-recycle-refresh]');
+  const restoreButtons = new WeakMap();
   let loading = false;
   let restoring = false;
   let generation = 0;
@@ -34,7 +35,8 @@ export function initExplorerFileRecovery({dialog,list,restore,onRestored}) {
       restoreButton.className = 'button subtle';
       restoreButton.textContent = '还原';
       restoreButton.setAttribute('aria-label','还原 ' + entry.name);
-      restoreButton.addEventListener('click',() => void restoreEntry(entry));
+      restoreButton.disabled = restoring;
+      restoreButtons.set(restoreButton,entry);
       details.append(name,location);
       row.append(details,date,restoreButton);
       content.append(row);
@@ -79,6 +81,10 @@ export function initExplorerFileRecovery({dialog,list,restore,onRestored}) {
     }
   }
 
+  rows.addEventListener('click',event => {
+    const entry = restoreButtons.get(event.target.closest?.('button'));
+    if (entry) void restoreEntry(entry);
+  });
   refresh.addEventListener('click',() => void load());
   dialog.addEventListener('close',() => { generation++; loading = false; });
   return () => {

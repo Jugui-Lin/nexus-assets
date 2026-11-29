@@ -24,7 +24,7 @@ pub(crate) struct PastePreview {
     conflicts: Vec<PasteConflict>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PasteConflict {
     index: usize,
@@ -64,13 +64,14 @@ pub(crate) async fn local_explorer_preview_paste(path: String) -> Result<PastePr
     return tauri::async_runtime::spawn_blocking(move || {
         let (paths, moved, sequence) = crate::local_explorer_clipboard::read_files()?;
         let total = paths.len();
-        let plan = windows_paste::inspect(&path, paths, moved)?;
+        let (signature, conflicts) = windows_paste::inspect(&path, paths, moved)?
+            .map_or_else(|| (None, Vec::new()), |plan| (Some(plan.signature), plan.conflicts));
         Ok(PastePreview {
             sequence,
             effect: if moved { "move" } else { "copy" },
-            signature: plan.as_ref().map(|plan| plan.signature.clone()),
+            signature,
             total,
-            conflicts: plan.map_or_else(Vec::new, |plan| plan.conflicts),
+            conflicts,
         })
     })
     .await
@@ -165,7 +166,7 @@ mod windows_paste {
                 FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE,
                 FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
                 FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SYSTEM, FILE_CASE_SENSITIVE_INFO,
-                FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+                FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
                 FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
                 FILE_SHARE_WRITE,
             },
@@ -305,15 +306,7 @@ mod windows_paste {
         }
     }
 
-    fn case_sensitive(path: &Path) -> bool {
-        let Ok(directory) = File::options()
-            .access_mode(FILE_READ_ATTRIBUTES.0)
-            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-            .open(path)
-        else {
-            return false;
-        };
+    fn case_sensitive(directory: &File) -> bool {
         let mut info = FILE_CASE_SENSITIVE_INFO::default();
         unsafe {
             GetFileInformationByHandleEx(
@@ -382,7 +375,7 @@ mod windows_paste {
             .map_err(|error| format!("无法核对目标文件夹：{error}"))?;
         let destination = fs::canonicalize(destination)
             .map_err(|error| format!("无法读取目标文件夹：{error}"))?;
-        let case_sensitive = case_sensitive(&destination);
+        let case_sensitive = case_sensitive(identity.as_file());
         let key = |name: &str| {
             if case_sensitive {
                 name.to_owned()
@@ -434,8 +427,8 @@ mod windows_paste {
                     .is_some_and(|meta| meta.is_file() && ordinary(meta))
             {
                 read_stamp(&item.path)
-                    .zip(read_stamp(&target))
-                    .and_then(|(source, old)| {
+                    .and_then(|source| {
+                        let old = read_stamp(&target)?;
                         (source.id != old.id && old.attributes & FILE_ATTRIBUTE_READONLY.0 == 0)
                             .then_some(Replacement { source, old })
                     })
@@ -469,6 +462,9 @@ mod windows_paste {
                 });
             }
             replacements.push(replacement);
+        }
+        if conflicts.is_empty() {
+            return Ok(None);
         }
         let state = serde_json::to_vec(&(
             path,
@@ -593,9 +589,6 @@ mod windows_paste {
                 .transpose()?;
             unsafe { CopyFileW(PCWSTR(source.as_ptr()), PCWSTR(stage.as_ptr()), true) }
                 .map_err(|error| format!("无法复制（{error}）"))?;
-            if !Handle::from_path(&plan.destination).is_ok_and(|current| current == plan.identity) {
-                return Err("目标文件夹已变化".into());
-            }
             if let Some(replacement) = replacement {
                 let directory = lock_directory(&plan.destination)?;
                 if directory != plan.identity {
@@ -606,6 +599,9 @@ mod windows_paste {
                 drop(directory);
                 outcome
             } else {
+                if !Handle::from_path(&plan.destination).is_ok_and(|current| current == plan.identity) {
+                    return Err("目标文件夹已变化".into());
+                }
                 rename_no_replace(staging, target)
                     .map_err(|error| format!("未能以所选名称保存（{error}）"))?;
                 Ok(None)
@@ -717,6 +713,18 @@ mod windows_paste {
 
         fn text(path: &Path) -> String {
             path.to_string_lossy().into_owned()
+        }
+
+        #[test]
+        fn conflict_free_paste_uses_the_regular_shell_path() {
+            let scratch = tempfile::tempdir().unwrap();
+            let source = scratch.path().join("source.txt");
+            let target = scratch.path().join("target");
+            fs::write(&source, "fixture").unwrap();
+            fs::create_dir(&target).unwrap();
+            assert!(inspect(&text(&target), vec![text(&source)], false)
+                .unwrap()
+                .is_none());
         }
 
         #[test]

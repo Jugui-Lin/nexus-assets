@@ -18,6 +18,7 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
   const confirmation = element('-confirmation');
   const cancel = element('-cancel');
   const confirm = element('-confirm');
+  const controls = [enable,restore,pause,refresh];
   let state = null;
   let busy = false;
   let canRestore = false;
@@ -26,6 +27,9 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
   try { paused = localStorage.getItem(pauseKey) === 'true'; } catch {}
 
   const setHidden = (target, hidden) => target.classList.toggle('hidden', hidden);
+  const setText = (target, text) => {
+    if (target.textContent !== text) target.textContent = text;
+  };
   const setConfirming = confirming => {
     setHidden(actions, confirming);
     setHidden(confirmation, !confirming);
@@ -52,13 +56,13 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
     setHidden(restore, !(state?.supported && state.canRestore));
     setHidden(pause, !state?.enabled);
     setHidden(refresh, Boolean(state));
-    enable.textContent = paused ? '继续接管系统管理器…' : '接管系统管理器…';
-    status.textContent = paused && state?.canEnable ? '接管已暂停。需要时可以继续接管。' : state?.detail || (state?.supported
+    setText(enable, paused ? '继续接管系统管理器…' : '接管系统管理器…');
+    setText(status, paused && state?.canEnable ? '接管已暂停。需要时可以继续接管。' : state?.detail || (state?.supported
       ? (state.enabled ? 'Nexus 已接管文件夹和磁盘的打开方式。' : '当前使用系统管理器。')
-      : (state ? '当前版本无法接管系统管理器。' : '无法读取当前系统管理器状态。'));
+      : (state ? '当前版本无法接管系统管理器。' : '无法读取当前系统管理器状态。')));
     const details = [state?.currentHandler && '当前处理程序：' + state.currentHandler,
       state?.previousHandler && '接管前：' + state.previousHandler].filter(Boolean);
-    handlerDetails.textContent = details.join(' ｜ ');
+    setText(handlerDetails, details.join(' ｜ '));
     setHidden(handlerDetails,!details.length);
   }
 
@@ -69,7 +73,7 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
     dialog.setAttribute('aria-busy', 'true');
     error.textContent = '';
     status.textContent = pendingMessage;
-    for (const button of [enable, restore, pause, refresh]) button.disabled = true;
+    for (const button of controls) button.disabled = true;
     let applied = false;
 
     try {
@@ -88,7 +92,7 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
     } finally {
       busy = false;
       dialog.removeAttribute('aria-busy');
-      for (const button of [enable, restore, pause, refresh]) button.disabled = false;
+      for (const button of controls) button.disabled = false;
       render();
     }
     return applied;

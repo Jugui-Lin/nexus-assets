@@ -301,6 +301,9 @@ impl IFileOperationProgressSink_Impl for TransferProgressSink_Impl {
     }
 
     fn UpdateProgress(&self, total: u32, completed: u32) -> Result<()> {
+        if self.monitor.listener.is_none() {
+            return Ok(());
+        }
         if let Ok(mut state) = self.monitor.state.lock() {
             state.estimate = (total > 0 && completed <= total).then_some((completed, total));
         }

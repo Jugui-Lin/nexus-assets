@@ -739,6 +739,7 @@ export function initLocalExplorer({
   let masonryFrame;
   let masonryWidth;
   let masonryPrependAnchor;
+  let entryTabStop;
   const materialOrder = {sortBy:'name',descending:false};
 
   const isActive = () => !root.hidden && !root.classList.contains('hidden');
@@ -2025,6 +2026,7 @@ export function initLocalExplorer({
 
   function drawSelection() {
     const host = entryHost();
+    let firstVisible;
     let lead;
     const leadKey = pathKey(tab.selected?.path);
     for (const item of host.querySelectorAll('[data-entry-index]')) {
@@ -2036,13 +2038,20 @@ export function initLocalExplorer({
       item.toggleAttribute('data-selected',selected);
       if (control.classList.contains('local-explorer-drive')) {
         control.setAttribute('aria-pressed',String(selected));
-      } else if (selected && key === leadKey) control.setAttribute('aria-current','true');
-      else control.removeAttribute('aria-current');
-      setEntryTabStop(control,-1);
-      if (selected && key === leadKey && !item.hidden) lead = control;
+      } else if (selected && key === leadKey) {
+        if (!control.hasAttribute('aria-current')) control.setAttribute('aria-current','true');
+      } else if (control.hasAttribute('aria-current')) control.removeAttribute('aria-current');
+      if (!item.hidden) {
+        firstVisible ??= control;
+        if (selected && key === leadKey) lead = control;
+      }
     }
-    const nextTabStop = lead || itemButton(host.querySelector('[data-entry-index]:not([hidden])'));
-    if (nextTabStop) setEntryTabStop(nextTabStop,0);
+    const nextTabStop = lead || firstVisible;
+    if (nextTabStop !== entryTabStop) {
+      if (entryTabStop?.isConnected) setEntryTabStop(entryTabStop,-1);
+      if (nextTabStop) setEntryTabStop(nextTabStop,0);
+      entryTabStop = nextTabStop;
+    }
     let selectedBytes = 0;
     let haveFiles = false;
     let complete = true;
@@ -2205,8 +2214,8 @@ export function initLocalExplorer({
   }
 
   function layoutMaterialMasonry() {
-    const masonry = table.hasAttribute('data-material-masonry') && !table.hidden && tbody.clientWidth > 0;
-    if (!masonry) {
+    const tableWidth = table.hasAttribute('data-material-masonry') && !table.hidden ? tbody.clientWidth : 0;
+    if (!tableWidth) {
       tbody.removeAttribute('data-masonry-positioned');
       return;
     }
@@ -2216,33 +2225,49 @@ export function initLocalExplorer({
     const style = getComputedStyle(tbody);
     const cssNumber = property => Number.parseFloat(style.getPropertyValue(property)) || 0;
     const start = cssNumber('padding-inline-start');
-    const available = tbody.clientWidth - start - cssNumber('padding-inline-end');
+    const available = tableWidth - start - cssNumber('padding-inline-end');
     const gap = cssNumber('column-gap');
-    const rows = [...tbody.children].filter(row => !row.hidden);
-    let bottoms = [cssNumber('padding-block-start')];
-    tbody.setAttribute('data-masonry-positioned','');
-    for (const row of rows) {
+    const cardUnit = cssNumber('--material-card-unit');
+    const paddingStart = cssNumber('padding-block-start');
+    const paddingEnd = cssNumber('padding-block-end');
+    const layout = [];
+    let cardWidth = available;
+    tbody.toggleAttribute('data-masonry-positioned',true);
+    // Apply all sizes before measuring heights so each card does not force a separate layout.
+    for (const row of tbody.children) {
+      if (row.hidden) continue;
       if (row.matches('.file-material-section-heading')) {
-        row.style.setProperty('--material-row-inline',start + 'px');
-        row.style.setProperty('--material-row-top',Math.max(...bottoms) + 'px');
-        row.style.setProperty('--material-row-width',available + 'px');
         const folderSection = row.nextElementSibling?.hasAttribute('data-material-folder');
-        const desiredWidth = cssNumber('--material-card-unit') * (folderSection ? 2 : 3);
+        const desiredWidth = cardUnit * (folderSection ? 2 : 3);
         const columns = Math.max(1,Math.floor((available + gap) / (desiredWidth + gap)));
-        bottoms = Array(columns).fill(Math.max(...bottoms) + row.offsetHeight + gap);
+        cardWidth = (available - gap * (columns - 1)) / columns;
+        row.style.setProperty('--material-row-width',available + 'px');
+        layout.push({row,columns});
+      } else {
+        const source = row.querySelector('[data-cover-preview] img,.local-explorer-sequence-thumbnail img');
+        const ratio = source?.naturalWidth / source?.naturalHeight || 16 / 9;
+        row.style.setProperty('--material-masonry-aspect',Math.min(3,Math.max(.5,ratio)));
+        row.style.setProperty('--material-row-width',cardWidth + 'px');
+        layout.push({row,width:cardWidth});
+      }
+    }
+    const heights = layout.map(({row}) => row.offsetHeight);
+    let bottoms = [paddingStart];
+    for (const [index,{row,columns,width}] of layout.entries()) {
+      const height = heights[index];
+      if (columns) {
+        const top = Math.max(...bottoms);
+        row.style.setProperty('--material-row-inline',start + 'px');
+        row.style.setProperty('--material-row-top',top + 'px');
+        bottoms = Array(columns).fill(top + height + gap);
         continue;
       }
       const column = bottoms.indexOf(Math.min(...bottoms));
-      const width = (available - gap * (bottoms.length - 1)) / bottoms.length;
-      const source = row.querySelector('[data-cover-preview] img,.local-explorer-sequence-thumbnail img');
-      const ratio = source?.naturalWidth / source?.naturalHeight || 16 / 9;
-      row.style.setProperty('--material-masonry-aspect',Math.min(3,Math.max(.5,ratio)));
       row.style.setProperty('--material-row-inline',start + column * (width + gap) + 'px');
       row.style.setProperty('--material-row-top',bottoms[column] + 'px');
-      row.style.setProperty('--material-row-width',width + 'px');
-      bottoms[column] += row.offsetHeight + gap;
+      bottoms[column] += height + gap;
     }
-    tbody.style.setProperty('--material-masonry-height',Math.max(...bottoms) + cssNumber('padding-block-end') + 'px');
+    tbody.style.setProperty('--material-masonry-height',Math.max(...bottoms) + paddingEnd + 'px');
     if (anchor && restoreRowAnchor(anchor,tab.snapshot.entries) && retainedAnchor)
       retainedAnchor.scrollTop = scroller.scrollTop;
   }

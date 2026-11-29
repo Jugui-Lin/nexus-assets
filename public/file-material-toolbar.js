@@ -45,9 +45,14 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   showJobs,showConnections,openFolder,notify,getStackSequences,setStackSequences}) {
   const doc = root.ownerDocument;
   const query = selector => root.querySelector(selector);
-  const tool = name => query('[data-material-tool="'+name+'"]');
-  const panel = name => query('[data-material-panel="'+name+'"]');
-  const action = name => query('[data-material-action="'+name+'"]');
+  const controls = attribute => new Map([...root.querySelectorAll('['+attribute+']')]
+    .map(node => [node.getAttribute(attribute),node]));
+  const tools = controls('data-material-tool');
+  const panels = controls('data-material-panel');
+  const actions = controls('data-material-action');
+  const tool = name => tools.get(name);
+  const panel = name => panels.get(name);
+  const action = name => actions.get(name);
   const rateValue = query('[data-material-rate-value]');
   const search = query('[data-material-search]');
   const stackSequences = query('[data-material-stack-sequences]');
@@ -63,6 +68,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   const views = [...root.querySelectorAll('[data-material-view]')];
   const quick = [...root.querySelectorAll('[data-material-quick-filter]')];
   const ratings = initFileMaterialRatings();
+  const favoriteMetadata = new WeakMap();
   const facets = Object.fromEntries(['tag','format'].map(name => [name,{
     name, search:query('[data-material-'+name+']'), host:query('[data-material-'+name+'-options]'),
     clear:query('[data-material-clear="'+name+'"]'), include:new Set(), exclude:new Set(),
@@ -85,6 +91,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   let scopeTimer;
 
   const checked = name => quick.find(button => button.dataset.materialQuickFilter === name)?.getAttribute('aria-pressed') === 'true';
+  const hasTagFilter = () => checked('tagged') || facets.tag.include.size > 0 || facets.tag.exclude.size > 0;
   const pressed = (button,value) => button.setAttribute('aria-pressed',String(Boolean(value)));
   const selectedFile = () => {
     if (favorites.isVisible()) return favorites.getSelectedEntry()?.path || null;
@@ -183,22 +190,32 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     host.replaceChildren(...options);
     options.find(button => button.dataset.materialChoice === focused)?.focus({preventScroll:true});
   }
-  function favoriteFacetEntries(omit) {
-    return (favorites.getFacetEntries?.() || favorites.getVisibleEntries()).filter(entry => {
+  function metadata(entry) {
+    let value = favoriteMetadata.get(entry);
+    if (!value) {
       const extension = fileExtension(entry);
-      const tags = (entry.tags || []).map(tagKey);
-      return (omit === 'type' || !kind || materialKind(entry,extension) === kind) &&
-        (omit === 'format' || matchesFacet(facets.format,[extension])) &&
-        (omit === 'tag' || matchesFacet(facets.tag,tags)) &&
-        (!checked('tagged') || tags.length > 0) &&
-        (!minimumRating || Math.max(ratings.get(entry.path),ratings.get(entry.canonicalPath),entry.rating || 0) >= minimumRating);
-    });
+      value = {extension,kind:materialKind(entry,extension),formats:[extension],tags:(entry.tags || []).map(tagKey)};
+      favoriteMetadata.set(entry,value);
+    }
+    return value;
+  }
+  function matchesFavorite(entry,omit,tagged) {
+    const details = metadata(entry);
+    return (omit === 'type' || !kind || details.kind === kind) &&
+      (omit === 'format' || matchesFacet(facets.format,details.formats)) &&
+      (omit === 'tag' || matchesFacet(facets.tag,details.tags)) &&
+      (!tagged || details.tags.length > 0) &&
+      (!minimumRating || Math.max(ratings.get(entry.path),ratings.get(entry.canonicalPath),entry.rating || 0) >= minimumRating);
+  }
+  function favoriteFacetEntries(omit) {
+    const tagged = checked('tagged');
+    return (favorites.getFacetEntries?.() || favorites.getVisibleEntries()).filter(entry => matchesFavorite(entry,omit,tagged));
   }
   function countEntries(omit) {
     if (favorites.isVisible()) {
       return favoriteFacetEntries(omit).map(entry => {
-        const extension = fileExtension(entry);
-        return [materialKind(entry,extension), extension, 1];
+        const {kind,extension} = metadata(entry);
+        return [kind, extension, 1];
       });
     }
     const counts = explorer.getMaterialFormatCounts?.();
@@ -255,10 +272,13 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
         if (extension && (!kind || kind === category)) increment(options,extension,extension.toUpperCase(),count);
       }
     } else {
-      const entries = favorites.isVisible() ? favoriteFacetEntries('tag') : directoryTagEntries;
+      const favoriteView = favorites.isVisible();
+      const entries = favoriteView ? favoriteFacetEntries('tag') : directoryTagEntries;
       for (const entry of entries) {
-        const extension = fileExtension(entry);
-        if (kind && materialKind(entry,extension) !== kind || !matchesFacet(facets.format,[extension])) continue;
+        if (!favoriteView) {
+          const extension = fileExtension(entry);
+          if (kind && materialKind(entry,extension) !== kind || !matchesFacet(facets.format,[extension])) continue;
+        }
         const tags = new Map((entry.tags || []).map(label => [tagKey(label),label]));
         for (const [key,label] of tags) if (key) increment(options,key,label);
       }
@@ -296,18 +316,12 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   function updateFavoritesFilter() {
     const [field,direction] = sort.split(':');
     const sign = direction === 'desc' ? -1 : 1;
-    favorites.setFilter(entry => {
-      const extension = fileExtension(entry);
-      const tags = (entry.tags || []).map(tagKey);
-      return (!kind || materialKind(entry,extension) === kind) &&
-        matchesFacet(facets.format,[extension]) && matchesFacet(facets.tag,tags) &&
-        (!checked('tagged') || tags.length > 0) &&
-        (!minimumRating || Math.max(ratings.get(entry.path),ratings.get(entry.canonicalPath),entry.rating || 0) >= minimumRating);
-    },(left,right) => {
+    const tagged = checked('tagged');
+    favorites.setFilter(entry => matchesFavorite(entry,null,tagged),(left,right) => {
       const name = labelOrder.compare(left.name,right.name);
       const comparison = field === 'size' ? (left.size || 0) - (right.size || 0)
         : field === 'modified' ? instant(left.modified) - instant(right.modified)
-        : field === 'type' ? labelOrder.compare(fileExtension(left),fileExtension(right)) : name;
+        : field === 'type' ? labelOrder.compare(metadata(left).extension,metadata(right).extension) : name;
       return sign * comparison || name;
     });
   }
@@ -318,12 +332,14 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const network = await directoryAddress;
     return [...new Set([current,network].map(fileMaterialPathKey).filter(Boolean))];
   }
-  function pathInDirectory(source,roots) {
+  function materialDepth() {
+    return explorer.getMaterialIncludeSubfolders?.() ? explorer.getMaterialSubfolderDepth?.() ?? Infinity : 0;
+  }
+  function pathInDirectory(source,roots,depth) {
     const key = fileMaterialPathKey(source);
     const base = roots.find(root => key.startsWith(root+'/'));
     if (!base) return null;
     const suffix = source.replaceAll('\\','/').slice(base.length+1);
-    const depth = explorer.getMaterialIncludeSubfolders?.() ? explorer.getMaterialSubfolderDepth?.() ?? Infinity : 0;
     if (suffix.split('/').length - 1 > depth) return null;
     return directory.replace(/[\\/]+$/,'') + '\\' + suffix.replaceAll('/','\\');
   }
@@ -334,8 +350,9 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const roots = await aliases();
     if (opened !== directory || favorites.isVisible()) return;
     const filter = searchInput.value.trim().toLowerCase();
+    const depth = materialDepth();
     directoryTagEntries = (organizer.getSnapshot()?.files || []).filter(record => {
-      if (!pathInDirectory(record.path,roots)) return false;
+      if (!pathInDirectory(record.path,roots,depth)) return false;
       return !filter || record.path.split(/[\\/]/).at(-1).toLowerCase().includes(filter);
     }).map(record => ({...record,name:record.path.split(/[\\/]/).at(-1)}));
     if (panel('tag').matches(':popover-open')) renderFacet(facets.tag);
@@ -348,21 +365,22 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const options = {recentOnly,filesOnly:checked('files-only'),kind,
       includeFormats:[...facets.format.include].sort(),excludeFormats:[...facets.format.exclude].sort()};
     const tagged = checked('tagged');
-    const hasTagFilter = tagged || facets.tag.include.size || facets.tag.exclude.size;
-    if (!hasTagFilter && !minimumRating) {
+    const taggedFilter = hasTagFilter();
+    if (!taggedFilter && !minimumRating) {
       await explorer.setMaterialSelectionFilter(undefined,options);
       return;
     }
     const roots = await aliases();
     if (request !== generation) return;
-    const records = organizer.getSnapshot()?.files || [];
+    const records = taggedFilter ? organizer.getSnapshot()?.files || [] : [];
+    const depth = materialDepth();
     const known = new Map(records.flatMap(record => {
-      const path = pathInDirectory(record.path,roots);
+      const path = pathInDirectory(record.path,roots,depth);
       return path ? [[fileMaterialPathKey(path),{path,tags:(record.tags || []).map(tagKey)}]] : [];
     }));
     const rated = new Map(minimumRating ? ratings.entries().filter(entry => entry.rating >= minimumRating)
       .flatMap(entry => {
-        const path = pathInDirectory(entry.path,roots);
+        const path = pathInDirectory(entry.path,roots,depth);
         return path ? [[fileMaterialPathKey(path),path]] : [];
       }) : []);
     // An exclusion-only tag filter also matches files without metadata.
@@ -384,8 +402,8 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       const known = favoriteCount ?? snapshot?.files?.filter(record => record.favorite).length;
       favoriteBadge.textContent = known == null ? '' : String(known);
     }
-    if (panel('tag').matches(':popover-open')) void refreshTagChoices();
-    refreshFilter();
+    if (!favorites.isVisible() && panel('tag').matches(':popover-open')) void refreshTagChoices();
+    if (!favorites.isVisible() && hasTagFilter()) refreshFilter();
   }
   function renderRating() {
     const path = selectedFile();

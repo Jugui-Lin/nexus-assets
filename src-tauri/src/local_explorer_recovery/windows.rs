@@ -19,12 +19,9 @@ use windows::{
             FileIdInfo, GetFileInformationByHandleEx, DELETE, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
         },
-        System::{
-            Com::{
-                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-            },
-            SystemServices::SFGAO_FOLDER,
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
         },
         UI::Shell::{
             BHID_EnumItems, FOLDERID_RecycleBinFolder, FileOperation, IEnumShellItems,
@@ -119,7 +116,6 @@ struct Bin {
     entries: IEnumShellItems,
     name: PROPERTYKEY,
     original_dir: PROPERTYKEY,
-    deleted_at: PROPERTYKEY,
     _apartment: Apartment,
 }
 
@@ -127,7 +123,6 @@ struct BinItem {
     source: IShellItem,
     data_path: PathBuf,
     original: PathBuf,
-    row: RecycledFile,
 }
 
 fn property(name: PCWSTR) -> Result<PROPERTYKEY, String> {
@@ -152,6 +147,19 @@ fn shell_item(path: &Path) -> windows::core::Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>) }
 }
 
+fn data_path(source: &IShellItem) -> Option<PathBuf> {
+    let path = shell_string(unsafe { source.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?)?;
+    Some(PathBuf::from(path))
+}
+
+fn item_id(path: &Path) -> String {
+    let mut id = String::with_capacity(64);
+    for byte in Sha256::digest(path.to_string_lossy().as_bytes()) {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
 impl Bin {
     fn open() -> Result<Self, String> {
         let apartment = Apartment::initialize()?;
@@ -164,7 +172,6 @@ impl Bin {
             entries,
             name: property(w!("System.FileName"))?,
             original_dir: property(w!("System.Recycle.DeletedFrom"))?,
-            deleted_at: property(w!("System.Recycle.DateDeleted"))?,
             _apartment: apartment,
         })
     }
@@ -176,11 +183,7 @@ impl Bin {
         Ok(item[0].take())
     }
 
-    fn describe(&self, source: IShellItem) -> Option<BinItem> {
-        let data_path = PathBuf::from(shell_string(
-            unsafe { source.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?,
-        )?);
-        let item: IShellItem2 = source.cast().ok()?;
+    fn original(&self, item: &IShellItem2) -> Option<(String, PathBuf)> {
         let read = |property: &PROPERTYKEY| shell_string(unsafe { item.GetString(property) }.ok()?);
         let name = read(&self.name)?;
         let dir = PathBuf::from(read(&self.original_dir)?);
@@ -189,53 +192,46 @@ impl Bin {
             return None;
         }
         validate_file_path(&original).ok()?;
-        let timestamp = unsafe { item.GetFileTime(&self.deleted_at) }
+        Some((name, original))
+    }
+
+    fn describe(&self, source: IShellItem, deleted_at: &PROPERTYKEY) -> Option<RecycledFile> {
+        let data_path = data_path(&source)?;
+        let item: IShellItem2 = source.cast().ok()?;
+        let (name, original) = self.original(&item)?;
+        let timestamp = unsafe { item.GetFileTime(deleted_at) }
             .ok()
             .and_then(|time| {
                 ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime))
                     .checked_sub(FILETIME_EPOCH_OFFSET)
             });
-        let directory = unsafe { source.GetAttributes(SFGAO_FOLDER) }
-            .is_ok_and(|flags| flags.contains(SFGAO_FOLDER));
-        let mut id = String::with_capacity(64);
-        for byte in Sha256::digest(data_path.to_string_lossy().as_bytes()) {
-            let _ = write!(id, "{byte:02x}");
-        }
-        let row = RecycledFile {
-            id,
+        Some(RecycledFile {
+            id: item_id(&data_path),
             name,
             original_path: nexus_core::clean_path(&original),
             deleted_at: timestamp.map(|time| time / 10_000),
-            directory,
-        };
-        Some(BinItem {
-            source,
-            data_path,
-            original,
-            row,
         })
     }
 }
 
 pub(super) fn list() -> Result<RecycleListing, String> {
     let bin = Bin::open()?;
+    let deleted_at = property(w!("System.Recycle.DateDeleted"))?;
     let mut entries = Vec::new();
-    for _ in 0..LIST_LIMIT {
+    let mut scanned = 0;
+    while scanned < LIST_LIMIT {
         let Some(item) = bin.next()? else {
-            entries.sort_by_key(|item: &RecycledFile| std::cmp::Reverse(item.deleted_at));
-            return Ok(RecycleListing {
-                entries,
-                truncated: false,
-            });
+            break;
         };
-        if let Some(row) = bin.describe(item) {
-            entries.push(row.row);
+        scanned += 1;
+        if let Some(row) = bin.describe(item, &deleted_at) {
+            entries.push(row);
         }
     }
     entries.sort_by_key(|item| std::cmp::Reverse(item.deleted_at));
     Ok(RecycleListing {
         entries,
-        truncated: bin.next()?.is_some(),
+        truncated: scanned == LIST_LIMIT && bin.next()?.is_some(),
     })
 }
 
@@ -245,24 +241,23 @@ pub(crate) fn identify_recycled_files(
     if submitted.is_empty() {
         return Ok(Vec::new());
     }
-    let expected: std::collections::HashMap<_, _> = submitted
+    let mut expected: std::collections::HashMap<_, _> = submitted
         .iter()
         .map(|(path, identity)| (nexus_core::clean_path(path).to_lowercase(), *identity))
         .collect();
     let bin = Bin::open()?;
     let mut found = Vec::new();
     // Find matches in the current user’s Windows bin. Paths alone cannot identify a deleted item.
-    while let Some(item) = bin.next()? {
-        if let Some(item) = bin.describe(item) {
-            let key = item.row.original_path.to_lowercase();
-            if expected
-                .get(&key)
-                .is_some_and(|id| id.matches(&item.data_path))
-            {
-                found.push((item.original, item.row.id));
-                if found.len() == expected.len() {
-                    break;
-                }
+    while !expected.is_empty() {
+        let Some(source) = bin.next()? else { break };
+        let Some((_, original)) = source.cast().ok().and_then(|item| bin.original(&item)) else {
+            continue;
+        };
+        let key = nexus_core::clean_path(&original).to_lowercase();
+        if let Some(identity) = expected.get(&key) {
+            if let Some(path) = data_path(&source).filter(|path| identity.matches(path)) {
+                found.push((original, item_id(&path)));
+                expected.remove(&key);
             }
         }
     }
@@ -347,9 +342,15 @@ pub(crate) fn restore(id: &str) -> Result<PathBuf, String> {
         return Err("无效的回收站项目".into());
     }
     let bin = Bin::open()?;
-    while let Some(item) = bin.next()? {
-        if let Some(item) = bin.describe(item).filter(|item| item.row.id == id) {
-            return restore_item(item);
+    while let Some(source) = bin.next()? {
+        if let Some(data_path) = data_path(&source).filter(|path| item_id(path) == id) {
+            if let Some((_, original)) = source.cast().ok().and_then(|item| bin.original(&item)) {
+                return restore_item(BinItem {
+                    source,
+                    data_path,
+                    original,
+                });
+            }
         }
     }
     Err("此项目已离开 Windows 回收站，请刷新后重试。".into())

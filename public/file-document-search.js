@@ -7,26 +7,30 @@ export function initFileDocumentSearch({trigger,dialog,getDirectory,search,locat
   const submit = form.querySelector('button[type="submit"]');
   const status = dialog.querySelector('[role="status"]');
   const results = dialog.querySelector('.file-document-search-results');
-  const create = tag => dialog.ownerDocument.createElement(tag);
+  const owner = dialog.ownerDocument;
+  const create = tag => owner.createElement(tag);
+  const resultButtons = new WeakMap();
   let directory;
   let version = 0;
 
   function setBusy(busy) {
-    submit.disabled = busy;
-    results.setAttribute('aria-busy',String(busy));
+    if (submit.disabled !== busy) submit.disabled = busy;
+    const value = String(busy);
+    if (results.getAttribute('aria-busy') !== value) results.setAttribute('aria-busy',value);
   }
 
   function clearResults(message) {
     version++;
     setBusy(false);
-    results.replaceChildren();
-    results.hidden = true;
-    status.textContent = message;
+    if (results.firstChild) results.replaceChildren();
+    if (!results.hidden) results.hidden = true;
+    if (status.textContent !== message) status.textContent = message;
   }
 
   function update() {
     const current = getDirectory();
-    trigger.disabled = !current;
+    const disabled = !current;
+    if (trigger.disabled !== disabled) trigger.disabled = disabled;
     if (dialog.open && directory !== current) dialog.close();
   }
 
@@ -48,6 +52,17 @@ export function initFileDocumentSearch({trigger,dialog,getDirectory,search,locat
     dialog.close();
   });
 
+  results.addEventListener('click',async event => {
+    const match = resultButtons.get(event.target.closest?.('button'));
+    if (!match || !dialog.open || match.version !== version || directory !== getDirectory()) return;
+    dialog.close();
+    try {
+      if (!await locate(match.path)) notify('索引中的原文件已移动或无法访问。',true);
+    } catch (failure) {
+      notify(String(failure?.message || failure),true);
+    }
+  });
+
   form.addEventListener('input',() => clearResults(''));
   form.addEventListener('submit',async event => {
     event.preventDefault();
@@ -60,6 +75,7 @@ export function initFileDocumentSearch({trigger,dialog,getDirectory,search,locat
     try {
       const {matches,indexed,truncated} = await search({directory,query:terms,field:field.value,recursive:recursive.checked});
       if (!isCurrent()) return;
+      const content = owner.createDocumentFragment();
       for (const match of matches) {
         const row = create('li');
         const button = create('button');
@@ -74,17 +90,10 @@ export function initFileDocumentSearch({trigger,dialog,getDirectory,search,locat
         button.title = match.path;
         button.append(name,path);
         row.append(button);
-        results.append(row);
-        button.addEventListener('click',async () => {
-          if (!isCurrent()) return;
-          dialog.close();
-          try {
-            if (!await locate(match.path)) notify('索引中的原文件已移动或无法访问。',true);
-          } catch (failure) {
-            notify(String(failure?.message || failure),true);
-          }
-        });
+        content.append(row);
+        resultButtons.set(button,{path:match.path,version:request});
       }
+      results.append(content);
       results.hidden = matches.length === 0;
       status.textContent = matches.length
         ? truncated ? '已显示前 ' + matches.length + ' 项。可以缩小搜索范围。' : matches.length + ' 项匹配'

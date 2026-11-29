@@ -11,19 +11,26 @@ const aliases = {
   'show-hidden-folders': '恢复 找回 隐藏 恢复文件夹',
 };
 
+const labelTitles = new WeakMap();
+
 function fieldTitle(field) {
   if (field.hasAttribute('aria-label')) return field.getAttribute('aria-label');
-  const label = field.labels?.[0]?.cloneNode(true);
+  const associated = field.labels?.[0];
+  const cached = associated && labelTitles.get(associated);
+  if (cached !== undefined) return cached;
+  const label = associated?.cloneNode(true);
   if (!label) return '';
   label.querySelector('select')?.remove();
-  return textOf(label);
+  const title = textOf(label);
+  labelTitles.set(associated,title);
+  return title;
 }
 
 function textOf(element) {
   return element.textContent.replace(/\s+/g, ' ').trim();
 }
 
-export function initWorkspaceSettingsSearch(menu, closeMenu) {
+export function initWorkspaceSettingsSearch(menu) {
   const input = menu.querySelector('#workspace-settings-query');
   const results = menu.querySelector('#workspace-settings-matches');
   const panel = input.closest('.workspace-tools-panel');

@@ -18,7 +18,7 @@ function normalizeFavorite(record,shared,pathKey) {
     ext:String(record.ext || ext).slice(0,12).toLowerCase()};
 }
 
-function mergeFavorites(snapshot,legacy,local,pathKey) {
+function mergeFavorites(shared,legacy,local,pathKey) {
   const entries = new Map();
   for (const record of legacy) {
     const entry = normalizeFavorite(record,false,pathKey);
@@ -30,7 +30,7 @@ function mergeFavorites(snapshot,legacy,local,pathKey) {
     const indexed = entries.get(entry.key);
     entries.set(entry.key,{...(indexed || entry),local:true,localPath:entry.path});
   }
-  for (const record of snapshot?.files || []) {
+  for (const record of shared || []) {
     if (!record.favorite) continue;
     const entry = normalizeFavorite(record,true,pathKey);
     if (!entry) continue;
@@ -38,6 +38,10 @@ function mergeFavorites(snapshot,legacy,local,pathKey) {
     entries.set(entry.key,indexed ? {...indexed,...entry,id:indexed.id} : entry);
   }
   return [...entries.values()];
+}
+
+function sameEntries(left,right) {
+  return left === right || left.length === right.length && left.every((entry,index) => entry === right[index]);
 }
 
 export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbnail,openEntry,removeLegacy,onContextMenu,
@@ -93,7 +97,12 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
   let legacy = [];
   let removedWhileLoading;
   let local = readLocal();
+  let entries = [];
   let byPath = new Map();
+  let signatures = new Map();
+  let mergedShared;
+  let mergedLegacy;
+  let mergedLocal;
   let pendingWrite = Promise.resolve();
   let scope;
   let loadRequest;
@@ -107,12 +116,15 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
   let pendingTimer;
   let renderVersion = 0;
   let renderedCards;
+  let renderedSize;
   let queued = [];
   let active = 0;
   let previews = new AbortController();
   let visibleEntries = [];
   let facetEntries = [];
-  let facetSignature;
+  let facetSource;
+  let facetQuery;
+  let visibleSource;
   let filter;
   let compare;
   let previousCount = null;
@@ -129,6 +141,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
   },{root:host,rootMargin:'120px'});
   const pending = new WeakMap();
   const thumbnailCache = new Map();
+  const searchLabels = new WeakMap();
   const entryChanges = new EventTarget();
 
   function previewKey(entry,size) {
@@ -176,12 +189,14 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
   function select(entry) {
     const previous = selectedEntry;
     selectedEntry = entry;
-    for (const current of [previous,entry]) {
+    for (const current of previous?.key === entry?.key ? [entry] : [previous,entry]) {
       if (!current) continue;
       const card = cards.get(current.key);
       const selected = current.key === entry?.key;
       card?.toggleAttribute('data-selected',selected);
-      card?.querySelector('.file-material-favorite-trigger').setAttribute('aria-pressed',String(selected));
+      const control = card?.querySelector('.file-material-favorite-trigger');
+      if (control && control.getAttribute('aria-pressed') !== String(selected))
+        control.setAttribute('aria-pressed',String(selected));
     }
     if (previous?.key !== entry?.key || previous?.path !== entry?.path ||
         previous?.id !== entry?.id || previous?.shared !== entry?.shared) onSelectionChange(entry);
@@ -222,15 +237,17 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
   function saveLocal(entry,path,enabled) {
     const key = fileMaterialPathKey(path);
     if (!key) throw Error('无法识别素材路径。');
+    const updated = new Map(local);
     if (enabled) {
       const {name,size,modified} = entry;
       const record = {path,name,size,modified,favoriteAt:Date.now()};
       storage.setItem(localFavoritePrefix + key,JSON.stringify(record));
-      local.set(key,record);
+      updated.set(key,record);
     } else {
       storage.removeItem(localFavoritePrefix + key);
-      local.delete(key);
+      updated.delete(key);
     }
+    local = updated;
     render();
   }
 
@@ -269,13 +286,53 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     return pendingWrite;
   }
 
-  function render(aliasesChanged = false) {
-    const snapshot = organizer.getSnapshot();
-    const entries = mergeFavorites(snapshot,legacy,local.values(),pathKey);
-    const nextByPath = new Map(entries.map(entry => [entry.key,entry]));
-    const membershipChanged = nextByPath.size !== byPath.size || entries.some(entry => !byPath.has(entry.key));
+  function refreshEntries(aliasesChanged) {
+    const shared = organizer.getSnapshot()?.files;
+    if (!aliasesChanged && shared === mergedShared && legacy === mergedLegacy && local === mergedLocal) return;
+    [mergedShared,mergedLegacy,mergedLocal] = [shared,legacy,local];
+    const nextByPath = new Map();
+    const nextSignatures = new Map();
+    const merged = mergeFavorites(shared,legacy,local.values(),pathKey).map(entry => {
+      const signature = JSON.stringify(entry);
+      const retained = signatures.get(entry.key) === signature ? byPath.get(entry.key) : entry;
+      nextByPath.set(entry.key,retained);
+      nextSignatures.set(entry.key,signature);
+      return retained;
+    });
+    const membershipChanged = nextByPath.size !== byPath.size || merged.some(entry => !byPath.has(entry.key));
     byPath = nextByPath;
+    signatures = nextSignatures;
+    if (!sameEntries(entries,merged)) entries = merged;
     if (membershipChanged || aliasesChanged) onMembershipChange();
+  }
+
+  function refreshVisibleEntries() {
+    if (facetSource !== entries || facetQuery !== search) {
+      facetSource = entries;
+      facetQuery = search;
+      const terms = search ? search.split(/\s+/) : [];
+      const next = terms.length ? entries.filter(entry => {
+        let text = searchLabels.get(entry);
+        if (text === undefined) {
+          text = [entry.name,entry.path,entry.ext,...(entry.tags || [])].join(' ').toLowerCase();
+          searchLabels.set(entry,text);
+        }
+        return terms.every(term => text.includes(term));
+      }) : entries;
+      if (!sameEntries(facetEntries,next)) {
+        facetEntries = next;
+        entryChanges.dispatchEvent(new Event('change'));
+      }
+    }
+    if (visibleSource === facetEntries) return;
+    visibleSource = facetEntries;
+    const next = filter ? facetEntries.filter(filter) : facetEntries.slice();
+    if (compare) next.sort(compare);
+    if (!sameEntries(visibleEntries,next)) visibleEntries = next;
+  }
+
+  function render(aliasesChanged = false) {
+    refreshEntries(aliasesChanged);
     const incomplete = Boolean(loadRequest || organizerRequest || failed || scope?.configured && organizerUnavailable);
     const total = entries.length || (incomplete ? undefined : 0);
     if (total !== previousCount) {
@@ -283,28 +340,21 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
       onCount(previousCount);
     }
     if (!visible) return;
-    facetEntries = search ? entries.filter(entry => {
-      const text = [entry.name,entry.path,entry.ext,...(entry.tags || [])].join(' ').toLowerCase();
-      return search.split(/\s+/).every(term => text.includes(term));
-    }) : entries;
-    const nextFacetSignature = JSON.stringify(facetEntries);
-    if (nextFacetSignature !== facetSignature) {
-      facetSignature = nextFacetSignature;
-      entryChanges.dispatchEvent(new Event('change'));
-    }
-    visibleEntries = facetEntries.slice();
-    if (filter) visibleEntries = visibleEntries.filter(filter);
-    if (compare) visibleEntries.sort(compare);
-    count.hidden = total === undefined;
-    count.textContent = count.hidden ? '' : visibleEntries.length+' 项';
+    refreshVisibleEntries();
+    const countHidden = total === undefined;
+    if (count.hidden !== countHidden) count.hidden = countHidden;
+    const countText = countHidden ? '' : visibleEntries.length+' 项';
+    if (count.textContent !== countText) count.textContent = countText;
     const syncing = Boolean(loadRequest || organizerRequest);
-    status.hidden = visibleEntries.length > 0 || (total === undefined && syncing && !pendingMessage);
-    status.textContent = total === undefined ? syncing ? '正在同步收藏…' : '收藏暂时无法同步'
+    const statusHidden = visibleEntries.length > 0 || (total === undefined && syncing && !pendingMessage);
+    if (status.hidden !== statusHidden) status.hidden = statusHidden;
+    const statusText = total === undefined ? syncing ? '正在同步收藏…' : '收藏暂时无法同步'
       : entries.length ? '没有匹配的收藏' : '暂无收藏';
+    if (status.textContent !== statusText) status.textContent = statusText;
     const size = thumbnailSizes[currentSize];
-    const nextCards = JSON.stringify([size,visibleEntries]);
-    if (nextCards === renderedCards) return;
-    renderedCards = nextCards;
+    if (visibleEntries === renderedCards && size === renderedSize) return;
+    renderedCards = visibleEntries;
+    renderedSize = size;
     observer.disconnect();
     previews.abort();
     previews = new AbortController();
@@ -458,6 +508,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
       if (visible) {
         pendingMessage = false;
         pendingTimer = setTimeout(() => {
+          if (!loadRequest && !organizerRequest) return;
           pendingMessage = true;
           render();
         },300);
@@ -505,6 +556,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     setFilter(predicate,sort) {
       filter = predicate;
       compare = sort;
+      visibleSource = undefined;
       render();
     },
     setDisplay({view,size,fit} = {}) {
