@@ -1,7 +1,7 @@
 const aliases = {
   'appearance-theme': '颜色 配色 深色 浅色 主题 theme',
   'workspace-new-tab-action': '加号 默认 打开 复制当前标签 Ctrl+T',
-  'file-workspace-start-workspace': '启动优先 默认打开 资产库 文件夹 此电脑',
+  'file-workspace-start-workspace': '启动视图 启动优先 默认打开 素材工作区 素材视图 文件夹 此电脑',
   'file-workspace-show-extensions': '后缀 文件格式 扩展名 extension',
   'file-workspace-show-thumbnails': '预览 封面 缩略图 thumbnail',
   'file-workspace-quick-preview': 'Space 空格 快看',

@@ -1,6 +1,13 @@
 const cacheKey = 'nexus-release-notes-v1';
 const releasesUrl = 'https://github.com/Jugui-Lin/nexus-assets/releases';
 const bundledNotes = new Map([
+  ['0.10.70', [
+    'Windows 移除独立素材工作区及其入口。文件夹内保留素材视图、收藏、筛选和预览。',
+    '文件夹工具栏统一「文件列表」与「素材视图」切换，右侧箭头用于收起。',
+    '设置菜单将「默认文件管理器」放在搜索框下方第一项。',
+    '修复收藏卡片的 Shift+F10 右键菜单快捷键。',
+    '为 Windows 任务栏显式设置白底文件夹图标。',
+  ]],
   ['0.10.69', [
     'Nexus 换用白底蓝色文件夹图标。',
     '素材工具栏新增「堆叠序列帧」开关。默认开启，关闭后显示独立帧。',

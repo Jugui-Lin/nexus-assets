@@ -7,7 +7,6 @@ import {initSidebarZones} from './sidebar-zones.js';
 import {initWorkspaceNavigation, normalizeAssetSearchScope} from './workspace-navigation.js';
 import {initAssetCompare} from './asset-compare.js';
 import {initAssetRepresentationStatus} from './asset-representation-status.js';
-import {chooseAssetOriginalLocations, chooseAssetOriginalRetry} from './asset-original-locations.js';
 import {initAssetRecycle} from './asset-recycle.js';
 import {initDuplicateReview} from './duplicate-review.js';
 import {initSmartMapKeywords, storedMapKeywords} from './c4d-map-keywords.js';
@@ -154,6 +153,8 @@ const fileAssetDockDivider = fileWorkspace.querySelector('[data-explorer-dock-di
 const fileAssetDockButton = $('[data-explorer-asset-action="load"]');
 const fileAssetWorkspace = $('#file-asset-workspace');
 const fileAssetWorkspaceSwitch = $('#file-asset-workspace-switch');
+const fileMaterialViewSwitch = $('#file-material-view-switch');
+const fileMaterialModeControls = fileAssetDockButton.parentElement;
 const fileWorkspaceContent = fileWorkspace.querySelector('.local-explorer-content');
 const fileContentHome = document.createComment('file list');
 fileWorkspaceContent.before(fileContentHome);
@@ -167,22 +168,15 @@ let fileDockDirectory = null;
 const sharedSidebar = nativeDragOut ? createExplorerSidebarWidth() : null;
 const fileSidebar = native ? initExplorerSidebar(fileWorkspace,sharedSidebar ?? undefined) : null;
 const workspaceBar = $('#nexus-workspace-bar');
-const workspaceReturnButton = $('#workspace-return');
-const workspaceReturns = new Map();
 const newTabTrigger = $('#workspace-new-tab');
 const newTabMenu = $('#workspace-new-tab-menu');
 const newTabOptions = $('#workspace-new-tab-options');
 if (nativeDragOut) {
-  const slot = document.createElement('div');
-  slot.className = 'workspace-tab-heading nexus-asset-tabs';
-  const folderAdd = workspaceBar.querySelector('[data-explorer-add-tab]');
-  folderAdd.before(slot);
-  slot.append($('#workspace-tab-list'),$('#workspace-split-tabs'),$('#workspace-pane-join'));
-  folderAdd.hidden = true;
-  $('#workspace-tab-add').hidden = true;
+  workspaceBar.querySelector('[data-explorer-add-tab]').hidden = true;
   $('#workspace-new-tab-controls').hidden = false;
-  $('#page-title').parentElement.classList.add('workspace-tabs-moved');
   workspaceBar.querySelector('.local-explorer-workspace-actions').append($('#workspace-settings'));
+  appRoot.hidden = appRoot.inert = true;
+  appRoot.classList.add('hidden');
 }
 const startupStatus = $('#startup-status');
 const explorerDriveAliases = new Map();
@@ -200,8 +194,7 @@ window.addEventListener('storage',event => {
     localExplorer.refreshPreviewCacheSettings?.();
   }
 });
-let assetWorkspaceReady;
-let assetWorkspaceFocus;
+let assetCatalogReady;
 let fileWorkspaceShown = false;
 let fileInspector;
 let fileNewMenu;
@@ -245,9 +238,8 @@ const localExplorer = initLocalExplorer({
   copy:copyWorkspaceText,
   columns:initExplorerColumns,
   onOpenFiles:() => { if (fileWorkspace.hidden) revealFileWorkspace(); },
-  onDetachTab:nativeDragOut ? tab => openDetachedTab('files',tab) : undefined,
-  canCloseLastTab:nativeDragOut ? hasAssetWorkspaceTab : undefined,
-  onOpenAssetLibrary:() => nativeDragOut ? showMaterialFolder() : showAssetWorkspace().catch(error),
+  onDetachTab:nativeDragOut ? openDetachedTab : undefined,
+  onOpenAssetLibrary:() => nativeDragOut ? showMaterialFolder() : showCatalogPreview().catch(error),
   onBrowseAssets:nativeDragOut ? location => browseFolderAssets(location).catch(error) : undefined,
   onSendToC4d:nativeDragOut ? sendExplorerFilesToC4d : undefined,
   onProjectDependencies:nativeDragOut ? path => projectDependencies.show(path) : undefined,
@@ -263,7 +255,6 @@ const localExplorer = initLocalExplorer({
     fileNewMenu?.update();
     fileTeamOrganizer?.selectionChanged();
     fileMaterialToolbar?.stateChanged();
-    renderWorkspaceReturn();
     if (!fileAssetDock.hidden && !assetWorkspaceVisible()) {
       const directory = localExplorer.getCurrentDirectory();
       if (directory !== fileDockDirectory) {
@@ -435,7 +426,6 @@ for (const region of [assetSearchToolbar, assetSearchStrip, $('#asset-pinned-fil
 assetSearchStrip.addEventListener('scroll', alignAssetSearch, {passive:true});
 
 const markedAssets = new Set();
-let originalLocationBatch = null;
 const assetBrowseTabs = new Map();
 const fileStates = new Map();
 let lastFileCheck = null;
@@ -767,13 +757,16 @@ async function refresh({render = true} = {}) {
   Object.assign(state,{sessions,jobs});
   applyPersonalCatalog(catalog);
   if (!render) return;
-  $('#engine-label').textContent = native ? 'RUST CORE' : 'DEV PREVIEW';
+  if (!nativeDragOut) $('#engine-label').textContent = native ? 'RUST CORE' : 'DEV PREVIEW';
   renderNav();
   renderAssets();
   renderConnections();
   c4dDropImport.renderActivity(jobs);
   if (selected()) renderInspector(false);
-  $('#footer-status').textContent = native ? '本地索引已就绪' : '界面开发预览';
+  setCatalogPreviewStatus(native ? '本地索引已就绪' : '界面开发预览');
+}
+function setCatalogPreviewStatus(text) {
+  if (!nativeDragOut) $('#footer-status').textContent = text;
 }
 function folderKey(library, path) { return JSON.stringify([library, path]); }
 const folderEditToggle = $('#toggle-folder-edit');
@@ -830,10 +823,11 @@ function getNavSummary() {
   return navSummary;
 }
 function renderJobCount() {
-  $('#job-count').textContent=state.jobs.filter(j=>['queued','running'].includes(j.status)).length||'';
+  if (!nativeDragOut) $('#job-count').textContent=state.jobs.filter(j=>['queued','running'].includes(j.status)).length||'';
 }
 function renderNav(){
   $('#open-asset-duplicate-review').classList.toggle('hidden',!nativeDragOut || team.active);
+  if (nativeDragOut) return;
   syncAssetSearchToggle();
   favoriteExpiry.render(state.view === 'favorites',state.assets);
   $('#all-count').textContent=state.assets.length;$('#fav-count').textContent=getNavSummary().favorites;
@@ -893,6 +887,7 @@ function renderTags() {
   $('#tag-search').classList.toggle('hidden', !tree.children.size && !search && !suggestions.length);
 }
 function renderLocation() {
+  if (nativeDragOut) return;
   const lib = currentLibrary();
   const collection = currentCollection();
   const folders = folderAncestors(state.folder);
@@ -922,8 +917,6 @@ function renderLocation() {
   note.title = description;
   $('#folder-options').classList.toggle('hidden', !lib || effectiveAssetSearchScope() !== 'location');
   $('#edit-collection').classList.toggle('hidden', !collection);
-  $('#asset-folder-file-view').hidden = !nativeDragOut || !lib?.path || !isAssetView();
-  renderWorkspaceReturn();
   assetFolderHistory.recordLocation();
 }
 function renderSubfolders(focusing) {
@@ -976,6 +969,7 @@ $('#subfolder-grid').addEventListener('click', event => {
   if (event.detail === 0) $('#page-title').focus({preventScroll:true});
 });
 function renderAssets(){
+  if (nativeDragOut) return;
   videoHover?.stop();
   renderAssetSort();
   assetTypePreferences.reload(libraryScope());
@@ -1132,14 +1126,9 @@ function renderAssetOriginGroups(groups,visible,libraries) {
     const marked = items.some(asset => assetSearchLocations.alias(asset));
     const disclosure = `<button type="button" data-asset-origin-group="${escape(key)}" aria-expanded="${assetSearchLocations.opened.has(key)}"
        title="${label}">${icon('chevron')}<strong>${label}</strong><span>${items.length.toLocaleString('zh-CN')} 项</span>${marked ? '<span>有同一 NAS 原件</span>' : ''}</button>`;
-    const original = nativeDragOut && items.find(explorerAssetFile);
-    const directory = original && assetSourceDirectory(original.path);
-    const openFolder = directory ? `<button type="button" class="icon-button asset-origin-open"
-      data-open-origin-directory="${escape(directory)}" aria-label="在文件夹中打开 ${label}" title="在文件夹中打开">${icon('folder')}</button>` : '';
     return `<div class="asset-format-group asset-origin-group" ${list ? 'role="row"' : ''}>
       <div class="asset-origin-group-controls" ${list ? 'role="cell"' : ''}>
         <div class="asset-origin-heading" ${list ? '' : 'role="heading" aria-level="3"'}>${disclosure}</div>
-        ${openFolder}
       </div>
       </div>` +
       (visibleGroups.get(key)?.items || []).map(asset => renderAssetCard(asset,libraries?.get(asset.libraryId))).join('');
@@ -1263,8 +1252,6 @@ function assetCardLabel(asset, duration) {
 function renderBulkBar(focus = currentAssetBrowse()?.focus) {
   $('#bulk-bar').classList.toggle('hidden', !markedAssets.size);
   $('#selection-count').textContent = `已选 ${markedAssets.size} 项`;
-  $('#locate-marked-originals').hidden = !nativeDragOut;
-  renderOriginalLocationFailures();
   $('#focus-marked-assets').hidden = Boolean(focus);
   $('#compare-assets').disabled = markedAssets.size < 2 || markedAssets.size > 4;
   $('#contact-sheet-assets').disabled = markedAssets.size > contactSheetLimit;
@@ -1362,11 +1349,6 @@ $('#collapse-search-locations').addEventListener('click',() => {
   $('#group-search-locations').focus({preventScroll:true});
 });
 $('#asset-grid').addEventListener('click',event => {
-  const open = event.target.closest('[data-open-origin-directory]');
-  if (open) {
-    void openAssetOriginDirectory(open.dataset.openOriginDirectory).catch(error);
-    return;
-  }
   const toggle = event.target.closest('[data-asset-origin-group]');
   if (!toggle) return;
   const key = toggle.dataset.assetOriginGroup;
@@ -1578,7 +1560,7 @@ function resetThumbnails() {
   thumbnailMisses.clear();
   thumbCacheBytes = 0;
   thumbGeneration++;
-  assetRepresentationStatus.updateCover(state.selected);
+  if (!nativeDragOut) assetRepresentationStatus.updateCover(state.selected);
 }
 function loadVisibleThumbs() {
   thumbObserver.disconnect();
@@ -2388,6 +2370,7 @@ const inspectorAssetReferences = initExplorerAssetReferences({
 });
 
 async function renderInspector(loadPreview=true){
+  if (nativeDragOut) return;
   const a=selected();$('#inspector-empty').classList.toggle('hidden',Boolean(a));$('#inspector-content').classList.toggle('hidden',!a);
   assetRepresentationStatus.render();
   inspectorAssetReferences.update(a && {id:a.id,path:a.path || a.relativePath},collectionScope());
@@ -2671,6 +2654,15 @@ function locatePinnedFolder(libraryId, path) {
 
 async function jumpToIndexedAsset(id, stillOpen = () => true, beforeOpen = null, onLocated = null) {
   const scope = collectionScope();
+  if (nativeDragOut) {
+    const file = explorerAssetFile(assetsById.get(id),{retryUnavailable:true});
+    if (!file) throw Error('当前无法访问这项资产的原文件');
+    if (!stillOpen()) return;
+    beforeOpen?.();
+    await browseFolderAssets({path:file.path,selectedPath:file.path});
+    onLocated?.();
+    return;
+  }
   if (editor.saving) throw Error('正在保存资产详情，请稍后再试');
   if (editor.dirty && state.selected !== id && !await confirmDiscardWorkspaceEdits(true)) return;
   if (scope !== collectionScope() || !stillOpen()) return;
@@ -2707,24 +2699,26 @@ const teamAssetMessages = initTeamAssetMessages({
 });
 
 function renderConnections(){
+  const count = state.sessions.length;
+  fileMaterialToolbar?.setConnections(count);
+  dccConnections.render();
+  if (state.view === 'jobs' || materialJobsDialog.open) renderJobs();
+  if (nativeDragOut) return;
   const connectionSummary = $('#connection-summary');
   const placementHosts = onlinePlacementHosts();
-  const count = state.sessions.length;
   const connectionLabel = `DCC 连接中心，${count} 个创作工具实例在线`;
   connectionSummary.dataset.online = String(count > 0);
   $('#connection-count').textContent = count;
-  fileMaterialToolbar?.setConnections(count);
   connectionSummary.setAttribute('aria-label', connectionLabel);
   connectionSummary.title = placementHosts.length
     ? connectionLabel + ' · ' + placementHosts.join('、') + ' 视口放置已就绪'
     : connectionLabel;
-  dccConnections.render();
   const dock = $('#dcc-drop-dock');
   dock.innerHTML = state.sessions.map(session => '<button type="button" tabindex="-1" class="button subtle" title="' +
     (session.dcc === 'c4d' ? '拖入模型或工程以选择导入选项' : '放在这里将直接导入当前场景') + '" data-drop-session="' +
     escape(session.id) + '">' + icon('link') + escape(session.label || dccs[session.dcc]?.name || session.dcc) + '</button>').join('');
   dock.classList.toggle('hidden', !state.sessions.length || !$('#app').classList.contains('dragging-assets'));
-  renderSessions();if(state.view==='jobs' || materialJobsDialog.open)renderJobs();
+  renderSessions();
 }
 const jobList = $('#job-list');
 const materialJobsDialog = $('#file-material-jobs-dialog');
@@ -2790,9 +2784,10 @@ async function setFavorite(a, value) {
   refreshExplorerCatalog();
 }
 function resetFilters(restoreFolder = false, assetWindowAnchor = null, {preserveSearch = false} = {}) {
-  assetFilterToolbar.close();
   Object.assign(state, {kind:'all',tag:null,search:preserveSearch ? state.search : '',limit:60,rating:0,workflow:'',
     formatIncludes:[],formatExcludes:[],tagIncludes:[],tagExcludes:[],quickFilters:[],fileNameQuery:'',fileCheckStatus:'',assetWindowAnchor});
+  if (nativeDragOut) return [];
+  assetFilterToolbar.close();
   if (restoreFolder) Object.assign(state, quickFilters.remembered());
   else if (!assetWindowAnchor && !preserveSearch) quickFilters.saveIfRemembered();
   if (!preserveSearch) {
@@ -2939,12 +2934,14 @@ for (const navigation of $$('#main-nav, #workspace-tools-nav')) {
 const fileWorkspaceButton = $('#open-file-workspace');
 fileWorkspaceButton.classList.toggle('hidden', !native || nativeDragOut);
 fileWorkspaceButton.addEventListener('click', () => { void showFileWorkspace().catch(error); });
-workspaceBar.querySelector('[data-workspace-mode="files"]').addEventListener('click', () => {
-  void showFileWorkspace().catch(error);
-});
-workspaceBar.querySelector('[data-workspace-mode="assets"]').addEventListener('click', () => {
-  if (fileWorkspace.hidden) showMaterialFolder();
-});
+if (native && !nativeDragOut) {
+  const returnToCatalogPreview = document.createElement('button');
+  returnToCatalogPreview.type = 'button';
+  returnToCatalogPreview.className = 'local-explorer-asset-switch';
+  returnToCatalogPreview.textContent = '返回';
+  returnToCatalogPreview.addEventListener('click', () => void showCatalogPreview().catch(error));
+  workspaceBar.querySelector('.local-explorer-workspace-actions').append(returnToCatalogPreview);
+}
 const folderSearch = $('#folder-search');
 folderSearch.addEventListener('input', renderLibraryTree);
 const unlinkDialog = $('#team-unlink-dialog');
@@ -3393,6 +3390,10 @@ const topTools = nativeDragOut ? fileWorkspaceMenu : assetToolbarTools;
 const topToolsTrigger = topTools.querySelector('summary');
 if (nativeDragOut) {
   fileWorkspaceMenu.append(assetToolbarTools.querySelector('.workspace-tools-panel'));
+  const logButton = $('#open-runtime-log');
+  logButton.className = 'nav-item';
+  logButton.addEventListener('click', () => closeTopTools(true));
+  fileWorkspaceMenu.querySelector('[data-workspace-tools-section="application"] .workspace-tools-section-actions').append(logButton);
   assetToolbarTools.hidden = true;
   fileWorkspaceMenu.hidden = false;
 }
@@ -3435,8 +3436,8 @@ initWorkspaceSettingsSearch(topTools, closeTopTools);
 const formatHelp = initFormatHelp({
   api,native,kindName:kind => kinds[kind],
   async context({file,kind,extension}) {
-    if (file) await ensureAssetWorkspace().catch(() => {});
-    const loaded = Boolean(assetWorkspaceReady) && !appRoot.classList.contains('app-starting');
+    if (file) await ensureAssetCatalog().catch(() => {});
+    const loaded = Boolean(assetCatalogReady) && !appRoot.classList.contains('app-starting');
     const asset = file && loaded ? indexedExplorerFile(file.path) : null;
     return {
       name:team.active ? team.info.team.name : personalWorkspace.name,
@@ -3459,11 +3460,11 @@ const projectDependencies = initProjectDependencies({api,async reveal(path) {
 const projectCleanup = initProjectCleanup({api,reveal:path => localExplorer.openPath(path)});
 fileWorkspaceMenu.addEventListener('click', async event => {
   const button = event.target.closest('button[data-asset-workspace-required]');
-  if (!button || (assetWorkspaceReady && !appRoot.classList.contains('app-starting'))) return;
+  if (!button || (assetCatalogReady && !appRoot.classList.contains('app-starting'))) return;
   event.stopPropagation();
   closeTopTools(true);
   try {
-    await ensureAssetWorkspace();
+    await ensureAssetCatalog();
     if (!$('dialog[open]') && !button.hidden && !button.classList.contains('hidden')) button.click();
   } catch (failure) { error(failure); }
 }, {capture:true});
@@ -3533,7 +3534,7 @@ const nexusUpdater = initNexusUpdater({
     return !pendingNativeRequests && !editor.dirty && !editor.saving &&
       !fileInspector?.hasUnsavedChanges?.() &&
       !folderScan && !ingestBusy && !publishing &&
-      !workbenchTabs.busy() &&
+      !workbenchTabs?.busy() &&
       !$('dialog[open]:not(#about-dialog), .asset-menu:not(.hidden), #files-drop-overlay:not(.hidden), .dragging-assets, .marquee-selecting');
   },
 });
@@ -3582,7 +3583,7 @@ async function showClientVersion() {
   try {
     const number = await window.__TAURI__.app.getVersion();
     version.textContent = number;
-    $('#sidebar-version').textContent = '版本 ' + number;
+    if (!nativeDragOut) $('#sidebar-version').textContent = '版本 ' + number;
     return number;
   } catch {
     version.textContent = '无法读取版本号';
@@ -3695,7 +3696,7 @@ function folderPaths() {
 function showFolderScan(message) {
   if (!folderScan) return;
   $('#import-progress').textContent = message;
-  if (folderScan.scope === collectionScope()) $('#footer-status').textContent = message;
+  if (folderScan.scope === collectionScope()) setCatalogPreviewStatus(message);
 }
 function importLocation(library = state.library, folder = state.folder) {
   return JSON.stringify([state.view, library, folder, state.collection, state.recursive,
@@ -3795,7 +3796,7 @@ $('#import-form').addEventListener('submit', async event => {
     folderScan = null;
     importControls.forEach(control => { control.disabled = false; });
     progress.classList.add('hidden');
-    if (scope === collectionScope()) $('#footer-status').textContent = native ? '本地索引已就绪' : '界面开发预览';
+    if (scope === collectionScope()) setCatalogPreviewStatus(native ? '本地索引已就绪' : '界面开发预览');
   }
 });
 
@@ -4378,10 +4379,16 @@ function loadLibraryPreferences() {
   if (appliedLibraryScope === scope) return;
   appliedLibraryScope = scope;
   c4dImportPreferences.checkCacheSize();
-  workbenchTabs.resetScope();
+  const resolution = Number(libraryPreferences.getItem(thumbnailSizeKey));
+  thumbnailSize = Number.isInteger(resolution) && resolution >= 128 && resolution <= 1024 ? resolution : 256;
+  resetThumbnails();
+  if (nativeDragOut) {
+    assetTypePreferences.reload(scope);
+    return;
+  }
+  workbenchTabs?.resetScope();
   const zoom = Number(libraryPreferences.getItem(gridZoomKey));
   const density = libraryPreferences.getItem('nexus-grid-density');
-  const resolution = Number(libraryPreferences.getItem(thumbnailSizeKey));
   state.layout = preferredAssetLayout(libraryPreferences);
   state.thumbnailFit = preferredAssetThumbnailFit(libraryPreferences);
   state.density = ['compact', 'normal', 'large'].includes(density) ? density : 'normal';
@@ -4393,26 +4400,23 @@ function loadLibraryPreferences() {
   folderSearch.value = '';
   $('#tag-search').value = '';
   expandedFolders.clear();
-  thumbnailSize = Number.isInteger(resolution) && resolution >= 128 && resolution <= 1024 ? resolution : 256;
-  resetThumbnails();
   workspaceLayout?.reload?.();
   sidebarZones?.reload?.();
   assetFilterToolbar.reload?.();
 }
 
 function updateWorkspaceLabel() {
-  updateFolderEditToggle();
-  const name = team.active ? team.info?.team.name : personalWorkspace.name;
-  const scopeLabel = !team.active && personalWorkspace.id === 'personal' && name === '默认个人库' ? '个人库' : name;
   $('#workspace-badge').textContent = '团队设置';
+  $('#team-sync-controls').classList.toggle('hidden', !team.active);
+  $('#team-folder-settings').classList.toggle('hidden', !team.active);
+  $('#team-profile-option').classList.toggle('hidden', !team.active && !team.configured);
+  if (nativeDragOut) return;
+  updateFolderEditToggle();
   const folderAction = $('#add-library-small');
   folderAction.title = team.active ? '链接文件夹' : '添加资产目录';
   folderAction.setAttribute('aria-label', folderAction.title);
   folderAction.setAttribute('aria-controls', team.active && native ? 'folder-browser-dialog' : 'import-dialog');
   folderAction.querySelector('use').setAttribute('href', team.active ? '#i-link' : '#i-plus');
-  $('#team-sync-controls').classList.toggle('hidden', !team.active);
-  $('#team-folder-settings').classList.toggle('hidden', !team.active);
-  $('#team-profile-option').classList.toggle('hidden', !team.active && !team.configured);
   const favoriteTab = $('#main-nav [data-view="favorites"]');
   favoriteTab.title = viewLabel('favorites');
   favoriteTab.setAttribute('aria-label', favoriteTab.title);
@@ -5002,7 +5006,7 @@ function renderTeamSettings() {
 
 function setTeamSyncStatus(message) {
   if ($('#team-sync-status').textContent !== message) $('#team-sync-status').textContent = message;
-  if (team.active) $('#footer-status').textContent = message;
+  if (team.active) setCatalogPreviewStatus(message);
 }
 
 function previewChanged(before, after) {
@@ -5203,7 +5207,7 @@ async function openPersonal() {
     await loadCollections();
     await renderInspector(false);
   } else {
-    assetWorkspaceReady = null;
+    assetCatalogReady = null;
   }
   $('#team-dialog').close();
 }
@@ -5342,7 +5346,7 @@ function acceptTeamSettings(data) {
   team.epoch++;
   resetFileTeamThumbnailCacheSettings();
   team.info = null;
-  assetWorkspaceReady = null;
+  assetCatalogReady = null;
   localStorage.setItem('nexus-workspace','team');
   localStorage.setItem('nexus-team-name',data.team.name);
   fileTeamOrganizer.reset();
@@ -7153,8 +7157,8 @@ async function ingestLocalPaths(paths) {
 if (native) {
   window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(event => onFileDrop(event).catch(error)).catch(error);
   window.__TAURI__.event.listen('nexus-personal-catalog-changed', ({payload}) => {
-    if (!assetWorkspaceReady || team.active) return;
-    void assetWorkspaceReady.then(() => {
+    if (!assetCatalogReady || team.active) return;
+    void assetCatalogReady.then(() => {
       if (team.active) return;
       if (payload) {
         const {libraryId,from,to} = payload;
@@ -7176,8 +7180,11 @@ if (native) {
   }).catch(error);
 }
 
-const workspaceLayout = initWorkspaceLayout(libraryPreferences,sharedSidebar);
-initWorkspaceLayoutPresets({
+const workspaceLayout = nativeDragOut ? null : initWorkspaceLayout(libraryPreferences);
+if (nativeDragOut) {
+  $('#workspace-layout-presets').remove();
+  $('#workspace-layout-presets-dialog').remove();
+} else initWorkspaceLayoutPresets({
   preferences:libraryPreferences, scope:libraryScope, closeMenu:() => closeTopTools(true),
   enabled:() => fileWorkspace.hidden && isAssetView() && Boolean(workspaceLayout),
   capture(includeSearch) {
@@ -7309,11 +7316,12 @@ if (nativeDragOut) {
 }
 
 fileAssetWorkspaceSwitch.addEventListener('click',() => {
-  if (fileAssetDockButton.hasAttribute('aria-busy')) return;
-  if (fileAssetWorkspaceActive) showIntegratedFileList();
-  else showMaterialFolder();
+  if (!fileAssetDockButton.hasAttribute('aria-busy')) showIntegratedFileList();
 });
-fileAssetDockButton.hidden = !nativeDragOut;
+fileMaterialViewSwitch.addEventListener('click',() => {
+  if (!fileAssetWorkspaceActive) showMaterialFolder();
+});
+fileMaterialModeControls.hidden = !nativeDragOut;
 fileAssetDockButton.addEventListener('click',() => {
   if (fileAssetDockButton.hasAttribute('aria-busy')) return;
   if (fileAssetDockOpen) void closeFileAssetDock().catch(error);
@@ -7327,7 +7335,6 @@ function showMaterialFolder() {
   fileAssetDockOpen = true;
   fileAssetWorkspaceActive = true;
   renderFileAssetDock();
-  renderWorkspaceReturn();
   if (!wasOpen) localExplorer.refreshFolderTree?.();
 }
 
@@ -7384,9 +7391,10 @@ function renderFileAssetDock() {
   });
   fileMaterialToolbar?.setVisible(integrate);
   fileInspector?.refresh();
-  fileAssetWorkspaceSwitch.hidden = !open;
-  fileAssetWorkspaceSwitch.textContent = integrate ? '文件列表' : '素材工作区';
-  fileAssetWorkspaceSwitch.setAttribute('aria-pressed',String(integrate));
+  fileMaterialModeControls.toggleAttribute('data-material-controls-open',open);
+  fileAssetWorkspaceSwitch.hidden = fileMaterialViewSwitch.hidden = !open;
+  fileAssetWorkspaceSwitch.setAttribute('aria-pressed',String(open && !integrate));
+  fileMaterialViewSwitch.setAttribute('aria-pressed',String(integrate));
   if (!integrate) finishFileAssetEntry();
   else if (!wasIntegrated && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     fileAssetWorkspace.setAttribute('data-file-integration-entering','');
@@ -7402,7 +7410,8 @@ function renderFileAssetDock() {
     workspaceNavigation.render();
   }
   fileAssetDockButton.setAttribute('aria-expanded',String(open));
-  fileAssetDockButton.querySelector('span').textContent = open ? '收起素材工作区' : '展开素材工作区';
+  fileAssetDockButton.title = open ? '收起素材工作区' : '展开素材工作区';
+  fileAssetDockButton.setAttribute('aria-label',fileAssetDockButton.title);
   return listingUpdate;
 }
 
@@ -7415,7 +7424,6 @@ function showIntegratedFileList() {
   if (fileAssetDock.hidden || !fileAssetWorkspaceActive) return;
   fileAssetWorkspaceActive = false;
   renderFileAssetDock();
-  renderWorkspaceReturn();
 }
 
 
@@ -7528,7 +7536,7 @@ async function refreshExplorerC4dSessions() {
 }
 
 async function sendExplorerFilesToC4d({files,stillSelected}) {
-  await ensureAssetWorkspace();
+  await ensureAssetCatalog();
   if (!stillSelected() || $('dialog[open]')) return;
   const scope = collectionScope();
   const checkSelection = () => {
@@ -7560,7 +7568,7 @@ async function sendExplorerFilesToC4d({files,stillSelected}) {
 }
 
 async function dragExplorerFilesOut({paths,entries}) {
-  const initialScope = assetWorkspaceReady && !appRoot.classList.contains('app-starting') ? collectionScope() : null;
+  const initialScope = assetCatalogReady && !appRoot.classList.contains('app-starting') ? collectionScope() : null;
   const result = await invoke('start_local_file_drag',{paths});
   if (fileWorkspace.hidden || initialScope && initialScope !== collectionScope()) return;
   if (result?.bridgeRequired) {
@@ -7570,7 +7578,7 @@ async function dragExplorerFilesOut({paths,entries}) {
   }
   const sessionId = result?.c4dSessionId;
   if (!sessionId || $('dialog[open]')) return;
-  await ensureAssetWorkspace();
+  await ensureAssetCatalog();
   const scope = collectionScope();
   const checkSelection = () => {
     if (fileWorkspace.hidden || scope !== collectionScope() || initialScope && initialScope !== scope) {
@@ -7750,7 +7758,7 @@ const workspaceNavigation = initWorkspaceNavigation({
   canMoveFolder,
   moveFolder,
 });
-const assetFolderHistory = initAssetFolderHistory({
+const assetFolderHistory = !nativeDragOut && initAssetFolderHistory({
   getLocation: () => ({
     scope: `${collectionScope()}:${workbenchTabs.activeId()}`,
     libraryId: state.library,
@@ -7761,14 +7769,9 @@ const assetFolderHistory = initAssetFolderHistory({
   openFolder:openFolder,
   goHome: () => setView('all'),
 });
-workbenchTabs = initWorkspaceTabs({
+if (!nativeDragOut) workbenchTabs = initWorkspaceTabs({
   getScope: collectionScope,
-  onReveal:nativeDragOut ? () => !fileWorkspace.hidden && showAssetWorkspace() : undefined,
-  onRestoreReveal:nativeDragOut ? () => !fileWorkspace.hidden && showAssetWorkspace({ensureTab:false}) : undefined,
-  onEmpty:nativeDragOut ? () => { void showFileWorkspace().catch(error); } : undefined,
-  onDetachTab:nativeDragOut ? tab => openDetachedTab('assets',tab) : undefined,
   canDetachActive:() => !editor.dirty && !editor.saving,
-  doubleClickCloseEnabled:() => nativeDragOut && filePreferences?.get().doubleClickCloseTab,
   capture: captureWorkbenchPage,
   restore: restoreWorkbenchPage,
   onPaneLayout: context => workspaceLayout?.setInspectorContext(context),
@@ -7812,12 +7815,7 @@ workbenchTabs = initWorkspaceTabs({
 });
 shouldConfirmDesktopClose = () => fileInspector?.hasUnsavedChanges?.()
   ? '文件预览窗格里有尚未保存的资产编辑。要关闭这个窗口吗？'
-  : filePreferences?.get().confirmCloseTabs &&
-    localExplorer.getTabCount() + (assetWorkspaceReady ? workbenchTabs.getTabCount() : 0) > 1;
-
-function hasAssetWorkspaceTab() {
-  return Boolean(assetWorkspaceReady && workbenchTabs.getTabCount() && !appRoot.classList.contains('app-starting'));
-}
+  : filePreferences?.get().confirmCloseTabs && localExplorer.getTabCount() > 1;
 
 function renderNewTabPreference(action) {
   const choice = newTabOptions.querySelector('[data-new-tab="'+action+'"]');
@@ -7831,17 +7829,17 @@ function renderNewTabPreference(action) {
 
 if (nativeDragOut) {
   const originalAddFile = workspaceBar.querySelector('[data-explorer-add-tab]');
-  initWorkspaceTabManagement({bar:workspaceBar,files:localExplorer,assets:workbenchTabs,onError:error});
+  initWorkspaceTabManagement({bar:workspaceBar,files:localExplorer,onError:error});
   const filesOption = newTabOptions.querySelector('[data-new-tab="files"]');
   const currentOption = newTabOptions.querySelector('[data-new-tab="current"]');
-  initWorkspaceTabOverview(workspaceBar, hasAssetWorkspaceTab);
-  const canDuplicateCurrent = () => fileWorkspace.hidden ? hasAssetWorkspaceTab() : localExplorer.canDuplicateActive();
+  initWorkspaceTabOverview(workspaceBar);
+  const canDuplicateCurrent = () => localExplorer.canDuplicateActive();
   renderNewTabPreference(filePreferences.get().newTabAction);
   newTabOptions.addEventListener('beforetoggle',event => {
     if (event.newState !== 'open') return;
     newTabOptions.style.setProperty('--new-tab-left',newTabTrigger.getBoundingClientRect().left + 'px');
     filesOption.disabled = originalAddFile.disabled;
-    currentOption.hidden = fileWorkspace.hidden ? !hasAssetWorkspaceTab() : !localExplorer.getTabCount();
+    currentOption.hidden = !localExplorer.getTabCount();
     currentOption.disabled = !canDuplicateCurrent();
   });
   async function openNewTab(action) {
@@ -7854,15 +7852,7 @@ if (nativeDragOut) {
       await localExplorer.addTab();
       return;
     }
-    if (action === 'current') {
-      if (!canDuplicateCurrent()) return;
-      if (fileWorkspace.hidden) workbenchTabs.duplicateActive();
-      else localExplorer.duplicateActive();
-      return;
-    }
-    await showAssetWorkspace({ensureTab:false});
-    if (!fileWorkspace.hidden) return;
-    await workbenchTabs.openView(viewLabel(action),action);
+    if (action === 'current' && canDuplicateCurrent()) localExplorer.duplicateActive();
   }
   newTabTrigger.addEventListener('click',() => {
     const action = filePreferences.get().newTabAction;
@@ -7891,15 +7881,13 @@ let lastWorkspaceWheel = -Infinity;
 if (nativeDragOut) workspaceBar.addEventListener('wheel',event => {
   if (!filePreferences?.get().wheelSwitchTabs || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
       !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY) ||
-      !event.target.closest('[data-explorer-tabs],.nexus-asset-tabs')) return;
+      !event.target.closest('[data-explorer-tabs]')) return;
   event.preventDefault();
   event.stopPropagation();
   if (event.timeStamp - lastWorkspaceWheel < 140) return;
-  const tabs = [...workspaceBar.querySelectorAll('.local-explorer-tab-select, .workspace-tab-trigger')]
+  const tabs = [...workspaceBar.querySelectorAll('.local-explorer-tab-select')]
     .filter(tab => tab.getClientRects().length);
-  const selected = workspaceBar.dataset.activeWorkspace === 'files'
-    ? workspaceBar.querySelector('.local-explorer-tab-select[aria-current="page"]')
-    : workspaceBar.querySelector('.workspace-tab-list[data-pane-focused] .workspace-tab-trigger[aria-selected="true"]');
+  const selected = workspaceBar.querySelector('.local-explorer-tab-select[aria-current="page"]');
   const index = tabs.indexOf(selected);
   const next = index < 0 ? null : tabs[index + Math.sign(event.deltaY)];
   if (next) {
@@ -8394,7 +8382,7 @@ setInterval(async () => {
     activityBusy = false;
   }
 }, 2500);
-async function restoreWorkspace() {
+async function loadAssetCatalog() {
   if (native) {
     const restoreTeam = localStorage.getItem('nexus-workspace') === 'team';
     const [workspace, saved] = await Promise.all([
@@ -8430,41 +8418,36 @@ async function restoreWorkspace() {
   await renderInspector(false);
 }
 
-function ensureAssetWorkspace() {
-  if (!assetWorkspaceReady) {
+function ensureAssetCatalog() {
+  if (!assetCatalogReady) {
     if (fileWorkspace.hidden) startupStatus.classList.remove('hidden');
-    assetWorkspaceReady = restoreWorkspace().catch(failure => {
-      assetWorkspaceReady = null;
-      $('#footer-status').textContent = '加载工作台失败';
+    assetCatalogReady = loadAssetCatalog().catch(failure => {
+      assetCatalogReady = null;
+      setCatalogPreviewStatus('加载工作台失败');
       throw failure;
     }).finally(() => {
       appRoot.classList.remove('app-starting');
       startupStatus.classList.add('hidden');
-      if (assetWorkspaceReady) refreshExplorerCatalog();
+      if (assetCatalogReady) refreshExplorerCatalog();
     });
   }
-  return assetWorkspaceReady;
-}
-
-function revealAssetWorkspace(ensureTab = true) {
-  fileWorkspace.hidden = true;
-  explorerFileDrop?.clear();
-  renderWorkspaceMode();
-  appRoot.classList.remove('hidden');
-  if (appRoot.classList.contains('app-starting')) startupStatus.classList.remove('hidden');
-  if (ensureTab) workbenchTabs.ensureOpen();
+  return assetCatalogReady;
 }
 
 function assetWorkspaceVisible() {
-  return fileWorkspace.hidden;
+  return !nativeDragOut && fileWorkspace.hidden;
 }
 
-async function showAssetWorkspace({ensureTab = true} = {}) {
+async function showCatalogPreview() {
+  if (nativeDragOut) return;
   const returningFromFiles = !fileWorkspace.hidden;
-  revealAssetWorkspace(ensureTab);
-  await ensureAssetWorkspace();
-  if (returningFromFiles && fileWorkspace.hidden)
-    (assetWorkspaceFocus?.isConnected ? assetWorkspaceFocus : $('#page-title')).focus({preventScroll:true});
+  fileWorkspace.hidden = true;
+  renderWorkspaceMode();
+  appRoot.classList.remove('hidden');
+  if (appRoot.classList.contains('app-starting')) startupStatus.classList.remove('hidden');
+  workbenchTabs.ensureOpen();
+  await ensureAssetCatalog();
+  if (returningFromFiles && fileWorkspace.hidden) $('#page-title').focus({preventScroll:true});
 }
 
 function explorerAssetFile(asset,{retryUnavailable = false} = {}) {
@@ -8715,7 +8698,7 @@ if (nativeDragOut) indexedMoveRecovery = initExplorerIndexedRecovery({
 
 function syncIndexedMoveRecovery() {
   if (!indexedMoveRecovery) return;
-  const awaitingCatalog = !assetWorkspaceReady || appRoot.classList.contains('app-starting');
+  const awaitingCatalog = !assetCatalogReady || appRoot.classList.contains('app-starting');
   const teamScope = team.active || awaitingCatalog && localStorage.getItem('nexus-workspace') === 'team';
   indexedMoveRecovery.sync(fileWorkspace.hidden || teamScope ? null : collectionScope());
 }
@@ -8772,10 +8755,35 @@ async function openAssetReference({source,current,sameWorkspace,fromFiles},refer
   if (!found) throw Error('这条引用已移除');
   source();
   editor.dirty = false;
-  const origin = fromFiles && workspaceReturnPoint('files');
-  revealAssetWorkspace();
-  openCollection(reference.id);
-  rememberWorkspaceReturn(origin);
+  if (fromFiles) showFileCollectionReference(reference.id);
+  else openCollection(reference.id);
+}
+
+function showFileCollectionReference(id) {
+  const collection = state.collections.find(item => item.id === id);
+  if (!collection) return;
+  const dialog = $('#file-collection-reference-dialog');
+  const list = $('#file-collection-reference-files');
+  const scope = collectionScope();
+  $('#file-collection-reference-title').textContent = collection.name;
+  const assets = collection.assetIds.map(id => assetsById.get(id)).filter(Boolean);
+  list.replaceChildren(...assets.map(asset => {
+    const button = document.createElement('button');
+    const file = explorerAssetFile(asset,{retryUnavailable:true});
+    button.type = 'button';
+    button.className = 'nav-item';
+    button.textContent = asset.name;
+    button.title = file?.path || asset.relativePath || asset.name;
+    button.disabled = !file;
+    button.addEventListener('click', () => {
+      if (scope !== collectionScope()) return;
+      dialog.close();
+      browseFolderAssets({path:file.path,selectedPath:file.path}).catch(error);
+    });
+    return button;
+  }));
+  if (!assets.length) list.textContent = '暂无可显示的资产';
+  openDialog('#file-collection-reference-dialog');
 }
 
 function explorerFolderMatch(path, address = explorerCatalogAddress) {
@@ -8835,245 +8843,12 @@ async function browseFolderAssets({path,isDirectory,selectedPath,selectedPaths})
   }
 }
 
-const linkedWorkspaceTabs = new Map();
-
-function workspaceReturnPoint(kind) {
-  if (!nativeDragOut) return null;
-  const tab = kind === 'files' ? localExplorer.getTabIdentity?.() : workbenchTabs?.activeId();
-  if (!tab) return null;
-  const scope = collectionScope();
-  const path = kind === 'files' ? localExplorer.getCurrentDirectory() : null;
-  const location = kind === 'files' ? explorerPathKey(path) : [state.view,state.library,state.folder,state.collection];
-  return {kind,tab,scope,path,key:JSON.stringify([scope,kind,tab,location])};
-}
-
-function currentWorkspaceReturnPoint() {
-  return workspaceReturnPoint(assetWorkspaceVisible() ? 'assets' : 'files');
-}
-
-function workspaceReturnAvailable(origin) {
-  if (!origin || origin.scope !== collectionScope()) return false;
-  return origin.kind === 'files' ? localExplorer.hasTabIdentity?.(origin.tab,origin.path) : workbenchTabs.hasTab(origin.tab);
-}
-
-function rememberWorkspaceReturn(origin) {
-  const target = currentWorkspaceReturnPoint();
-  if (!origin || !target || origin.kind === target.kind || origin.scope !== target.scope) return;
-  workspaceReturns.delete(target.key);
-  workspaceReturns.set(target.key,origin);
-  if (workspaceReturns.size > 96) workspaceReturns.delete(workspaceReturns.keys().next().value);
-  renderWorkspaceReturn();
-}
-
-function renderWorkspaceReturn() {
-  const target = currentWorkspaceReturnPoint();
-  const origin = target && workspaceReturns.get(target.key);
-  const available = workspaceReturnAvailable(origin);
-  workspaceReturnButton.hidden = !available;
-  if (!available) return;
-  const label = origin.kind === 'files' ? '返回原文件夹标签页' : '返回原素材工作区标签页';
-  workspaceReturnButton.querySelector('span').textContent = '返回原视图';
-  workspaceReturnButton.title = label;
-  workspaceReturnButton.setAttribute('aria-label',label);
-}
-
-workspaceReturnButton.addEventListener('click',async () => {
-  const target = currentWorkspaceReturnPoint();
-  const origin = target && workspaceReturns.get(target.key);
-  if (!workspaceReturnAvailable(origin)) return renderWorkspaceReturn();
-  workspaceReturnButton.disabled = true;
-  try {
-    if (origin.kind === 'files') {
-      if (!localExplorer.showTabIdentity(origin.tab,origin.path)) return;
-    } else {
-      if (!await workbenchTabs.activateLinkedView(origin.tab) || currentWorkspaceReturnPoint()?.key !== target.key) return;
-      await showAssetWorkspace({ensureTab:false});
-    }
-    if (workspaceReturns.get(target.key) === origin) workspaceReturns.delete(target.key);
-  } catch (failure) { error(failure); }
-  finally {
-    workspaceReturnButton.disabled = false;
-    renderWorkspaceReturn();
-  }
-});
-
-async function browseCurrentAssetsAsFiles() {
-  const library = currentLibrary();
-  const path = diskFolderPath(library || {},state.folder);
-  if (!path || !isAssetView()) return;
-  const folderKey = explorerPathKey(path);
-  const original = record => {
-    const asset = explorerAssetFile(record);
-    return asset?.libraryId === library.id && explorerPathKey(assetSourceDirectory(asset.path)) === folderKey
-      ? asset.path : null;
-  };
-  const selectedFile = original(selected());
-  const directoryFilename = state.fileNameQuery.trim();
-  if (!markedAssets.size) {
-    const result = await revealAssetFileLocation(selectedFile || path,path,{keepDirectorySearch:true,directoryFilename});
-    if (result?.requested && !result.count) toast('原件未出现在当前文件视图，已保留原搜索');
-    return result;
-  }
-  const markedFiles = [];
-  let outside = 0;
-  for (const id of markedAssets) {
-    const file = original(assetsById.get(id));
-    if (file) markedFiles.push(file);
-    else outside++;
-  }
-  const result = await revealAssetFileLocation(path,path,{paths:markedFiles,lead:selectedFile,directoryFilename});
-  if (!result) return;
-  const missing = result.requested-result.count;
-  const details = [
-    outside && `${outside} 项位于其他目录或原件不可用`,
-    missing && `${missing} 个未出现在当前文件视图`,
-    result.limited && `${result.limited} 个超出单次定位上限`,
-  ].filter(Boolean);
-  if (details.length) toast(`已定位 ${result.count} 个原件 · ${details.join(' · ')}`);
-}
-
-let locatingOriginals = false;
-function renderOriginalLocationFailures() {
-  const button = $('#locate-original-failures');
-  const batch = originalLocationBatch;
-  button.hidden = !batch?.failures.length || !batch.current();
-  if (!button.hidden) button.textContent = `定位失败 ${batch.failures.length} 项`;
-}
-
-function originalLocationTarget(id,retryUnavailable = false) {
-  const asset = assetsById.get(id);
-  const path = explorerAssetFile(asset,{retryUnavailable})?.path || '';
-  const indexedPath = asset?.demo ? '' : (asset?.path || asset?.relativePath || '');
-  return {id,name:asset?.name || path.split(/[\\/]/).at(-1) || '未知资产',path,indexedPath};
-}
-
-function groupOriginalLocations(targets,lead) {
-  const folders = new Map();
-  const unavailable = [];
-  for (const target of targets) {
-    const {id,path} = target;
-    const directory = path && assetSourceDirectory(path);
-    const key = explorerPathKey(directory);
-    if (!key) {
-      unavailable.push({...target,path:target.indexedPath,reason:'unavailable'});
-      continue;
-    }
-    if (!folders.has(key)) folders.set(key,{key,directory,files:new Map(),targets:[],lead:null});
-    const group = folders.get(key);
-    group.files.set(explorerPathKey(path),path);
-    group.targets.push(target);
-    if (id === lead) group.lead = path;
-  }
-  const groups = [...folders.values()].map(({files,...group}) => ({...group,paths:[...files.values()]}));
-  groups.sort((left,right) => Number(Boolean(right.lead))-Number(Boolean(left.lead)));
-  return {groups,unavailable};
-}
-
-async function tryOriginalLocations(batch,groups,unavailable,retry = false) {
-  const previousTab = !fileWorkspace.hidden && localExplorer.getTabIdentity();
-  const previousDirectory = previousTab && localExplorer.getCurrentDirectory();
-  const failures = [...unavailable];
-  let opened = 0, count = 0, hidden = 0, failed = 0, capped = 0, limited = 0;
-  let first;
-  for (const {key,directory,paths,lead,targets} of groups) {
-    const current = () => batch.current() && targets.every(({id,path}) => originalLocationTarget(id,retry).path === path);
-    if (!current()) return false;
-    const located = batch.located.get(key) || new Map();
-    const result = await revealAssetFileLocation(directory,directory,{paths,lead,keepTabs:true,
-      retainPaths:[...located.values()],refresh:retry,returnTo:batch.returnTo});
-    if (!result || !current() || fileWorkspace.hidden) return false;
-    if (result.unavailable) {
-      if (result.unavailable === 'tab-limit') capped++;
-      else failed++;
-      failures.push(...targets.map(target => ({...target,reason:result.unavailable})));
-      continue;
-    }
-    first ??= {tab:localExplorer.getTabIdentity(),directory};
-    opened++;
-    count += result.count;
-    hidden += result.requested-result.count;
-    limited += result.limited;
-    const matched = new Map(result.matchedPaths.map(path => [explorerPathKey(path),path]));
-    const beyondLimit = new Set(result.limitedPaths.map(explorerPathKey));
-    for (const [path,original] of matched) located.set(path,original);
-    if (located.size) batch.located.set(key,located);
-    for (const target of targets) {
-      const path = explorerPathKey(target.path);
-      if (!matched.has(path)) failures.push({...target,reason:beyondLimit.has(path) ? 'limited' : 'missing'});
-    }
-  }
-  if (first && groups.length > 1) localExplorer.showTabIdentity(first.tab,first.directory);
-  else if (!opened && !fileWorkspace.hidden && !(previousTab && localExplorer.showTabIdentity(previousTab,previousDirectory))) {
-    revealAssetWorkspace(false);
-    $('#locate-marked-originals').focus({preventScroll:true});
-  }
-  batch.failures = failures;
-  originalLocationBatch = failures.length ? batch : null;
-  renderOriginalLocationFailures();
-  const details = [
-    unavailable.length && `${unavailable.length} 项原件位置不可用`,
-    hidden && `${hidden} 个未出现在当前文件视图`,
-    limited && `${limited} 个超出单次定位上限`,
-    failed && `${failed} 个文件夹无法访问`,
-    capped && `${capped} 个文件夹受标签页上限限制`,
-  ].filter(Boolean);
-  toast(`已在 ${opened} 个文件夹定位 ${count} 个原件${details.length ? ' · '+details.join(' · ') : ''}`,!opened);
-  return true;
-}
-
-async function showOriginalLocationFailures(batch) {
-  while (batch.failures.length && batch.current()) {
-    const located = [...batch.located.values()].reduce((total,paths) => total+paths.size,0);
-    if (!await chooseAssetOriginalRetry(batch.failures,{located,current:batch.current}) || !batch.current()) return;
-    const {groups,unavailable} = groupOriginalLocations(batch.failures.map(({id}) => originalLocationTarget(id,true)),batch.lead);
-    if (!await tryOriginalLocations(batch,groups,unavailable,true)) return;
-  }
-}
-
-async function locateMarkedOriginals() {
-  if (!nativeDragOut || !isAssetView() || !fileWorkspace.hidden || locatingOriginals || $('dialog[open]')) return;
-  const scope = collectionScope();
-  const tab = workbenchTabs.activeId();
-  const viewKey = () => JSON.stringify([state.view,state.library,state.folder,state.collection,state.search,state.fileNameQuery]);
-  const view = viewKey();
-  const targets = [...markedAssets].map(id => originalLocationTarget(id));
-  if (!targets.length) return;
-  const current = () => scope === collectionScope() && tab === workbenchTabs.activeId() && view === viewKey() &&
-    markedAssets.size === targets.length && targets.every(({id}) => markedAssets.has(id));
-  const unchanged = () => current() && targets.every(({id,path}) => originalLocationTarget(id).path === path);
-  const batch = {current,returnTo:workspaceReturnPoint('assets'),lead:state.selected,located:new Map(),failures:[]};
-  const {groups,unavailable} = groupOriginalLocations(targets,batch.lead);
-  locatingOriginals = true;
-  try {
-    const choices = groups.length <= 1 ? groups
-      : await chooseAssetOriginalLocations(groups,{unavailable:unavailable.length,current:unchanged});
-    if (!choices || !fileWorkspace.hidden || !unchanged()) return;
-    if (await tryOriginalLocations(batch,choices,choices.length === groups.length ? unavailable : []))
-      await showOriginalLocationFailures(batch);
-  } finally { locatingOriginals = false; }
-}
-
-$('#locate-marked-originals').addEventListener('click', () => locateMarkedOriginals().catch(error));
-$('#locate-original-failures').addEventListener('click', async () => {
-  if (!originalLocationBatch?.current() || locatingOriginals || $('dialog[open]')) return;
-  locatingOriginals = true;
-  try { await showOriginalLocationFailures(originalLocationBatch); }
-  catch (failure) { error(failure); }
-  finally { locatingOriginals = false; }
-});
-
-$('#asset-folder-file-view').addEventListener('click', () => browseCurrentAssetsAsFiles().catch(error));
 if (nativeDragOut) window.addEventListener('keydown',event => {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || !event.ctrlKey ||
       !event.shiftKey || event.key.toLowerCase() !== 'l' || $('dialog[open]')) return;
-  let action;
-  if (!fileWorkspace.hidden) {
-    action = fileAssetWorkspaceActive ? showIntegratedFileList : showMaterialFolder;
-  } else if (!$('#asset-folder-file-view').hidden) action = browseCurrentAssetsAsFiles;
-  else if (isAssetView() && explorerAssetFile(selected())) action = () => openAssetSourceInFolder(state.selected);
-  if (!action) return;
   event.preventDefault();
-  Promise.resolve(action()).catch(error);
+  if (fileAssetWorkspaceActive) showIntegratedFileList();
+  else showMaterialFolder();
 },{capture:true});
 
 async function resolveExplorerCollectionFiles({scope,files}) {
@@ -9122,22 +8897,8 @@ async function openAssetSourceInFolder(id) {
   const asset = explorerAssetFile(assetsById.get(id));
   const directory = asset && assetSourceDirectory(asset.path);
   if (!directory) throw Error('当前无法访问这项资产的原文件');
-  await revealAssetFileLocation(asset.path,directory);
-}
-
-async function openAssetOriginDirectory(path) {
-  const directory = nativeDragOut && matchFolderAddress(path,[])?.path;
-  if (!directory || !fileWorkspace.hidden) return;
-  const result = await revealAssetFileLocation(directory,directory,{paths:[],keepTabs:true,keepSelection:true});
-  if (!result || fileWorkspace.hidden) return;
-  if (result.unavailable) {
-    revealAssetWorkspace(false);
-    const origin = assetWorkspaceFocus?.isConnected ? assetWorkspaceFocus : $('#group-search-locations');
-    origin.focus({preventScroll:true});
-    toast(result.unavailable === 'tab-limit' ? '文件夹标签已满，请先关闭一页' : '无法打开原件文件夹，请核对路径或挂载',true);
-    return;
-  }
-  $('#explorer-file-content').focus({preventScroll:true});
+  revealFileWorkspace();
+  await localExplorer.revealSource(asset.path,{directory});
 }
 
 function assetSourceDirectory(path) {
@@ -9146,49 +8907,9 @@ function assetSourceDirectory(path) {
   return parent !== normalized ? matchFolderAddress(parent || '/',[])?.path : null;
 }
 
-async function revealAssetFileLocation(path,directory,sourceSelection) {
-  const scope = collectionScope();
-  const assetTab = workbenchTabs.activeId();
-  const origin = sourceSelection?.returnTo || (fileWorkspace.hidden ? workspaceReturnPoint('assets') : null);
-  const directoryKey = explorerPathKey(directory);
-  const assetDirectoryKey = explorerPathKey(diskFolderPath(currentLibrary() || {},state.folder));
-  const existing = [...linkedWorkspaceTabs.values()].findLast(item => item.assetTab === assetTab &&
-    item.scope === scope && item.path === directoryKey);
-  const directoryFilename = sourceSelection?.directoryFilename;
-  const linkedFilename = directoryFilename === undefined ? undefined
-    : {value:directoryFilename,previous:existing?.carriedDirectoryFilename,fileTab:existing?.fileTab};
-  revealFileWorkspace();
-  const options = {directory,preferredTab:existing?.fileTab,linkedFilename};
-  const opened = sourceSelection?.paths ? await localExplorer.revealSources(sourceSelection.paths,{...options,lead:sourceSelection.lead,
-    keepTabs:sourceSelection.keepTabs,keepSelection:sourceSelection.keepSelection,retainPaths:sourceSelection.retainPaths,
-    refresh:sourceSelection.refresh})
-    : await localExplorer.revealSource(path,{...options,keepDirectorySearch:sourceSelection?.keepDirectorySearch});
-  if (!opened || fileWorkspace.hidden || scope !== collectionScope()) return false;
-  if (opened.unavailable) return opened;
-  if (explorerPathKey(localExplorer.getCurrentDirectory()) !== directoryKey) return false;
-  if (sourceSelection?.rememberReturn !== false) rememberWorkspaceReturn(origin);
-  const fileTab = localExplorer.getTabIdentity();
-  if (!fileTab || !assetTab || assetDirectoryKey !== directoryKey) return opened;
-  const key = JSON.stringify([scope,fileTab,directoryKey]);
-  linkedWorkspaceTabs.delete(key);
-  const carriedDirectoryFilename = opened.appliedFilename ??
-    (existing?.fileTab === fileTab ? existing.carriedDirectoryFilename : undefined);
-  linkedWorkspaceTabs.set(key,{scope,fileTab,assetTab,path:directoryKey,
-    carriedFilenameSearch:existing?.carriedFilenameSearch,carriedDirectoryFilename});
-  if (linkedWorkspaceTabs.size > 96) linkedWorkspaceTabs.delete(linkedWorkspaceTabs.keys().next().value);
-  return opened;
-}
-
 function revealFileWorkspace() {
   if (!fileWorkspace.hidden) return showIntegratedFileList();
   fileAssetWorkspaceActive = false;
-  if (nativeDragOut && !localExplorer.getTabCount() && hasAssetWorkspaceTab()) {
-    // Place the empty folder strip after the tabs already open in the window.
-    const folderTabs = workspaceBar.querySelector('[data-explorer-tabs]');
-    const assetTabs = $('#workspace-tab-list').parentElement;
-    if (assetTabs.nextElementSibling !== folderTabs) assetTabs.after(folderTabs);
-  }
-  if (appRoot.contains(document.activeElement)) assetWorkspaceFocus = document.activeElement;
   closeAssetMenu();
   closeTopTools();
   filesOverlay.classList.add('hidden');
@@ -9202,12 +8923,9 @@ function revealFileWorkspace() {
 
 function renderWorkspaceMode() {
   const files = !fileWorkspace.hidden;
-  workspaceBar.hidden = !native || (!files && !nativeDragOut);
-  workspaceBar.dataset.activeWorkspace = files ? 'files' : 'assets';
-  workspaceBar.querySelector('[data-workspace-mode="files"]').setAttribute('aria-pressed',String(files));
-  workspaceBar.querySelector('[data-workspace-mode="assets"]').setAttribute('aria-pressed',String(!files));
+  workspaceBar.hidden = !native || !files;
+  workspaceBar.dataset.activeWorkspace = files ? 'files' : '';
   renderFileAssetDock();
-  renderWorkspaceReturn();
   syncIndexedMoveRecovery();
 }
 
@@ -9216,8 +8934,8 @@ async function showFileWorkspace() {
   await localExplorer.show();
 }
 
-async function openDetachedTab(kind,tab) {
-  const restored = await invoke('open_detached_workspace_tab',{payload:{kind,tab}});
+async function openDetachedTab(tab) {
+  const restored = await invoke('open_detached_workspace_tab',{payload:{kind:'files',tab}});
   if (!restored) toast('新窗口未能恢复此标签页，原标签页已保留',true);
   return restored === true;
 }
@@ -9230,10 +8948,7 @@ async function restoreDetachedWindow() {
     if (payload.kind === 'files') {
       revealFileWorkspace();
       restored = await localExplorer.restoreDetachedTab(payload.tab);
-    } else if (payload.kind === 'assets') {
-      await showAssetWorkspace();
-      restored = await workbenchTabs.restoreDetachedTab(payload.tab);
-    }
+    } else await showFileWorkspace();
   } finally {
     await invoke('finish_detached_workspace_tab',{restored});
   }
@@ -9265,6 +8980,9 @@ async function openShellFolders() {
   }
 }
 
+// Shared tools have moved into the folder frame. The preview shell is browser/macOS-only.
+if (nativeDragOut) appRoot.remove();
+
 if (detachedWindow) {
   await restoreDetachedWindow().catch(error);
 } else if (nativeDragOut) {
@@ -9275,5 +8993,5 @@ if (detachedWindow) {
     await showFileWorkspace().catch(error);
     if (filePreferences.get().startWorkspace === 'assets') showMaterialFolder();
   }
-} else await showAssetWorkspace().catch(error);
+} else await showCatalogPreview().catch(error);
 void clientVersion.then(version => { if (version) releaseNotes.activate(version); });

@@ -1,10 +1,8 @@
-const tabSelectors = '.local-explorer-tab-select, .workspace-tab-trigger';
-
 function normalize(value) {
   return value.normalize('NFKC').toLowerCase().replaceAll('\\','/');
 }
 
-export function initWorkspaceTabOverview(bar, hasAssetView) {
+export function initWorkspaceTabOverview(bar) {
   const owner = bar.ownerDocument;
   const launcher = bar.querySelector('#workspace-tab-overview-open');
   const dialog = owner.getElementById('workspace-tab-overview');
@@ -15,19 +13,13 @@ export function initWorkspaceTabOverview(bar, hasAssetView) {
 
   function render() {
     const terms = normalize(input.value).trim().split(/\s+/).filter(Boolean);
-    const showAssets = hasAssetView();
-    const records = [...bar.querySelectorAll(tabSelectors)].flatMap(tab => {
+    const records = [...bar.querySelectorAll('.local-explorer-tab-select')].flatMap(tab => {
       const label = tab.dataset.tabTitle || tab.querySelector('span')?.textContent.trim();
       if (!label) return [];
-      const files = tab.classList.contains('local-explorer-tab-select');
-      if (!files && !showAssets) return [];
-      const kind = files ? '文件夹' : '资产库';
-      const path = files ? tab.title : tab.dataset.tabLocation || '';
-      const keywords = normalize(`${kind} ${label} ${path}`);
+      const path = tab.title;
+      const keywords = normalize(`文件夹 ${label} ${path}`);
       if (!terms.every(term => keywords.includes(term))) return [];
-      const current = files ? bar.dataset.activeWorkspace === 'files' && tab.hasAttribute('aria-current')
-        : bar.dataset.activeWorkspace === 'assets' && tab.getAttribute('aria-selected') === 'true' &&
-          Boolean(tab.closest('[data-pane-focused]'));
+      const current = tab.hasAttribute('aria-current');
       const row = owner.createElement('button');
       row.type = 'button';
       row.className = 'workspace-tab-overview-result';
@@ -37,7 +29,7 @@ export function initWorkspaceTabOverview(bar, hasAssetView) {
       name.textContent = label;
       const location = owner.createElement('small');
       const pinned = tab.parentElement.hasAttribute('data-pinned') ? ' · 已固定' : '';
-      location.textContent = kind + pinned + (path && path !== label ? ' · ' + path : '');
+      location.textContent = '文件夹' + pinned + (path && path !== label ? ' · ' + path : '');
       row.append(name,location);
       row.addEventListener('click', () => {
         if (!tab.isConnected || !bar.contains(tab)) { render(); input.focus(); return; }

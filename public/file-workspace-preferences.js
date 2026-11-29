@@ -2,7 +2,8 @@ import {matchFolderAddress} from './folder-address.js';
 import {initExplorerShortcutEditor,normalizeExplorerShortcuts} from './local-explorer-shortcuts.js';
 
 const storageKey = 'nexus-file-workspace-preferences-v1';
-const newTabActions = new Set(['menu','files','current','all','favorites','recent']);
+const newTabActions = new Set(['menu','files','current']);
+const legacyAssetTabActions = new Set(['all','favorites','recent']);
 const controlTextScales = new Set(['100','115','130','150']);
 export const defaultFileWorkspacePreferences = Object.freeze({
   startWorkspace:'files',
@@ -88,6 +89,7 @@ function startupPaths(lines) {
 }
 
 function normalizeNewTabAction(value) {
+  if (legacyAssetTabActions.has(value)) return 'files';
   return newTabActions.has(value) ? value : defaults.newTabAction;
 }
 
@@ -97,6 +99,7 @@ function normalizeStartWorkspace(value) {
 
 export function validateFilePreference(key, value) {
   if (!Object.hasOwn(defaults,key)) throw Error('此版本没有这项偏好。');
+  if (key === 'newTabAction' && legacyAssetTabActions.has(value)) return 'files';
   if (key === 'startupPaths' && Array.isArray(value) && value.length <= 24 &&
       value.every(path => typeof path === 'string' && path.trim())) return startupPaths(value);
   if (key === 'shortcutBindings' && value && typeof value === 'object' && !Array.isArray(value))

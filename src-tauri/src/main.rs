@@ -1210,6 +1210,9 @@ fn main() {
         }
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    workspace_windows::set_taskbar_identity(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = {
@@ -1505,7 +1508,7 @@ fn main() {
             team_desktop::team_edit,
             team_desktop::team_favorite
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .map(|app| {
             app.run(|handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {

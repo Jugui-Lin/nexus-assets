@@ -1,6 +1,6 @@
 import {initExplorerContextMenu} from './local-explorer-context.js';
 
-export function initWorkspaceTabManagement({bar,files,assets,onError}) {
+export function initWorkspaceTabManagement({bar,files,onError}) {
   const owner = bar.ownerDocument;
   const choices = bar.querySelector('#workspace-new-tab-options');
   const showMenu = initExplorerContextMenu(bar);
@@ -16,22 +16,15 @@ export function initWorkspaceTabManagement({bar,files,assets,onError}) {
   choices.querySelector('[data-new-tab="settings"]').previousElementSibling.before(reopenButton);
   let restoring = false;
 
-  function restoreTarget() {
-    const inFiles = bar.dataset.activeWorkspace === 'files';
-    const order = inFiles ? [files,assets] : [assets,files];
-    return order.find(controller => controller.hasClosedTabs?.());
-  }
+  const restoreLabel = '重新打开已关闭的文件夹标签';
+  reopenButton.querySelector('span').textContent = restoreLabel;
 
-  function restoreLabel(controller) {
-    return '重新打开已关闭的' + (controller === files ? '文件夹标签' : '资产标签');
-  }
-
-  async function restore(controller) {
-    if (!controller || restoring) return;
+  async function restore() {
+    if (!files.hasClosedTabs?.() || restoring) return;
     restoring = true;
     try {
       if (choices.matches(':popover-open')) choices.hidePopover();
-      await controller.restoreClosedTab();
+      await files.restoreClosedTab();
     } catch (failure) {
       onError(failure);
     } finally {
@@ -41,64 +34,53 @@ export function initWorkspaceTabManagement({bar,files,assets,onError}) {
 
   choices.addEventListener('beforetoggle',event => {
     if (event.newState !== 'open') return;
-    const target = restoreTarget();
-    reopenButton.hidden = !target;
-    reopenButton.querySelector('span').textContent = target ? restoreLabel(target) : '';
+    reopenButton.hidden = !files.hasClosedTabs?.();
   });
-  reopenButton.addEventListener('click',() => void restore(restoreTarget()));
+  reopenButton.addEventListener('click',() => void restore());
 
-  function forElement(element) {
-    const tab = files.findManagedTab?.(element);
-    if (tab) return {controller:files,tab};
-    const assetTab = assets.findManagedTab(element);
-    return assetTab ? {controller:assets,tab:assetTab} : null;
-  }
-
-  async function contextMenu({controller,tab},{x,y} = {}) {
+  async function contextMenu(tab,{x,y} = {}) {
     const result = await showMenu({x,y,items:[
       {id:'pin',label:tab.pinned ? '取消固定标签' : '固定标签'},
       {id:'close',label:'关闭标签'},
-      {id:'close-others',label:'关闭其他标签',disabled:controller.canCloseOtherTabs?.(tab.id) === false},
+      {id:'close-others',label:'关闭其他标签',disabled:files.canCloseOtherTabs?.(tab.id) === false},
       {separator:true},
-      {id:'reopen',label:restoreLabel(controller),shortcut:'Ctrl+Shift+T',disabled:!controller.hasClosedTabs?.()},
+      {id:'reopen',label:restoreLabel,shortcut:'Ctrl+Shift+T',disabled:!files.hasClosedTabs?.()},
     ]});
     try {
-      if (result === 'pin') controller.setTabPinned(tab.id,!tab.pinned);
-      if (result === 'close') await controller.closeManagedTab(tab.id);
-      if (result === 'close-others') await controller.closeOtherTabs(tab.id);
-      if (result === 'reopen') await restore(controller);
+      if (result === 'pin') files.setTabPinned(tab.id,!tab.pinned);
+      if (result === 'close') await files.closeManagedTab(tab.id);
+      if (result === 'close-others') await files.closeOtherTabs(tab.id);
+      if (result === 'reopen') await restore();
     } catch (failure) { onError(failure); }
   }
 
   bar.addEventListener('contextmenu',event => {
-    const target = forElement(event.target);
-    if (!target || owner.querySelector('dialog[open]')) return;
+    const tab = files.findManagedTab?.(event.target);
+    if (!tab || owner.querySelector('dialog[open]')) return;
     event.preventDefault();
     event.stopPropagation();
-    const anchor = event.target.closest('.local-explorer-tab,.workspace-tab')
-      ?.querySelector('.local-explorer-tab-select,.workspace-tab-trigger');
+    const anchor = event.target.closest('.local-explorer-tab')?.querySelector('.local-explorer-tab-select');
     anchor?.focus({preventScroll:true});
     const point = event.clientX || event.clientY ? {x:event.clientX,y:event.clientY} : undefined;
-    void contextMenu(target,point);
+    void contextMenu(tab,point);
   });
 
   bar.addEventListener('keydown',event => {
     if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
-    const target = forElement(event.target);
-    if (!target || owner.querySelector('dialog[open]')) return;
+    const tab = files.findManagedTab?.(event.target);
+    if (!tab || owner.querySelector('dialog[open]')) return;
     event.preventDefault();
     event.stopPropagation();
-    void contextMenu(target);
+    void contextMenu(tab);
   });
 
   owner.defaultView.addEventListener('keydown',event => {
     if (bar.hidden || event.defaultPrevented || event.isComposing || event.altKey || !event.shiftKey ||
         !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 't' ||
         owner.querySelector('dialog[open], .local-explorer-context-menu:not([hidden])')) return;
-    const controller = restoreTarget();
-    if (!controller) return;
+    if (!files.hasClosedTabs?.()) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) void restore(controller);
+    if (!event.repeat) void restore();
   },{capture:true});
 }

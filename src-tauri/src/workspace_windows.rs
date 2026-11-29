@@ -25,7 +25,6 @@ const MAX_TAB_BYTES: usize = 1024 * 1024;
 #[serde(rename_all = "lowercase")]
 enum TabKind {
     Files,
-    Assets,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -136,6 +135,48 @@ fn main_config(app: &AppHandle) -> Option<&tauri::utils::config::WindowConfig> {
         .find(|config| config.label == MAIN_LABEL)
 }
 
+#[cfg(windows)]
+pub(crate) fn set_taskbar_identity(identifier: &str) {
+    use windows::{core::HSTRING, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
+
+    // Use the same identifier the installer writes to the app shortcuts.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(identifier)) };
+}
+
+#[cfg(windows)]
+fn set_taskbar_icon(window: &WebviewWindow) {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::{LPARAM, WPARAM},
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{LoadIconW, SendMessageW, ICON_BIG, WM_SETICON},
+        },
+    };
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    unsafe {
+        let Ok(module) = GetModuleHandleW(PCWSTR::null()) else {
+            return;
+        };
+        let resource = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID;
+        // LoadIconW returns a shared system-sized icon valid for the process lifetime.
+        let Ok(icon) = LoadIconW(
+            Some(module.into()),
+            PCWSTR(usize::from(resource) as *const u16),
+        ) else {
+            return;
+        };
+        // Tauri's window icon fills ICON_SMALL. The taskbar prefers ICON_BIG.
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+    }
+}
+
 fn build_workspace_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     let mut config = main_config(app)
         .ok_or(tauri::Error::WindowNotFound)?
@@ -149,7 +190,10 @@ fn build_workspace_window(app: &AppHandle, label: &str) -> tauri::Result<Webview
     let builder = builder.decorations(false).shadow(true);
     let window = builder.build()?;
     #[cfg(windows)]
-    super::configure_main_window_frame(&window);
+    {
+        set_taskbar_icon(&window);
+        super::configure_main_window_frame(&window);
+    }
     Ok(window)
 }
 

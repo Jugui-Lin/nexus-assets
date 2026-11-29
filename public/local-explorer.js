@@ -664,8 +664,6 @@ export function initLocalExplorer({
   const viewButtons = [...panel.querySelectorAll('[data-explorer-view]')];
   const buttons = new Map([...panel.querySelectorAll('[data-explorer-action]')]
     .map(button => [button.dataset.explorerAction,button]));
-  const assetButton = navigation.querySelector('[data-explorer-assets]');
-  if (assetButton) buttons.set('close',assetButton);
   const browseAssetsButton = panel.querySelector('[data-explorer-asset-action="locate"]');
   const favoriteAssetButton = panel.querySelector('[data-explorer-asset-action="favorite"]');
   const collectAssetsButton = panel.querySelector('[data-explorer-asset-action="collect"]');
@@ -4963,7 +4961,6 @@ export function initLocalExplorer({
       return;
     }
     if (!isActive() || event.defaultPrevented || event.isComposing || menuOpen || owner.querySelector('dialog[open]')) return;
-    if (event.target.closest?.('#app[data-file-integration]')) return;
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
       if (commandSearch.show()) {
         event.preventDefault();
@@ -4976,7 +4973,6 @@ export function initLocalExplorer({
       event.stopPropagation();
       return;
     }
-    if (event.target.closest?.('.nexus-asset-tabs, #workspace-tab-add')) return;
     const key = event.key.toLowerCase();
     const modified = event.ctrlKey || event.metaKey;
     const editing = event.target.closest?.('input,textarea,select,[contenteditable="true"]');
@@ -5014,7 +5010,7 @@ export function initLocalExplorer({
       return;
     }
     if (!assetSearchResult && !editing && contextMenu && (key === 'contextmenu' || key === 'f10' && event.shiftKey)) {
-      if (event.target.closest?.('[data-explorer-tab-id]')) return;
+      if (event.target.closest?.('[data-explorer-tab-id], .file-material-favorite-trigger')) return;
       event.preventDefault();
       event.stopPropagation();
       if (sequence) {

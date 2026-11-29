@@ -79,7 +79,7 @@
   <button type="button" data-window-action="close" title="关闭窗口" aria-label="关闭窗口"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
 </template>
 <div id="startup-status" role="status">正在打开工作空间…</div>
-<header id="nexus-workspace-bar" class="local-explorer-tab-bar" aria-label="Nexus 工作区" hidden>
+<header id="nexus-workspace-bar" class="local-explorer-tab-bar" aria-label="文件夹标签与工具" hidden>
       <nav class="local-explorer-tabs" data-explorer-tabs aria-label="文件夹标签页"></nav>
       <button type="button" class="explorer-icon-button" data-explorer-add-tab aria-label="新建文件夹标签页" title="新建文件夹标签页"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
       <div id="workspace-new-tab-controls" hidden>
@@ -90,21 +90,15 @@
         <button type="button" data-new-tab="files" autofocus><svg aria-hidden="true"><use href="#i-folder"/></svg>文件夹标签页</button>
         <hr>
         <button type="button" data-new-tab="current"><svg aria-hidden="true"><use href="#i-stack"/></svg>复制当前标签</button>
-        <button type="button" data-new-tab="all"><svg aria-hidden="true"><use href="#i-grid"/></svg>全部资产</button>
-        <button type="button" data-new-tab="favorites"><svg aria-hidden="true"><use href="#i-star"/></svg>资产收藏</button>
-        <button type="button" data-new-tab="recent"><svg aria-hidden="true"><use href="#i-clock"/></svg>最近入库</button>
         <hr>
         <button type="button" data-new-tab="settings" aria-haspopup="dialog" aria-controls="workspace-tab-preferences-dialog"><svg aria-hidden="true"><use href="#i-settings"/></svg>设置默认新建标签页…</button>
       </div>
       <div data-window-drag aria-hidden="true" hidden></div>
       <div class="local-explorer-workspace-actions">
-        <button type="button" id="workspace-return" class="local-explorer-asset-switch" hidden><svg aria-hidden="true"><use href="#i-undo"/></svg><span>返回原视图</span></button>
         <button type="button" id="workspace-tab-overview-open" class="explorer-icon-button" aria-label="搜索标签页" title="搜索标签页 (Ctrl+Shift+A)" aria-haspopup="dialog" aria-controls="workspace-tab-overview" aria-keyshortcuts="Control+Shift+A" hidden><svg aria-hidden="true"><use href="#i-search"/></svg></button>
         <details id="file-workspace-menu" class="top-tools" hidden>
           <summary class="explorer-icon-button" id="file-workspace-settings" title="设置与工具" aria-label="设置与工具"><svg aria-hidden="true"><use href="#i-list"/></svg></summary>
         </details>
-        <button type="button" class="local-explorer-asset-switch" data-workspace-mode="files" aria-pressed="false"><svg aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
-        <button type="button" class="local-explorer-asset-switch" data-workspace-mode="assets" aria-pressed="false" data-explorer-assets data-explorer-action="close"><svg aria-hidden="true"><use href="#i-stack"/></svg>素材工作区</button>
       </div>
       <div class="nexus-window-controls" data-window-controls role="group" aria-label="窗口操作" hidden></div>
     </header>
@@ -124,6 +118,7 @@
             <input id="workspace-settings-query" type="search" placeholder="搜索设置…" aria-label="搜索设置" aria-controls="workspace-settings-matches">
           </label>
           <div id="workspace-settings-matches" hidden></div>
+          <button id="folder-system-integration" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="folder-system-integration-dialog"><svg aria-hidden="true"><use href="#i-folder"/></svg>默认文件管理器</button>
           <button type="button" class="nav-item" data-file-workspace-command="preferences" aria-haspopup="dialog" aria-controls="file-workspace-preferences-dialog"><svg aria-hidden="true"><use href="#i-folder"/></svg>文件夹设置</button>
           <button type="button" class="nav-item" data-file-workspace-command="tab-preferences" aria-haspopup="dialog" aria-controls="workspace-tab-preferences-dialog"><svg aria-hidden="true"><use href="#i-stack"/></svg>标签页设置</button>
           <button id="file-preference-transfer" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="file-preference-transfer-dialog"><svg aria-hidden="true"><use href="#i-settings"/></svg>备份与恢复设置…</button>
@@ -166,7 +161,6 @@
           <details class="workspace-tools-section" name="workspace-tools-sections" data-workspace-tools-section="application">
             <summary><svg aria-hidden="true"><use href="#i-info"/></svg>应用与帮助<svg class="workspace-tools-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
             <div class="workspace-tools-section-actions">
-              <button id="folder-system-integration" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="folder-system-integration-dialog"><svg aria-hidden="true"><use href="#i-folder"/></svg>默认文件管理器</button>
               <button type="button" class="nav-item" data-file-workspace-command="shortcut"><svg aria-hidden="true"><use href="#i-explorer-computer"/></svg>添加桌面快捷方式</button>
               <button type="button" class="nav-item" data-file-workspace-command="updates"><svg aria-hidden="true"><use href="#i-refresh"/></svg>检查更新</button>
               <button type="button" class="nav-item" data-file-workspace-command="feedback"><svg aria-hidden="true"><use href="#i-mail"/></svg>反馈</button>
@@ -364,7 +358,6 @@
       </div>
       <div class="results-actions">
         <div id="asset-folder-actions" class="workspace-folder-actions hidden" role="group" aria-label="当前文件夹操作">
-          <button id="asset-folder-file-view" class="text-button workspace-folder-view" type="button" title="文件视图 (Ctrl+Shift+L)" aria-keyshortcuts="Control+Shift+L" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg><span>文件视图</span></button>
         </div>
         <label id="folder-options" class="folder-options hidden"><input id="include-descendants" type="checkbox" checked>包含子文件夹</label>
         <button id="group-search-locations" type="button" class="text-button" aria-pressed="false" hidden>按原件位置分组</button>
@@ -386,8 +379,6 @@
       <strong id="selection-count"></strong>
       <button id="add-to-collection" class="button subtle"><svg><use href="#i-stack"/></svg>加入合集</button>
       <button id="preview-marked-assets" type="button" class="button subtle">预览所选</button>
-      <button id="locate-marked-originals" type="button" class="button subtle" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg>定位原件</button>
-      <button id="locate-original-failures" type="button" class="button subtle" hidden></button>
       <button id="contact-sheet-assets" type="button" class="button subtle" title="将所选素材制作成校样图，最多 16 项">校样图</button>
       <button id="focus-marked-assets" type="button" class="button subtle"><svg aria-hidden="true"><use href="#i-locate"/></svg>聚焦所选</button>
       <button id="compare-assets" type="button" class="button subtle" disabled>并排对比</button>
@@ -517,8 +508,11 @@
       <button type="button" id="open-file-workspace-preferences" class="explorer-icon-button" title="文件夹设置" aria-label="文件夹设置" aria-haspopup="dialog" aria-controls="file-workspace-preferences-dialog"><svg aria-hidden="true"><use href="#i-settings"/></svg></button>
       <button type="button" class="explorer-icon-button" data-explorer-command-search title="文件夹命令搜索（Ctrl+Shift+P）" aria-label="文件夹命令搜索" aria-haspopup="dialog" aria-controls="explorer-command-search" aria-keyshortcuts="Control+Shift+P"><svg aria-hidden="true"><use href="#i-sparkles"/></svg></button>
       <button type="button" data-explorer-asset-action="locate" title="在素材工作区查看" aria-label="在素材工作区查看" disabled><svg aria-hidden="true"><use href="#i-locate"/></svg><span>在素材工作区查看</span></button>
-      <button type="button" class="local-explorer-asset-switch" id="file-asset-workspace-switch" aria-controls="file-asset-workspace" hidden>文件列表</button>
-      <button type="button" data-explorer-asset-action="load" aria-controls="file-asset-dock" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-stack"/></svg><span>展开素材工作区</span></button>
+      <div class="file-material-mode-controls" role="group" aria-label="文件夹显示方式" hidden>
+        <button type="button" id="file-asset-workspace-switch" aria-controls="explorer-file-content" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#i-list"/></svg><span>文件列表</span></button>
+        <button type="button" id="file-material-view-switch" aria-controls="file-asset-workspace" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#i-stack"/></svg><span>素材视图</span></button>
+        <button type="button" data-explorer-asset-action="load" aria-controls="file-asset-dock" aria-expanded="false" aria-label="展开素材工作区" title="展开素材工作区"><svg class="file-material-expand-icon" aria-hidden="true"><use href="#i-stack"/></svg><svg class="file-material-collapse-icon" aria-hidden="true"><use href="#i-chevron"/></svg><span>素材工作区</span></button>
+      </div>
     </div>
     <div class="local-explorer-bar">
       <nav class="local-explorer-nav" aria-label="文件夹导航">
@@ -750,6 +744,10 @@
     <div data-explorer-drop-hint role="status" hidden></div>
   </section>
 </main>
+<dialog id="file-collection-reference-dialog" class="modal compact-dialog" aria-labelledby="file-collection-reference-title">
+  <div class="modal-header"><h2 id="file-collection-reference-title">合集</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div id="file-collection-reference-files" class="file-collection-reference-files"></div>
+</dialog>
 <dialog id="explorer-c4d-send" class="modal compact-dialog" aria-labelledby="explorer-c4d-send-title">
   <div class="modal-header"><h2 id="explorer-c4d-send-title">发送到 Cinema 4D</h2></div>
   <form id="explorer-c4d-send-form">
@@ -819,9 +817,6 @@
           <option value="menu">显示选择菜单</option>
           <option value="files">文件夹标签页</option>
           <option value="current">复制当前标签</option>
-          <option value="all">全部资产</option>
-          <option value="favorites">资产收藏</option>
-          <option value="recent">最近入库</option>
         </select>
       </label>
       <p id="workspace-new-tab-hint" class="muted">点击「＋」或按 <kbd>Ctrl</kbd> + <kbd>T</kbd> 时使用此设置。</p>
@@ -843,13 +838,13 @@
     <section id="file-preferences-general" class="folder-preferences-panel" data-file-preferences-panel="general" role="tabpanel" aria-labelledby="file-preferences-general-tab">
       <button type="button" id="file-workspace-default-manager" class="button subtle" aria-haspopup="dialog" aria-controls="folder-system-integration-dialog">默认文件管理器…</button>
       <label class="folder-preferences-location" for="file-workspace-start-workspace">
-        <span>启动工作区</span>
+        <span>启动时打开</span>
         <select id="file-workspace-start-workspace" aria-describedby="file-workspace-start-hint">
-          <option value="assets">素材工作区</option>
-          <option value="files">文件夹</option>
+          <option value="assets">文件夹素材视图</option>
+          <option value="files">文件列表</option>
         </select>
       </label>
-      <p id="file-workspace-start-hint" class="muted">启动工作区保存在本机，下次从应用图标打开 Nexus 时生效。</p>
+      <p id="file-workspace-start-hint" class="muted">下次从应用图标打开 Nexus 时生效。</p>
       <fieldset class="folder-preferences-group">
         <legend>首次打开文件夹时</legend>
         <div class="folder-preferences-location">
