@@ -1034,6 +1034,13 @@ async fn read_file_listing<T: Send + 'static>(
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn invalidate_local_file_parent(path: &Path) {
+    if let Some(parent) = path.parent() {
+        DIRECTORIES.invalidate(parent);
+    }
+}
+
 fn normalized_query(query: Option<String>) -> Option<String> {
     query
         .map(|value| value.trim().to_lowercase())

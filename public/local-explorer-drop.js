@@ -193,8 +193,9 @@ export function initExplorerFileDrop({root, explorer, getAdditionalDragSource, t
     }
     busy = true;
     try {
-      await transfer({paths,directoryPath:target.path,effect:target.effect});
-      report((target.effect === 'move' ? '已移动到 ' : '已复制到 ') + target.label);
+      const outcome = await transfer({paths,directoryPath:target.path,effect:target.effect});
+      if (outcome?.skipped) report('完成 ' + outcome.completed + ' 项，跳过 ' + outcome.skipped + ' 项');
+      else report((target.effect === 'move' ? '已移动到 ' : '已复制到 ') + target.label);
     } catch (failure) {
       report(String(failure?.message || failure),true);
     } finally {

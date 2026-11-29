@@ -5,11 +5,12 @@ const thumbnailSizes = {small:128,medium:256,large:384,'extra-large':512};
 const star = '收藏';
 const syncInterval = 60_000;
 const retryInterval = 10_000;
+const localFavoritePrefix = 'nexus-file-material-favorite:';
 
-function normalizeFavorite(record,shared) {
+function normalizeFavorite(record,shared,pathKey) {
   const path = matchFolderAddress(record?.path,[])?.path || null;
   const id = typeof record?.id === 'string' && record.id;
-  const key = fileMaterialPathKey(record?.canonicalPath) || fileMaterialPathKey(path) || (id && 'legacy:'+id);
+  const key = pathKey(record?.canonicalPath) || pathKey(path) || (id && 'legacy:'+id);
   if (!key || !path && (shared || !id)) return null;
   const basename = path?.split(/[\\/]/).at(-1);
   const ext = basename?.lastIndexOf('.') > 0 ? basename.slice(basename.lastIndexOf('.') + 1) : '';
@@ -17,25 +18,33 @@ function normalizeFavorite(record,shared) {
     ext:String(record.ext || ext).slice(0,12).toLowerCase()};
 }
 
-function mergeFavorites(snapshot,legacy) {
+function mergeFavorites(snapshot,legacy,local,pathKey) {
   const entries = new Map();
   for (const record of legacy) {
-    const entry = normalizeFavorite(record,false);
-    if (entry && !entries.has(entry.key)) entries.set(entry.key,entry);
+    const entry = normalizeFavorite(record,false,pathKey);
+    if (entry && !entries.has(entry.key)) entries.set(entry.key,{...entry,legacyId:entry.id});
+  }
+  for (const record of local) {
+    const entry = normalizeFavorite(record,false,pathKey);
+    if (!entry) continue;
+    const indexed = entries.get(entry.key);
+    entries.set(entry.key,{...(indexed || entry),local:true,localPath:entry.path});
   }
   for (const record of snapshot?.files || []) {
     if (!record.favorite) continue;
-    const entry = normalizeFavorite(record,true);
+    const entry = normalizeFavorite(record,true,pathKey);
     if (!entry) continue;
     const indexed = entries.get(entry.key);
-    entries.set(entry.key,indexed ? {...indexed,...entry,id:indexed.id,legacyId:indexed.id} : entry);
+    entries.set(entry.key,indexed ? {...indexed,...entry,id:indexed.id} : entry);
   }
   return [...entries.values()];
 }
 
-export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbnail,openEntry,removeFavorite,onContextMenu,
-  onBack,onCount = () => {},onSelectionChange = () => {},notify = () => {}}) {
+export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbnail,openEntry,removeLegacy,onContextMenu,
+  resolvePath = async path => path,canonicalPath = path => path,storage = globalThis.localStorage,
+  onBack,onCount = () => {},onMembershipChange = () => {},onSelectionChange = () => {},notify = () => {}}) {
   const doc = host.ownerDocument;
+  const pathKey = path => fileMaterialPathKey(canonicalPath(path));
   const create = (tag,className,label) => {
     const node = doc.createElement(tag);
     if (className) node.className = className;
@@ -82,6 +91,10 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
   let search = '';
   let currentSize = 'medium';
   let legacy = [];
+  let removedWhileLoading;
+  let local = readLocal();
+  let byPath = new Map();
+  let pendingWrite = Promise.resolve();
   let scope;
   let loadRequest;
   let organizerRequest;
@@ -178,10 +191,11 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     Promise.resolve().then(() => openEntry(entry)).catch(handleError);
   }
   function showContextMenu(entry,card,position) {
-    card.querySelector('.file-material-favorite-trigger').focus({preventScroll:true});
+    const anchor = card.querySelector('.file-material-favorite-trigger');
+    anchor.focus({preventScroll:true});
     select(entry);
     const stillCurrent = () => visible && selectedEntry?.key === entry.key && selectedEntry.path === entry.path;
-    Promise.resolve().then(() => onContextMenu(entry,position,stillCurrent)).catch(handleError);
+    Promise.resolve().then(() => onContextMenu(entry,position,stillCurrent,anchor)).catch(handleError);
   }
   if (onContextMenu) host.addEventListener('contextmenu',event => {
     if (!visible) return;
@@ -191,16 +205,84 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     const entry = cardEntries.get(card);
     if (entry) showContextMenu(entry,card,{x:event.clientX,y:event.clientY});
   });
-  function render() {
-    if (!visible) return;
+  function readLocal() {
+    const entries = new Map();
+    for (let index = 0; index < (storage?.length || 0); index++) {
+      const key = storage.key(index);
+      if (!key?.startsWith(localFavoritePrefix)) continue;
+      try {
+        const record = JSON.parse(storage.getItem(key));
+        const path = fileMaterialPathKey(record?.path);
+        if (path && key === localFavoritePrefix + path) entries.set(path,record);
+      } catch {}
+    }
+    return entries;
+  }
+
+  function saveLocal(entry,path,enabled) {
+    const key = fileMaterialPathKey(path);
+    if (!key) throw Error('无法识别素材路径。');
+    if (enabled) {
+      const {name,size,modified} = entry;
+      const record = {path,name,size,modified,favoriteAt:Date.now()};
+      storage.setItem(localFavoritePrefix + key,JSON.stringify(record));
+      local.set(key,record);
+    } else {
+      storage.removeItem(localFavoritePrefix + key);
+      local.delete(key);
+    }
+    render();
+  }
+
+  function changeFavorite(entry,enabled) {
+    const version = loadVersion;
+    const write = pendingWrite.then(async () => {
+      if (version !== loadVersion) return;
+      const path = entry.path && await resolvePath(entry.path);
+      if (version !== loadVersion || !path) return;
+      const record = byPath.get(pathKey(path));
+      const save = enabled ?? !record;
+      if (save && !record) {
+        if (path.startsWith('\\\\')) {
+          const team = organizer.getSnapshot() || await organizer.refresh();
+          if (version !== loadVersion) return;
+          if (team?.available && !team.stale) {
+            if (!await organizer.setFavorite(path,true)) throw Error('团队收藏未保存，请重试。');
+            return;
+          }
+          if (team?.configured !== false) throw Error('团队收藏暂时无法同步。');
+        }
+        saveLocal(entry,path,true);
+      } else if (!save && record) {
+        if (record.legacyId && removeLegacy) {
+          await removeLegacy(record,scope?.teamId);
+          if (version !== loadVersion) return;
+          removedWhileLoading?.add(record.legacyId);
+          legacy = legacy.filter(item => item.id !== record.legacyId);
+          render();
+        }
+        if (record.shared && !await organizer.setFavorite(path,false)) throw Error('团队收藏未取消，请重试。');
+        if (version === loadVersion && record.local) saveLocal(record,record.localPath,false);
+      }
+    });
+    pendingWrite = write.catch(handleError);
+    return pendingWrite;
+  }
+
+  function render(aliasesChanged = false) {
     const snapshot = organizer.getSnapshot();
-    const entries = mergeFavorites(snapshot,legacy);
+    const entries = mergeFavorites(snapshot,legacy,local.values(),pathKey);
+    const nextByPath = new Map(entries.map(entry => [entry.key,entry]));
+    const membershipChanged = nextByPath.size !== byPath.size || entries.some(entry => !byPath.has(entry.key));
+    byPath = nextByPath;
+    if (membershipChanged || aliasesChanged) onMembershipChange();
     const incomplete = Boolean(loadRequest || organizerRequest || failed || scope?.configured && organizerUnavailable);
     const total = entries.length || (incomplete ? undefined : 0);
     if (total !== previousCount) {
       previousCount = total;
       onCount(previousCount);
     }
+    if (!visible) return;
     facetEntries = search ? entries.filter(entry => {
       const text = [entry.name,entry.path,entry.ext,...(entry.tags || [])].join(' ').toLowerCase();
       return search.split(/\s+/).every(term => text.includes(term));
@@ -266,13 +348,12 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
         activate(entry);
       });
       card.append(open);
-      const favorite = entry.shared && removeFavorite
+      const favorite = entry.path && (entry.shared || entry.local || entry.legacyId && removeLegacy)
         ? button('file-material-favorite-star','取消收藏 '+entry.name,'star')
         : create('span','file-material-favorite-star');
       if (favorite.tagName === 'BUTTON') favorite.addEventListener('click',async () => {
         favorite.disabled = true;
-        try { await removeFavorite(entry); }
-        catch (error) { handleError(error); }
+        try { await changeFavorite(entry,false); }
         finally { favorite.disabled = false; }
       });
       else favorite.append(svg('star'));
@@ -308,6 +389,8 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
   function refresh() {
     if (!loadLegacy || loadRequest || Date.now() < syncAfter) return;
     const version = loadVersion;
+    const removals = new Set();
+    removedWhileLoading = removals;
     failed = false;
     loadRequest = Promise.resolve().then(async () => {
       const local = await loadLegacy({refresh:false});
@@ -316,13 +399,13 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
         scope.teamId === local.teamId && scope.memberId === local.memberId;
       scope = {configured:local.configured,teamId:local.teamId,memberId:local.memberId};
       if (!sameScope) remoteLoaded = false;
-      if (!remoteLoaded) legacy = local.entries;
+      if (!remoteLoaded) legacy = local.entries.filter(entry => !removals.has(entry.id));
       render();
       if (!scope.configured) return;
       const remote = await loadLegacy({refresh:true,teamId:scope.teamId,memberId:scope.memberId});
       if (version !== loadVersion) return;
       scope = {configured:remote.configured,teamId:remote.teamId,memberId:remote.memberId};
-      legacy = remote.entries;
+      legacy = remote.entries.filter(entry => !removals.has(entry.id));
       remoteLoaded = true;
     }).catch(() => {
       if (version === loadVersion) failed = true;
@@ -330,19 +413,31 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
       if (version !== loadVersion) return;
       syncAfter = Date.now() + (failed ? retryInterval : syncInterval);
       loadRequest = undefined;
+      removedWhileLoading = undefined;
       render();
     });
   }
   organizer.subscribe(() => {
     if (organizer.getSnapshot()) organizerUnavailable = false;
-    if (visible) render();
+    render();
+  });
+  globalThis.addEventListener?.('storage',event => {
+    if (event.storageArea !== storage || event.key !== null && !event.key.startsWith(localFavoritePrefix)) return;
+    local = readLocal();
+    render();
   });
   return {
+    warm() { warmOrganizer(); refresh(); render(); },
+    aliasesChanged:() => render(true),
+    has:path => byPath.has(pathKey(path)),
+    changeFavorite,
     reset() {
       loadVersion++;
+      pendingWrite = Promise.resolve();
       scope = loadRequest = organizerRequest = undefined;
       organizerUnavailable = failed = remoteLoaded = false;
       legacy = [];
+      removedWhileLoading = undefined;
       syncAfter = 0;
       thumbnailCache.clear();
       renderedCards = undefined;
@@ -353,7 +448,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
         render();
       } else {
         previousCount = null;
-        onCount(undefined);
+        render();
       }
     },
     setVisible(next) {

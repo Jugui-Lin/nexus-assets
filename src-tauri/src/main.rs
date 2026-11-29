@@ -51,6 +51,9 @@ mod local_explorer_drop;
 mod local_explorer_menu;
 mod local_explorer_new;
 mod local_explorer_paste;
+mod local_explorer_recovery;
+#[cfg(windows)]
+mod local_explorer_search;
 mod mesh_preview;
 mod native_drag;
 mod nexus_updater;
@@ -1361,6 +1364,8 @@ fn main() {
             pick_asset_folders,
             folder_browser::list_import_folders,
             local_explorer::list_local_files,
+            #[cfg(windows)]
+            local_explorer_search::local_explorer_search_documents,
             local_explorer::local_explorer_tree_children,
             local_explorer_new::local_explorer_new_templates,
             local_explorer_new::local_explorer_create_item,
@@ -1372,6 +1377,9 @@ fn main() {
             local_explorer::local_explorer_drive_details,
             local_explorer_drop::local_explorer_drop_files,
             local_explorer_drop::local_explorer_file_action,
+            local_explorer_drop::local_explorer_undo_file_operation,
+            local_explorer_recovery::local_explorer_recycle_bin,
+            local_explorer_recovery::local_explorer_restore_recycled_file,
             local_explorer_menu::show_local_explorer_context_menu,
             local_explorer_menu::cancel_local_explorer_context_menu,
             indexed_file_move::move_indexed_local_files,

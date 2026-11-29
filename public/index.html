@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Nexus · 资产工作台</title><link rel="icon" type="image/svg+xml" href="/nexus-logo.svg"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/team.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/workspace-layout.css"><link rel="stylesheet" href="/workspace-drag.css"><link rel="stylesheet" href="/workspace-navigation.css"><link rel="stylesheet" href="/asset-compare.css"><link rel="stylesheet" href="/workbench.css"><link rel="stylesheet" href="/asset-masonry.css"><link rel="stylesheet" href="/dcc-connections.css"><link rel="stylesheet" href="/quick-filters.css"><link rel="stylesheet" href="/sidebar-zones.css"><link rel="stylesheet" href="/asset-recycle.css"><link rel="stylesheet" href="/asset-filter-toolbar.css"><link rel="stylesheet" href="/workspace-tabs.css"><link rel="stylesheet" href="/local-explorer-base.css"><link rel="stylesheet" href="/asset-type-preferences.css"><link rel="stylesheet" href="/asset-ai.css"><link rel="stylesheet" href="/dotin-themes.css"><link rel="stylesheet" href="/local-explorer-shell.css"><link rel="stylesheet" href="/local-explorer-columns.css"><link rel="stylesheet" href="/local-explorer-assets.css"><link rel="stylesheet" href="/local-explorer-preferences.css"><link rel="stylesheet" href="/window-controls.css"><link rel="stylesheet" href="/file-workspace-integration.css"><link rel="stylesheet" href="/file-team-organizer.css"><link rel="stylesheet" href="/file-material-view.css"><link rel="stylesheet" href="/file-material-toolbar.css"><link rel="stylesheet" href="/file-material-favorites.css"><script src="/appearance.js"></script><link rel="stylesheet" href="/nas-folder-sync.css"></head>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Nexus · 资产工作台</title><link rel="icon" type="image/svg+xml" href="/nexus-logo.svg"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/team.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/workspace-layout.css"><link rel="stylesheet" href="/workspace-drag.css"><link rel="stylesheet" href="/workspace-navigation.css"><link rel="stylesheet" href="/asset-compare.css"><link rel="stylesheet" href="/workbench.css"><link rel="stylesheet" href="/asset-masonry.css"><link rel="stylesheet" href="/dcc-connections.css"><link rel="stylesheet" href="/quick-filters.css"><link rel="stylesheet" href="/sidebar-zones.css"><link rel="stylesheet" href="/asset-recycle.css"><link rel="stylesheet" href="/asset-filter-toolbar.css"><link rel="stylesheet" href="/workspace-tabs.css"><link rel="stylesheet" href="/local-explorer-base.css"><link rel="stylesheet" href="/asset-type-preferences.css"><link rel="stylesheet" href="/asset-ai.css"><link rel="stylesheet" href="/dotin-themes.css"><link rel="stylesheet" href="/local-explorer-shell.css"><link rel="stylesheet" href="/local-explorer-columns.css"><link rel="stylesheet" href="/local-explorer-assets.css"><link rel="stylesheet" href="/local-explorer-preferences.css"><link rel="stylesheet" href="/window-controls.css"><link rel="stylesheet" href="/file-workspace-integration.css"><link rel="stylesheet" href="/file-team-organizer.css"><link rel="stylesheet" href="/file-material-view.css"><link rel="stylesheet" href="/file-material-toolbar.css"><link rel="stylesheet" href="/file-material-favorites.css"><script src="/appearance.js"></script><link rel="stylesheet" href="/nas-folder-sync.css"><link rel="stylesheet" href="/local-explorer-transfers.css"></head>
 <body>
 <svg class="icon-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
 <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
@@ -7,6 +7,7 @@
 <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v11h14V9m-9 11v-6h4v6"/></symbol>
 <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 9 5v8l-9 5-9-5V8l9-5Zm0 10 9-5M12 13 3 8m9 5v8M7.5 5.5l9 5"/></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+<symbol id="i-document-search" viewBox="0 0 24 24"><path d="M13 21H5V3h9l4 4v3M13 3v5h5m-10 3h4m-4 4h2m9 3 3 3"/><circle cx="16.5" cy="15.5" r="3.5"/></symbol>
 <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/></symbol>
 <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></symbol>
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3V7Z"/></symbol>
@@ -118,7 +119,7 @@
             <input id="workspace-settings-query" type="search" placeholder="搜索设置…" aria-label="搜索设置" aria-controls="workspace-settings-matches">
           </label>
           <div id="workspace-settings-matches" hidden></div>
-          <button id="folder-system-integration" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="folder-system-integration-dialog"><svg aria-hidden="true"><use href="#i-folder"/></svg>默认文件管理器</button>
+          <button id="folder-system-integration" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="folder-system-integration-dialog"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>接管系统管理器</span></button>
           <button type="button" class="nav-item" data-file-workspace-command="preferences" aria-haspopup="dialog" aria-controls="file-workspace-preferences-dialog"><svg aria-hidden="true"><use href="#i-folder"/></svg>文件夹设置</button>
           <button type="button" class="nav-item" data-file-workspace-command="tab-preferences" aria-haspopup="dialog" aria-controls="workspace-tab-preferences-dialog"><svg aria-hidden="true"><use href="#i-stack"/></svg>标签页设置</button>
           <button id="file-preference-transfer" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="file-preference-transfer-dialog"><svg aria-hidden="true"><use href="#i-settings"/></svg>备份与恢复设置…</button>
@@ -471,9 +472,11 @@
         <button type="button" class="explorer-icon-button" data-explorer-action="paste-files" title="粘贴到当前文件夹（Ctrl+V）" aria-label="粘贴到当前文件夹" aria-keyshortcuts="Control+V" disabled><svg aria-hidden="true"><use href="#i-clipboard"/></svg></button>
         <button type="button" class="explorer-icon-button" data-explorer-action="rename-files" title="重命名（F2）" aria-label="重命名" aria-keyshortcuts="F2" disabled><svg aria-hidden="true"><use href="#i-edit"/></svg></button>
         <button type="button" class="explorer-icon-button" data-explorer-action="trash-file" title="移到回收站（Delete）" aria-label="移到回收站" aria-keyshortcuts="Delete" disabled><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
+        <button type="button" class="explorer-icon-button" data-explorer-action="undo-file" title="撤销文件操作（Ctrl+Z）" aria-label="撤销文件操作" aria-keyshortcuts="Control+Z" hidden><svg aria-hidden="true"><use href="#i-undo"/></svg></button>
       </div>
       <button type="button" class="explorer-icon-button" data-explorer-action="copy" title="复制路径" aria-label="复制路径"><svg aria-hidden="true"><use href="#i-link"/></svg></button>
       <button type="button" class="explorer-icon-button" data-explorer-action="reveal" title="在资源管理器中显示" aria-label="在资源管理器中显示"><svg aria-hidden="true"><use href="#i-drag-out"/></svg></button>
+      <button type="button" class="explorer-icon-button" data-explorer-action="open-windows-recycle" title="Windows 回收站" aria-label="Windows 回收站" hidden><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
       <button type="button" class="explorer-icon-button" data-explorer-column-options title="选择详细信息列" aria-label="选择详细信息列" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-sliders"/></svg></button>
       <details id="file-workspace-view-menu" class="local-explorer-view-menu">
         <summary title="查看" aria-label="查看"><svg aria-hidden="true"><use href="#i-list"/></svg>查看<svg aria-hidden="true"><use href="#i-chevron"/></svg></summary>
@@ -506,12 +509,11 @@
         </div>
       </details>
       <button type="button" id="open-file-workspace-preferences" class="explorer-icon-button" title="文件夹设置" aria-label="文件夹设置" aria-haspopup="dialog" aria-controls="file-workspace-preferences-dialog"><svg aria-hidden="true"><use href="#i-settings"/></svg></button>
+      <button type="button" id="file-explorer-transfer-jobs" class="explorer-icon-button explorer-transfer-trigger" title="传输任务" aria-label="传输任务" aria-haspopup="dialog" aria-controls="explorer-transfer-dialog" hidden><svg aria-hidden="true"><use href="#i-clock"/></svg><span data-transfer-active-count aria-hidden="true" hidden></span></button>
       <button type="button" class="explorer-icon-button" data-explorer-command-search title="文件夹命令搜索（Ctrl+Shift+P）" aria-label="文件夹命令搜索" aria-haspopup="dialog" aria-controls="explorer-command-search" aria-keyshortcuts="Control+Shift+P"><svg aria-hidden="true"><use href="#i-sparkles"/></svg></button>
-      <button type="button" data-explorer-asset-action="locate" title="在素材工作区查看" aria-label="在素材工作区查看" disabled><svg aria-hidden="true"><use href="#i-locate"/></svg><span>在素材工作区查看</span></button>
       <div class="file-material-mode-controls" role="group" aria-label="文件夹显示方式" hidden>
-        <button type="button" id="file-asset-workspace-switch" aria-controls="explorer-file-content" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#i-list"/></svg><span>文件列表</span></button>
-        <button type="button" id="file-material-view-switch" aria-controls="file-asset-workspace" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#i-stack"/></svg><span>素材视图</span></button>
-        <button type="button" data-explorer-asset-action="load" aria-controls="file-asset-dock" aria-expanded="false" aria-label="展开素材工作区" title="展开素材工作区"><svg class="file-material-expand-icon" aria-hidden="true"><use href="#i-stack"/></svg><svg class="file-material-collapse-icon" aria-hidden="true"><use href="#i-chevron"/></svg><span>素材工作区</span></button>
+        <button type="button" id="file-asset-workspace-switch" aria-controls="explorer-file-content" aria-pressed="true"><svg aria-hidden="true"><use href="#i-list"/></svg><span>文件列表</span></button>
+        <button type="button" id="file-material-view-switch" aria-controls="file-asset-workspace file-asset-dock" aria-pressed="false" aria-keyshortcuts="Control+Shift+L" title="素材视图（Ctrl+Shift+L）"><svg aria-hidden="true"><use href="#i-stack"/></svg><span>素材视图</span></button>
       </div>
     </div>
     <div class="local-explorer-bar">
@@ -543,6 +545,7 @@
         </select>
         <input type="search" data-explorer-search aria-label="搜索当前位置" placeholder="搜索当前位置" autocomplete="off" spellcheck="false">
         <svg aria-hidden="true"><use href="#i-search"/></svg>
+        <button type="button" id="file-document-search-open" class="explorer-icon-button" aria-label="文档搜索" title="搜索文档正文、标题或作者" aria-haspopup="dialog" aria-controls="file-document-search" hidden><svg aria-hidden="true"><use href="#i-document-search"/></svg></button>
       </div>
     </div>
     <div class="local-explorer-body">
@@ -798,6 +801,28 @@
   <div id="explorer-command-search-results" role="listbox" aria-label="可用命令"></div>
   <p class="muted" role="status"></p>
 </dialog>
+<dialog id="file-document-search" class="modal file-document-search" aria-labelledby="file-document-search-title">
+  <form class="workspace-tab-overview-header" method="dialog">
+    <h2 id="file-document-search-title">文档搜索</h2>
+    <button type="submit" class="icon-button" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+  </form>
+  <form data-document-search-form>
+    <p class="file-document-search-scope muted" data-document-search-scope dir="ltr"></p>
+    <div class="file-document-search-fields">
+      <input class="text-field" type="search" name="query" aria-label="搜索词" placeholder="输入正文、标题或作者关键词…" autocomplete="off" spellcheck="false" required maxlength="256" autofocus>
+      <select class="text-field" name="field" aria-label="文档搜索字段">
+        <option value="all">正文和属性</option>
+        <option value="contents">正文</option>
+        <option value="title">标题</option>
+        <option value="author">作者</option>
+      </select>
+      <button type="submit" class="button primary">搜索</button>
+    </div>
+    <label class="file-document-search-depth"><input type="checkbox" name="recursive" checked>包含子文件夹</label>
+  </form>
+  <p class="muted file-document-search-status" role="status"></p>
+  <ul class="file-document-search-results" aria-label="匹配的文档" hidden></ul>
+</dialog>
 <dialog id="workspace-tab-overview" class="modal compact-dialog workspace-tab-overview" aria-labelledby="workspace-tab-overview-title">
   <form class="workspace-tab-overview-header" method="dialog">
     <h2 id="workspace-tab-overview-title">搜索标签页</h2>
@@ -836,7 +861,7 @@
   </div>
   <div class="folder-preferences-content">
     <section id="file-preferences-general" class="folder-preferences-panel" data-file-preferences-panel="general" role="tabpanel" aria-labelledby="file-preferences-general-tab">
-      <button type="button" id="file-workspace-default-manager" class="button subtle" aria-haspopup="dialog" aria-controls="folder-system-integration-dialog">默认文件管理器…</button>
+      <button type="button" id="file-workspace-default-manager" class="button subtle" aria-haspopup="dialog" aria-controls="folder-system-integration-dialog">接管系统管理器…</button>
       <label class="folder-preferences-location" for="file-workspace-start-workspace">
         <span>启动时打开</span>
         <select id="file-workspace-start-workspace" aria-describedby="file-workspace-start-hint">
@@ -979,7 +1004,7 @@
   </div>
 </dialog>
 <dialog id="folder-system-integration-dialog" class="modal compact-dialog" aria-labelledby="folder-system-integration-title" aria-describedby="folder-system-integration-description">
-  <div class="modal-header"><h2 id="folder-system-integration-title">默认文件管理器</h2><button type="button" class="icon-button close-modal" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="modal-header"><h2 id="folder-system-integration-title">接管系统管理器</h2><button type="button" class="icon-button close-modal" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <p id="folder-system-integration-description" class="modal-description">管理当前 Windows 用户打开文件夹和磁盘时使用的应用。</p>
   <p id="folder-system-integration-status" class="modal-description" role="status"></p>
   <p id="folder-system-integration-handlers" class="modal-description hidden"></p>
@@ -987,14 +1012,14 @@
   <div id="folder-system-integration-actions" class="modal-footer">
     <button id="folder-system-integration-refresh" type="button" class="button subtle hidden">重试</button>
     <button id="folder-system-integration-pause" type="button" class="button subtle hidden">暂停接管</button>
-    <button id="folder-system-integration-restore" type="button" class="button subtle hidden">恢复原来的打开方式</button>
-    <button id="folder-system-integration-enable" type="button" class="button primary hidden">设为默认文件管理器…</button>
+    <button id="folder-system-integration-restore" type="button" class="button subtle hidden">恢复系统管理器</button>
+    <button id="folder-system-integration-enable" type="button" class="button primary hidden">接管系统管理器…</button>
   </div>
   <div id="folder-system-integration-confirmation" class="hidden">
     <p class="modal-description">将 Nexus 设为当前 Windows 用户打开文件夹和磁盘的默认应用？你可以随时恢复之前的打开方式。</p>
     <div class="modal-footer">
       <button id="folder-system-integration-cancel" type="button" class="button subtle">取消</button>
-      <button id="folder-system-integration-confirm" type="button" class="button primary">确认设为默认</button>
+      <button id="folder-system-integration-confirm" type="button" class="button primary">确认接管</button>
     </div>
   </div>
 </dialog>
@@ -1008,6 +1033,12 @@
   </form>
   <p class="modal-description" role="status"></p>
   <div class="duplicate-review-groups" data-duplicate-groups></div>
+</dialog>
+<dialog id="explorer-windows-recycle-bin" class="modal recycle-bin-dialog" aria-labelledby="explorer-windows-recycle-title">
+  <div class="modal-header"><h2 id="explorer-windows-recycle-title">Windows 回收站</h2><form method="dialog"><button type="submit" class="icon-button" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg></button></form></div>
+  <ol class="recycle-bin-list" data-recycle-files aria-label="已删除的文件和文件夹"></ol>
+  <p class="recycle-status" data-recycle-status role="status"></p>
+  <div class="modal-footer"><button type="button" class="button subtle" data-recycle-refresh>刷新</button></div>
 </dialog>
 <dialog id="recycle-bin-dialog" class="modal recycle-bin-dialog" aria-labelledby="recycle-bin-title" aria-describedby="recycle-bin-description">
   <div class="modal-header"><h2 id="recycle-bin-title">回收站</h2><button type="button" class="icon-button close-modal" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>

@@ -12,7 +12,8 @@ pub(crate) enum ClipboardAction {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ClipboardPasteOutcome {
     affected_source_paths: Vec<String>,
-    error: Option<String>,
+    #[serde(flatten)]
+    transfer: crate::local_explorer_drop::DropTransferOutcome,
 }
 
 #[tauri::command]
@@ -22,10 +23,11 @@ pub(crate) async fn local_explorer_clipboard(
     path: String,
     paths: Option<Vec<String>>,
     sequence: Option<u32>,
+    transfer_id: Option<String>,
 ) -> Result<Option<ClipboardPasteOutcome>, String> {
     #[cfg(windows)]
     {
-        use crate::local_explorer_drop::{local_explorer_drop_files, DropEffect};
+        use crate::local_explorer_drop::{local_explorer_drop_files, DropEffect, DropTransferOutcome};
         let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
         match action {
             ClipboardAction::Copy | ClipboardAction::Cut => {
@@ -54,8 +56,15 @@ pub(crate) async fn local_explorer_clipboard(
                     DropEffect::Copy
                 };
                 let affected_source_paths = if moved { paths.clone() } else { Vec::new() };
-                let result = local_explorer_drop_files(window, paths, path, effect).await;
-                if moved && result.is_ok() {
+                let total = paths.len();
+                let transfer = local_explorer_drop_files(window, paths, path, effect, transfer_id)
+                    .await
+                    .unwrap_or_else(|error| DropTransferOutcome {
+                        total: Some(total),
+                        error: Some(error),
+                        ..Default::default()
+                    });
+                if moved && transfer.error.is_none() && transfer.skipped == 0 {
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         windows_clipboard::clear_if_unchanged(owner, current_sequence);
                     })
@@ -64,14 +73,14 @@ pub(crate) async fn local_explorer_clipboard(
                 // Windows can finish some operations before an error or cancellation.
                 Ok(Some(ClipboardPasteOutcome {
                     affected_source_paths,
-                    error: result.err(),
+                    transfer,
                 }))
             }
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, action, path, paths, sequence);
+        let _ = (window, action, path, paths, sequence, transfer_id);
         Err("当前平台暂不支持系统文件剪贴板".into())
     }
 }

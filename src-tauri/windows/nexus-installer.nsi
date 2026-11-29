@@ -49,6 +49,7 @@ ${StrLoc}
 !define INSTALLMODE "{{install_mode}}"
 !define LICENSE "{{license}}"
 !define INSTALLERICON "{{installer_icon}}"
+!define NEXUS_SHORTCUT_ICON "nexus-white-folder.ico"
 !define SIDEBARIMAGE "{{sidebar_image}}"
 !define HEADERIMAGE "{{header_image}}"
 !define UNINSTALLERICON "{{uninstaller_icon}}"
@@ -719,6 +720,9 @@ Section Install
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
+  !if "${INSTALLERICON}" != ""
+    File /oname=${NEXUS_SHORTCUT_ICON} "${INSTALLERICON}"
+  !endif
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -803,6 +807,21 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  !if "${INSTALLERICON}" != ""
+    ${If} $AppStartMenuFolder != ""
+      Push "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+      Call RefreshNexusShortcutIcon
+    ${EndIf}
+    Push "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    Call RefreshNexusShortcutIcon
+    Push "$DESKTOP\${PRODUCTNAME}.lnk"
+    Call RefreshNexusShortcutIcon
+    !if "${INSTALLMODE}" == "currentUser"
+      Push "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${PRODUCTNAME}.lnk"
+      Call RefreshNexusShortcutIcon
+    !endif
+  !endif
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -871,6 +890,7 @@ Section Uninstall
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  Delete "$INSTDIR\${NEXUS_SHORTCUT_ICON}"
 
   ; Delete resources
   {{#each resources}}
@@ -1004,6 +1024,74 @@ Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
 FunctionEnd
 
+!macro CreateNexusShortcut shortcut
+  !if "${INSTALLERICON}" != ""
+    CreateShortcut "${shortcut}" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\${NEXUS_SHORTCUT_ICON}" 0
+  !else
+    CreateShortcut "${shortcut}" "$INSTDIR\${MAINBINARYNAME}.exe"
+  !endif
+  !insertmacro SetLnkAppUserModelId "${shortcut}"
+!macroend
+
+!if "${INSTALLERICON}" != ""
+Function RefreshNexusShortcutIcon
+  Exch $R1
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  StrCpy $0 0
+  StrCpy $1 0
+
+  ${IfNot} ${FileExists} "$R1"
+    Goto refresh_done
+  ${EndIf}
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 .r3
+  ${If} $3 != 0
+    Goto refresh_done
+  ${EndIf}
+  ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}", .r1) .r3'
+  ${If} $3 != 0
+    Goto refresh_done
+  ${EndIf}
+  ${IPersistFile::Load} $1 '("$R1", ${STGM_READWRITE}) .r3'
+  ${If} $3 != 0
+    Goto refresh_done
+  ${EndIf}
+  ${IShellLink::GetPath} $0 '(.r2, ${NSIS_MAX_STRLEN}, 0, ${SLGP_RAWPATH}) .r3'
+  ${If} $3 != 0
+  ${OrIf} $2 != "$INSTDIR\${MAINBINARYNAME}.exe"
+    Goto refresh_done
+  ${EndIf}
+  ${IShellLink::GetIconLocation} $0 '(.r2, ${NSIS_MAX_STRLEN}, .r4) .r3'
+  ${If} $3 != 0
+  ${OrIf} $2 != ""
+  ${OrIf} $4 != 0
+    Goto refresh_done
+  ${EndIf}
+  ${IShellLink::SetIconLocation} $0 '("$INSTDIR\${NEXUS_SHORTCUT_ICON}", 0) .r3'
+  ${If} $3 != 0
+    Goto refresh_done
+  ${EndIf}
+  ${IPersistFile::Save} $1 '("$R1", 1) .r3'
+  ${If} $3 = 0
+    ; SHCNE_UPDATEITEM and SHCNF_PATHW affect only this shortcut.
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "$R1", p 0)'
+  ${EndIf}
+
+  refresh_done:
+  !insertmacro ComHlpr_SafeRelease $1
+  !insertmacro ComHlpr_SafeRelease $0
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  Pop $R1
+FunctionEnd
+!endif
+
 Function CreateOrUpdateStartMenuShortcut
   ; We used to use product name as MAINBINARYNAME
   ; migrate old shortcuts to target the new MAINBINARYNAME
@@ -1038,11 +1126,9 @@ Function CreateOrUpdateStartMenuShortcut
 
   !if "${STARTMENUFOLDER}" != ""
     CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
-    CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+    !insertmacro CreateNexusShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
   !else
-    CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    !insertmacro CreateNexusShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
   !endif
 FunctionEnd
 
@@ -1065,6 +1151,5 @@ Function CreateOrUpdateDesktopShortcut
     ${EndIf}
   ${EndIf}
 
-  CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-  !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
+  !insertmacro CreateNexusShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
 FunctionEnd

@@ -5,6 +5,7 @@ const aliases = {
   'file-workspace-show-extensions': '后缀 文件格式 扩展名 extension',
   'file-workspace-show-thumbnails': '预览 封面 缩略图 thumbnail',
   'file-workspace-quick-preview': 'Space 空格 快看',
+  'folder-system-integration': '默认文件管理器 资源管理器 接管 恢复 打开文件夹',
   'settings': '插件 桥接 Blender Cinema 4D C4D Maya Houdini Max',
   'cloud-mounts': 'SMB WebDAV rclone 挂载 网络位置',
   'show-hidden-folders': '恢复 找回 隐藏 恢复文件夹',

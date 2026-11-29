@@ -60,6 +60,7 @@
   align-items: center;
   flex: none;
   min-inline-size: 0;
+  margin-inline-start: auto;
 }
 
 #file-workspace .file-material-mode-controls > button:not([hidden]) {
@@ -81,44 +82,20 @@
   block-size: 14px;
 }
 
-#file-workspace .file-material-mode-controls:not([data-material-controls-open]) > [aria-pressed],
-#file-workspace .file-material-mode-controls:not([data-material-controls-open]) .file-material-collapse-icon,
-#file-workspace .file-material-mode-controls[data-material-controls-open] .file-material-expand-icon,
-#file-workspace .file-material-mode-controls[data-material-controls-open] > [data-explorer-asset-action="load"] > span {
-  display: none;
-}
-
-#file-workspace .file-material-mode-controls[data-material-controls-open] > #file-asset-workspace-switch {
+#file-workspace .file-material-mode-controls > #file-asset-workspace-switch {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
 
-#file-workspace .file-material-mode-controls[data-material-controls-open] > #file-material-view-switch {
+#file-workspace .file-material-mode-controls > #file-material-view-switch {
   border-inline-start: 0;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
 
-#file-workspace .file-material-mode-controls[data-material-controls-open] > [aria-pressed="true"] {
+#file-workspace .file-material-mode-controls > [aria-pressed="true"] {
   color: var(--accent);
   background: var(--accent-dark);
-}
-
-#file-workspace .file-material-mode-controls[data-material-controls-open] > [data-explorer-asset-action="load"] {
-  inline-size: 30px;
-  margin-inline-start: 4px;
-  padding: 0;
-  color: var(--muted);
-  background: transparent;
-}
-
-#file-workspace .file-material-mode-controls[data-material-controls-open] > [data-explorer-asset-action="load"]:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--explorer-hover);
-}
-
-#file-workspace .file-material-mode-controls .file-material-collapse-icon {
-  transform: rotate(-90deg);
 }
 
 #file-workspace .file-material-mode-controls > button:focus-visible {

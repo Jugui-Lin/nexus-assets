@@ -30,6 +30,7 @@ pub(crate) async fn show_local_explorer_context_menu(
     descending: Option<bool>,
     group_by: Option<String>,
     can_rename: Option<bool>,
+    track_recycle: Option<bool>,
     request_id: Option<String>,
 ) -> Result<LocalExplorerMenuResult, String> {
     #[cfg(windows)]
@@ -68,6 +69,7 @@ pub(crate) async fn show_local_explorer_context_menu(
                 selected_paths,
                 pointer,
                 can_rename: can_rename.unwrap_or_default(),
+                track_recycle: track_recycle.unwrap_or_default(),
                 layout: windows_menu::MenuLayout {
                     view,
                     sort_by,
@@ -94,6 +96,7 @@ pub(crate) async fn show_local_explorer_context_menu(
             descending,
             group_by,
             can_rename,
+            track_recycle,
             request_id,
         );
         Ok(LocalExplorerMenuResult::default())
@@ -192,7 +195,7 @@ mod windows_menu {
 
     pub(super) enum MenuTarget {
         Background(ShellId),
-        Selection { ids: Vec<ShellId>, can_rename: bool },
+        Selection { ids: Vec<ShellId>, can_rename: bool, track_recycle: bool },
     }
 
     impl MenuTarget {
@@ -200,6 +203,7 @@ mod windows_menu {
             directory: &str,
             selection: &[String],
             allow_rename: bool,
+            track_recycle: bool,
         ) -> Option<Self> {
             if selection.is_empty() {
                 ShellId::from_path(directory).map(Self::Background)
@@ -211,7 +215,7 @@ mod windows_menu {
                     .iter()
                     .map(|path| ShellId::from_path(path))
                     .collect::<Option<Vec<_>>>()
-                    .map(|ids| Self::Selection { ids, can_rename })
+                    .map(|ids| Self::Selection { ids, can_rename, track_recycle })
             }
         }
     }
@@ -574,11 +578,12 @@ mod windows_menu {
         pointer: MenuPointer,
         target: MenuTarget,
         layout: MenuLayout,
+        can_recycle: impl FnOnce() -> bool,
         mut notify: impl FnMut(MenuStage) -> Result<bool, String>,
     ) -> Result<LocalExplorerMenuResult, String> {
         let (context, mut flags) = match &target {
             MenuTarget::Background(directory) => (folder_menu(window, directory), CMF_NORMAL),
-            MenuTarget::Selection { ids, can_rename } => (
+            MenuTarget::Selection { ids, can_rename, .. } => (
                 selection_menu(window, ids),
                 CMF_ITEMMENU | if *can_rename { CMF_CANRENAME } else { 0 },
             ),
@@ -600,12 +605,11 @@ mod windows_menu {
         }
         if matches!(target, MenuTarget::Background(_)) {
             layout.populate(&popup).map_err(|error| error.to_string())?;
-        } else {
-            popup
-                .separator()
-                .and_then(|_| popup.choice(MenuAction::NexusActions, w!("Nexus 操作…"), false))
-                .map_err(|error| error.to_string())?;
         }
+        popup
+            .separator()
+            .and_then(|_| popup.choice(MenuAction::NexusActions, w!("Nexus 操作…"), false))
+            .map_err(|error| error.to_string())?;
 
         popup.fit_work_area(&pointer);
         let messages = context
@@ -643,9 +647,14 @@ mod windows_menu {
         if command_invoked {
             let verb = (command - FIRST_COMMAND) as usize;
             let canonical = canonical_verb(&context, verb);
-            if let (MenuTarget::Selection { ids, .. }, Some(verb)) = (&target, canonical.as_deref())
+            if let (MenuTarget::Selection { ids, track_recycle, .. }, Some(verb)) = (&target, canonical.as_deref())
             {
-                if let Some(action) = selection_action(verb, ids.len()) {
+                let ordinary_delete = *track_recycle
+                    && !pointer.shift
+                    && verb.eq_ignore_ascii_case("delete")
+                    && unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } >= 0
+                    && can_recycle();
+                if let Some(action) = if ordinary_delete { Some("trash") } else { selection_action(verb, ids.len()) } {
                     return Ok(LocalExplorerMenuResult {
                         shown: true,
                         action: Some(action.into()),

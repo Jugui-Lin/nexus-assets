@@ -1,5 +1,6 @@
 const kinds = {image:'图片',video:'视频',audio:'音频',project:'工程',other:'其他'};
 const number = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1});
+const dateTime = new Intl.DateTimeFormat('zh-CN',{dateStyle:'short',timeStyle:'short'});
 
 function bytes(value) {
   if (value == null) return '';
@@ -9,7 +10,11 @@ function bytes(value) {
   return number.format(value) + ' ' + units[index];
 }
 
-export function showExplorerPasteConflicts({panel,destination,preview,apply}) {
+function fileInfo(path,size,modified) {
+  return [path,bytes(size),Number.isFinite(modified) ? dateTime.format(modified) : ''].filter(Boolean).join(' · ');
+}
+
+export function showExplorerPasteConflicts({panel,destination,preview,apply,subscribeProgress}) {
   const owner = panel.ownerDocument;
   const dialog = owner.createElement('dialog');
   dialog.className = 'modal explorer-paste-dialog';
@@ -22,9 +27,13 @@ export function showExplorerPasteConflicts({panel,destination,preview,apply}) {
         <label>类型<select data-group></select></label>
         <button type="button" class="button subtle" data-bulk="keep-both">此类型全部保留两份</button>
         <button type="button" class="button subtle" data-bulk="skip">此类型全部跳过</button>
+        <button type="button" class="button subtle" data-bulk="replace" hidden>替换此类型的可替换项</button>
       </div>
       <div class="explorer-paste-list" data-rows></div>
       <p role="status" data-status></p>
+      <label class="explorer-paste-confirm" data-replace-confirm hidden>
+        <input type="checkbox"> 我确认用源文件替换选中的目标文件
+      </label>
       <ul class="explorer-paste-errors" data-errors hidden></ul>
       <div class="modal-footer">
         <button type="button" class="button subtle" data-cancel>取消</button>
@@ -40,6 +49,10 @@ export function showExplorerPasteConflicts({panel,destination,preview,apply}) {
   const submit = find('[type="submit"]');
   const cancel = find('[data-cancel]');
   const close = find('[data-close]');
+  const confirmation = find('[data-replace-confirm]');
+  const confirm = confirmation.querySelector('input');
+  const replaceAll = find('[data-bulk="replace"]');
+  const inGroup = entry => group.value === 'all' || entry.kind === group.value;
   const counted = new Set(preview.conflicts.map(row => row.kind));
   const addOption = (select,value,label) => {
     const option = owner.createElement('option');
@@ -52,12 +65,20 @@ export function showExplorerPasteConflicts({panel,destination,preview,apply}) {
   find('[data-destination]').textContent = destination;
   let outcome;
   let working = false;
+  const stopProgress = subscribeProgress?.(({completed,total}) => {
+    if (working && Number.isSafeInteger(completed) && Number.isSafeInteger(total))
+      status.textContent = `正在复制文件，已处理 ${number.format(completed)} / ${number.format(total)} 项…`;
+  });
 
   function update() {
-    const selected = details.filter(row => row.choice.value === 'keep-both').length;
+    const kept = details.filter(row => row.choice.value === 'keep-both').length;
+    const replaced = details.filter(row => row.choice.value === 'replace').length;
     const newFiles = preview.total - preview.conflicts.length;
-    status.textContent = `${number.format(preview.conflicts.length)} 项重名 · 保留两份 ${selected} 项 · 跳过 ${preview.conflicts.length - selected} 项` +
+    status.textContent = `${number.format(preview.conflicts.length)} 项重名 · 替换 ${replaced} 项 · 保留两份 ${kept} 项 · 跳过 ${preview.conflicts.length - kept - replaced} 项` +
       (newFiles ? ` · 正常粘贴 ${newFiles} 项` : '');
+    confirmation.hidden = replaced === 0;
+    confirm.checked = false;
+    submit.disabled = replaced > 0;
   }
 
   const details = preview.conflicts.map(entry => {
@@ -75,31 +96,39 @@ export function showExplorerPasteConflicts({panel,destination,preview,apply}) {
       line.append(label,content);
       text.append(line);
     };
-    addInfo('来源 ',entry.source + ' · ' + bytes(entry.sourceSize));
-    addInfo('冲突 ',entry.blockingPath
-      ? entry.blockingPath + (entry.blockingDirectory ? ' · 文件夹' : ' · ' + bytes(entry.blockingSize))
+    addInfo('源文件 ',fileInfo(entry.source,entry.sourceSize,entry.sourceModified));
+    addInfo('目标 ',entry.blockingPath
+      ? fileInfo(entry.blockingPath,entry.blockingSize,entry.blockingModified) + (entry.blockingDirectory ? ' · 文件夹' : '')
       : '本批已有同名文件');
     addInfo('保留两份时的名称 ',entry.suggestedName);
     const choice = owner.createElement('select');
     choice.setAttribute('aria-label',entry.name + ' 的重名处理');
     addOption(choice,'skip','跳过');
     addOption(choice,'keep-both','保留两份');
+    if (entry.canReplace) addOption(choice,'replace','替换目标文件');
     choice.addEventListener('change',update);
     row.append(heading,text,choice);
     rows.append(row);
     return {entry,choice};
   });
   update();
+  function updateGroup() {
+    replaceAll.hidden = !details.some(({entry}) => entry.canReplace && inGroup(entry));
+  }
+  updateGroup();
+  group.addEventListener('change',updateGroup);
+  confirm.addEventListener('change',() => { submit.disabled = !confirm.checked && !confirmation.hidden; });
 
   for (const button of dialog.querySelectorAll('[data-bulk]')) {
     button.addEventListener('click',() => {
+      const value = button.dataset.bulk;
       for (const {entry,choice} of details) {
-        if (group.value === 'all' || entry.kind === group.value) choice.value = button.dataset.bulk;
+        if (inGroup(entry) && (value !== 'replace' || entry.canReplace)) choice.value = value;
       }
       update();
     });
   }
-  const controls = [...dialog.querySelectorAll('button,select')];
+  const controls = [...dialog.querySelectorAll('button,select,input')];
   form.addEventListener('submit',async event => {
     event.preventDefault();
     if (working || submit.disabled) return;
@@ -109,9 +138,9 @@ export function showExplorerPasteConflicts({panel,destination,preview,apply}) {
     let messages;
     try {
       outcome = await apply(details.map(({entry,choice}) => ({index:entry.index,choice:choice.value})));
-      if (!outcome?.errors?.length) { dialog.close(); return; }
-      status.textContent = `已复制 ${outcome.copied} 项，跳过 ${outcome.skipped} 项，${outcome.errors.length} 项未完成。`;
-      messages = outcome.errors;
+      if (!outcome?.errors?.length && !outcome?.warnings?.length) { dialog.close(); return; }
+      status.textContent = `已复制 ${outcome.copied} 项，其中替换 ${outcome.replaced || 0} 项，跳过 ${outcome.skipped} 项，${outcome.errors?.length || 0} 项未完成。`;
+      messages = [...(outcome.errors || []),...(outcome.warnings || [])];
     } catch (failure) {
       status.textContent = '本次粘贴未能完成。';
       messages = [String(failure?.message || failure)];
@@ -133,6 +162,7 @@ export function showExplorerPasteConflicts({panel,destination,preview,apply}) {
   owner.body.append(dialog);
   return new Promise(resolve => {
     dialog.addEventListener('close',() => {
+      stopProgress?.();
       dialog.remove();
       resolve(outcome);
     },{once:true});

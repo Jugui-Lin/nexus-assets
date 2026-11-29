@@ -1,7 +1,11 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 mod properties;
+#[cfg(windows)]
+mod transfer_progress;
+#[cfg(windows)]
+mod undo;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -10,8 +14,39 @@ pub(crate) enum DropEffect {
     Move,
 }
 
+#[derive(Clone, Serialize)]
+pub(crate) struct TransferFailure {
+    path: String,
+    error: String,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DropTransferOutcome {
+    pub(crate) completed: Option<usize>,
+    pub(crate) total: Option<usize>,
+    pub(crate) skipped: usize,
+    pub(crate) failure_items: Vec<TransferFailure>,
+    pub(crate) error: Option<String>,
+}
+
 #[cfg(windows)]
 pub(super) static FILE_OPERATION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+#[cfg(windows)]
+pub(crate) fn mark_file_undo_unavailable(reason: &'static str) {
+    undo::unavailable(reason);
+}
+
+#[cfg(windows)]
+pub(crate) fn forget_file_undo_recycle(id: &str) {
+    undo::forget_recycle(id);
+}
+
+#[cfg(windows)]
+pub(crate) fn can_track_recycle_paths(paths: &[String]) -> bool {
+    windows_drop::can_track_recycle_paths(paths)
+}
 
 #[cfg(windows)]
 #[derive(Debug)]
@@ -36,7 +71,8 @@ pub(crate) async fn local_explorer_drop_files(
     paths: Vec<String>,
     directory_path: String,
     effect: DropEffect,
-) -> Result<(), String> {
+    transfer_id: Option<String>,
+) -> Result<DropTransferOutcome, String> {
     #[cfg(windows)]
     {
         use crate::team_desktop::explorer_moves;
@@ -59,8 +95,14 @@ pub(crate) async fn local_explorer_drop_files(
         } else {
             None
         };
+        let listener = transfer_id
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .map(|id| (window.clone(), id));
         let (result, _permit) = tauri::async_runtime::spawn_blocking(move || {
-            (windows_drop::transfer(owner, paths, directory_path, effect), permit)
+            (
+                windows_drop::transfer(owner, paths, directory_path, effect, listener),
+                permit,
+            )
         })
         .await
         .map_err(|error| error.to_string())?;
@@ -72,8 +114,63 @@ pub(crate) async fn local_explorer_drop_files(
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, paths, directory_path, effect);
+        let _ = (window, paths, directory_path, effect, transfer_id);
         Err("当前平台暂不支持拖放文件操作".into())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn local_explorer_undo_file_operation(
+    window: tauri::Window,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<FileUndoOutcome, String> {
+    #[cfg(windows)]
+    {
+        let _permit = FILE_OPERATION.try_acquire().map_err(|_| "请等当前文件操作完成")?;
+        let steps = undo::take()?;
+        let moves = steps.iter().filter_map(|step| match step {
+            undo::Step::Rename(change) | undo::Step::Move(change) =>
+                Some((change.current.clone(), change.original.clone())),
+            undo::Step::Recycle { .. } => None,
+        }).collect();
+        let pending = crate::team_desktop::explorer_moves::prepare(&window, moves).await;
+        let state = state.inner().clone();
+        let (outcome, events) = tauri::async_runtime::spawn_blocking(move ||
+            windows_drop::undo_steps(&state, steps)
+        ).await.map_err(|error| error.to_string())?;
+        if let Some(pending) = pending {
+            crate::team_desktop::explorer_moves::commit(&window, pending).await;
+        }
+        for event in events {
+            emit_catalog_change(&window, event);
+        }
+        Ok(outcome)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, state);
+        Err("当前平台暂不支持撤销文件操作".into())
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FileUndoOutcome {
+    changed_paths: Vec<String>,
+    error: Option<String>,
+}
+
+#[cfg(windows)]
+fn emit_catalog_change(window: &tauri::Window, event: CatalogRename) {
+    use tauri::Emitter;
+    match event {
+        CatalogRename::None => {}
+        CatalogRename::File => {
+            let _ = window.emit("nexus-personal-catalog-changed", ());
+        }
+        CatalogRename::Folder(remap) => {
+            let _ = window.emit("nexus-personal-catalog-changed", remap);
+        }
     }
 }
 
@@ -90,7 +187,6 @@ pub(crate) async fn local_explorer_file_action(
     {
         use crate::team_desktop::explorer_moves;
         use std::path::PathBuf;
-        use tauri::Emitter;
         if let Some(paths) = &paths {
             if action != "trash" {
                 return Err("不支持此批量文件操作".into());
@@ -134,15 +230,7 @@ pub(crate) async fn local_explorer_file_action(
         if let Some(pending) = pending {
             explorer_moves::commit(&window, pending).await;
         }
-        match catalog_rename {
-            CatalogRename::None => {}
-            CatalogRename::File => {
-                let _ = window.emit("nexus-personal-catalog-changed", ());
-            }
-            CatalogRename::Folder(remap) => {
-                let _ = window.emit("nexus-personal-catalog-changed", remap);
-            }
-        }
+        emit_catalog_change(&window, catalog_rename);
         Ok(result)
     }
     #[cfg(not(windows))]
@@ -154,8 +242,15 @@ pub(crate) async fn local_explorer_file_action(
 
 #[cfg(windows)]
 mod windows_drop {
-    use super::{CatalogRename, DropEffect, FolderRemap};
-    use crate::workspace_folder_move::{link_or_reparse, move_local_folder, rename_no_replace};
+    use super::{undo, FileUndoOutcome};
+    use crate::local_explorer_recovery::windows::{restore, FileIdentity};
+    use super::{
+        transfer_progress::TransferMonitor, CatalogRename, DropEffect, DropTransferOutcome,
+        FolderRemap,
+    };
+    use crate::workspace_folder_move::{
+        link_or_reparse, move_local_folder, move_local_folder_with, rename_no_replace,
+    };
     use nexus_core::{clean_path, relative_folder, Asset, Catalog};
     use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
     use same_file::Handle;
@@ -262,6 +357,16 @@ mod windows_drop {
         path: &Path,
         name: &str,
     ) -> Result<(String, CatalogRename), String> {
+        rename_with_identity(catalog, app_data, path, name, None)
+    }
+
+    fn rename_with_identity(
+        catalog: &Catalog,
+        app_data: &Path,
+        path: &Path,
+        name: &str,
+        expected: Option<FileIdentity>,
+    ) -> Result<(String, CatalogRename), String> {
         let source = existing_item(path)?;
         let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
         let reparse = link_or_reparse(&metadata);
@@ -276,15 +381,22 @@ mod windows_drop {
             return Ok((result, CatalogRename::None));
         }
         let catalog_rename = if metadata.is_dir() {
-            rename_catalog_folder(catalog, app_data, &source, name, reparse)?
+            rename_catalog_folder(catalog, app_data, &source, name, reparse, expected)?
         } else {
-            rename_catalog_file(catalog, &source, &destination, reparse)?
+            rename_catalog_file(catalog, &source, &destination, reparse, expected)?
         };
         if matches!(catalog_rename, CatalogRename::None) {
-            rename_no_replace(&source, &destination)
-                .map_err(|error| format!("无法重命名（{error}）"))?;
+            rename_path(&source, &destination, expected)?;
         }
         Ok((result, catalog_rename))
+    }
+
+    fn rename_path(source: &Path, destination: &Path, expected: Option<FileIdentity>) -> Result<(), String> {
+        if let Some(identity) = expected {
+            identity.move_to(source, destination)
+        } else {
+            rename_no_replace(source, destination).map_err(|error| format!("无法重命名（{error}）"))
+        }
     }
 
     fn rename_catalog_folder(
@@ -293,6 +405,7 @@ mod windows_drop {
         source: &Path,
         name: &str,
         reparse: bool,
+        expected: Option<FileIdentity>,
     ) -> Result<CatalogRename, String> {
         let source_key = path_key(source);
         let registered = {
@@ -325,7 +438,13 @@ mod windows_drop {
         if let Some((_, id, folder)) = registered {
             require_local_rename(source, reparse)?;
             let parent = folder.rsplit_once('/').map_or("", |(parent, _)| parent);
-            let to = move_local_folder(catalog, app_data, &id, &folder, parent, Some(name))?;
+            let to = if let Some(identity) = expected {
+                move_local_folder_with(catalog, app_data, &id, &folder, parent, Some(name), |source, target| {
+                    identity.move_to(source, target)
+                })?
+            } else {
+                move_local_folder(catalog, app_data, &id, &folder, parent, Some(name))?
+            };
             return Ok(CatalogRename::Folder(FolderRemap {
                 library_id: id,
                 from: folder,
@@ -362,6 +481,7 @@ mod windows_drop {
         source: &Path,
         destination: &Path,
         reparse: bool,
+        expected: Option<FileIdentity>,
     ) -> Result<CatalogRename, String> {
         let source_path = clean_path(source);
         let previous: Option<String> = catalog
@@ -411,7 +531,7 @@ mod windows_drop {
         if changed != 1 || !Handle::from_path(source).is_ok_and(|current| current == identity) {
             return Err("源文件或资产记录已更换，请刷新后重试".into());
         }
-        rename_no_replace(source, destination).map_err(|error| format!("无法重命名（{error}）"))?;
+        rename_path(source, destination, expected)?;
         if !Handle::from_path(destination).is_ok_and(|current| current == identity) {
             return Err(format!(
                 "目标文件在重命名期间发生变化，请检查此路径：{destination_path}"
@@ -423,7 +543,7 @@ mod windows_drop {
                     "保存资产索引失败且目标文件已变化，请检查此路径：{destination_path}（{error}）"
                 ));
             }
-            return match rename_no_replace(destination, source) {
+            return match rename_path(destination, source, expected) {
                 Ok(()) => Err(format!("保存资产索引失败，已恢复原文件名（{error}）")),
                 Err(rollback) => Err(format!("保存资产索引失败且无法恢复原文件名，请检查 {destination_path}（{error}，{rollback}）")),
             };
@@ -466,6 +586,12 @@ mod windows_drop {
         Ok(())
     }
 
+    pub(super) fn can_track_recycle_paths(paths: &[String]) -> bool {
+        let mut checked = HashSet::new();
+        !paths.is_empty()
+            && paths.iter().all(|path| verify_recycle_root(Path::new(path), &mut checked).is_ok())
+    }
+
     pub(super) fn trash<'a>(
         owner: isize,
         paths: impl IntoIterator<Item = &'a Path>,
@@ -486,6 +612,7 @@ mod windows_drop {
                 items.push(item);
             }
         }
+        let undo = undo::RecycleCandidates::before(&items);
         let prepare = || -> windows::core::Result<IFileOperation> {
             let operation: IFileOperation =
                 unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)? };
@@ -508,7 +635,9 @@ mod windows_drop {
             Ok(operation)
         };
         let operation = prepare().map_err(|error| format!("无法移入回收站（{error}）"))?;
-        perform_operations(&operation).map_err(|error| format!("无法移入回收站（{error}）"))
+        let result = perform_operations(&operation).map_err(|error| format!("无法移入回收站（{error}）"));
+        undo.finish(result.is_ok());
+        result
     }
 
     pub(super) fn file_action(
@@ -524,13 +653,62 @@ mod windows_drop {
             "rename" => {
                 let _workspace = crate::workspaces::lock_io(state)?;
                 let catalog = crate::lock_db(state)?;
+                let identity = FileIdentity::read(path);
                 let (result, catalog_rename) =
                     rename(&catalog, &state.root, path, name.ok_or("请输入新的名称")?)?;
+                undo::renamed(path, PathBuf::from(&result), identity);
                 Ok((Some(result), catalog_rename))
             }
             "trash" => trash(owner, std::iter::once(path)).map(|()| (None, CatalogRename::None)),
             _ => Err("不支持此文件操作".into()),
         }
+    }
+
+    pub(super) fn undo_steps(
+        state: &crate::AppState,
+        mut steps: Vec<undo::Step>,
+    ) -> (FileUndoOutcome, Vec<CatalogRename>) {
+        let mut outcome = FileUndoOutcome { changed_paths: Vec::new(), error: None };
+        let mut events = Vec::new();
+        while let Some(step) = steps.pop() {
+            let result = match &step {
+                undo::Step::Rename(change) => (|| {
+                    let _workspace = crate::workspaces::lock_io(state)?;
+                    let catalog = crate::lock_db(state)?;
+                    change.verify(true)?;
+                    let name = change.original.file_name().and_then(|name| name.to_str())
+                        .ok_or("原文件名称不可用")?;
+                    let (_, event) = rename_with_identity(
+                        &catalog, &state.root, &change.current, name, Some(change.identity)
+                    )?;
+                    events.push(event);
+                    Ok(vec![change.current.clone(), change.original.clone()])
+                })(),
+                undo::Step::Move(change) => change.verify(false).and_then(|()| {
+                    change.move_back()?;
+                    Ok(vec![change.current.clone(), change.original.clone()])
+                }),
+                undo::Step::Recycle { id, original } => restore(id).map(|path| {
+                    debug_assert!(path_key(&path) == path_key(original));
+                    vec![path]
+                }),
+            };
+            match result {
+                Ok(paths) => {
+                    for path in paths {
+                        crate::local_explorer::invalidate_local_file_parent(&path);
+                        outcome.changed_paths.push(clean_path(&path));
+                    }
+                }
+                Err(error) => {
+                    outcome.error = Some(error);
+                    steps.push(step);
+                    undo::remember_steps(steps);
+                    break;
+                }
+            }
+        }
+        (outcome, events)
     }
 
     fn prepare_sources(
@@ -614,14 +792,29 @@ mod windows_drop {
         paths: Vec<String>,
         directory_path: String,
         effect: DropEffect,
-    ) -> Result<(), String> {
+        listener: Option<(tauri::Window, String)>,
+    ) -> Result<DropTransferOutcome, String> {
         let destination = Path::new(&directory_path);
         let sources = prepare_sources(paths, destination, effect)?;
         let _apartment = Apartment::initialize()
             .map_err(|error| format!("无法打开 Windows 文件操作（{error}）"))?;
         let operation = schedule_operations(HWND(owner as _), &sources, destination, effect)
             .map_err(|error| format!("无法准备文件操作（{error}）"))?;
-        perform_operations(&operation)
+        let monitor = TransferMonitor::new(&sources, listener);
+        let sink = monitor.sink();
+        let subscription = unsafe { operation.Advise(&sink) }.ok();
+        let undo = matches!(effect, DropEffect::Move)
+            .then(|| undo::MoveCandidates::before(&sources, destination));
+        let result = perform_operations(&operation);
+        if let Some(cookie) = subscription {
+            let _ = unsafe { operation.Unadvise(cookie) };
+        }
+        if let Some(undo) = undo {
+            undo.finish(result.is_ok());
+        } else {
+            undo::unavailable("本次复制没有可安全撤销的记录。");
+        }
+        Ok(monitor.outcome(result.err(), subscription.is_some()))
     }
 
     fn perform_operations(operation: &IFileOperation) -> Result<(), String> {
@@ -671,6 +864,30 @@ mod windows_drop {
                 .read_dir()
                 .unwrap()
                 .any(|entry| { entry.unwrap().file_name() == OsStr::new("ASSET.txt") }));
+        }
+
+        #[test]
+        fn guarded_undo_rename_preserves_index_and_refuses_replaced_source() {
+            let (scratch, catalog, original, asset) = indexed_fixture();
+            let id = FileIdentity::read(&original).unwrap();
+            let app_data = scratch.path().join("appdata");
+            let name = original.file_name().unwrap().to_str().unwrap();
+            let (new_path, _) = rename(&catalog, &app_data, &original, "moved.obj").unwrap();
+            let current = PathBuf::from(new_path);
+            let displaced = current.with_file_name("displaced.obj");
+            fs::rename(&current, &displaced).unwrap();
+            fs::write(&current, "replacement").unwrap();
+            assert!(rename_with_identity(&catalog, &app_data, &current, name, Some(id)).is_err());
+            assert_eq!(fs::read_to_string(&current).unwrap(), "replacement");
+            assert!(!original.exists());
+            fs::remove_file(&current).unwrap();
+            fs::rename(&displaced, &current).unwrap();
+            rename_with_identity(&catalog, &app_data, &current, name, Some(id)).unwrap();
+            assert!(id.matches(&original));
+            assert_eq!(
+                path_key(Path::new(&catalog.asset(&asset.id).unwrap().path)),
+                path_key(&original)
+            );
         }
 
         fn indexed_fixture() -> (tempfile::TempDir, Catalog, PathBuf, Asset) {

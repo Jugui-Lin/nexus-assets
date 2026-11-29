@@ -50,6 +50,8 @@ pub(super) struct MenuRequest {
     pub(super) pointer: windows_menu::MenuPointer,
     #[serde(default)]
     pub(super) can_rename: bool,
+    #[serde(default)]
+    pub(super) track_recycle: bool,
     pub(super) layout: windows_menu::MenuLayout,
 }
 
@@ -301,6 +303,7 @@ fn display(
         &request.directory_path,
         &request.selected_paths,
         request.can_rename,
+        request.track_recycle,
     ) else {
         return Ok(LocalExplorerMenuResult::default());
     };
@@ -310,6 +313,7 @@ fn display(
         request.pointer,
         target,
         request.layout,
+        || crate::local_explorer_drop::can_track_recycle_paths(&request.selected_paths),
         |stage| match stage {
             windows_menu::MenuStage::Show => {
                 if unsafe { GetForegroundWindow() } != source {

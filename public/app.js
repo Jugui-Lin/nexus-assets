@@ -70,6 +70,7 @@ import {initQuickMeshTools} from './quick-mesh-tools.js';
 import {contactSheetLimit,initAssetContactSheet} from './asset-contact-sheet.js';
 import {initWindowControls} from './window-controls.js';
 import {initExplorerFileDrop} from './local-explorer-drop.js';
+import {initExplorerTransfers} from './local-explorer-transfers.js';
 import {initExplorerColumns} from './local-explorer-columns.js';
 import {initExplorerContextMenu} from './local-explorer-context.js';
 import {createExplorerSidebarWidth, initExplorerSidebar} from './local-explorer-sidebar.js';
@@ -79,6 +80,7 @@ import {transitionFileList} from './file-workspace-transition.js';
 import {initFavoriteExpiry} from './favorite-expiry.js';
 import {initExplorerInspector} from './local-explorer-inspector.js';
 import {initExplorerNew} from './local-explorer-new.js';
+import {initFileDocumentSearch} from './file-document-search.js';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const native=Boolean(window.__TAURI__?.core),invoke=window.__TAURI__?.core.invoke;
 const nativeDragOut = native && /Windows/i.test(navigator.userAgent);
@@ -150,11 +152,10 @@ const appRoot = $('#app');
 const fileWorkspace = $('#file-workspace');
 const fileAssetDock = $('#file-asset-dock');
 const fileAssetDockDivider = fileWorkspace.querySelector('[data-explorer-dock-divider]');
-const fileAssetDockButton = $('[data-explorer-asset-action="load"]');
 const fileAssetWorkspace = $('#file-asset-workspace');
 const fileAssetWorkspaceSwitch = $('#file-asset-workspace-switch');
 const fileMaterialViewSwitch = $('#file-material-view-switch');
-const fileMaterialModeControls = fileAssetDockButton.parentElement;
+const fileMaterialModeControls = fileMaterialViewSwitch.parentElement;
 const fileWorkspaceContent = fileWorkspace.querySelector('.local-explorer-content');
 const fileContentHome = document.createComment('file list');
 fileWorkspaceContent.before(fileContentHome);
@@ -180,6 +181,7 @@ if (nativeDragOut) {
 }
 const startupStatus = $('#startup-status');
 const explorerDriveAliases = new Map();
+const materialFavoriteDriveChecks = new Map();
 const folderCacheDriveChecks = new Map();
 const folderPreviewCacheKey = 'nexus-folder-preview-cache-v1';
 let folderPreviewCachePaths = readFolderPreviewCachePaths();
@@ -198,6 +200,7 @@ let assetCatalogReady;
 let fileWorkspaceShown = false;
 let fileInspector;
 let fileNewMenu;
+let fileDocumentSearch;
 let fileTeamOrganizer;
 let fileMaterialToolbar;
 let fileMaterialVideo;
@@ -206,6 +209,11 @@ let workbenchTabs;
 let indexedMoveRecovery;
 const explorerContextMenu = native ? initExplorerContextMenu(fileWorkspace) : undefined;
 const openExplorerFileWith = nativeDragOut ? path => invoke('open_local_file_with',{path}) : undefined;
+const fileTransfers = nativeDragOut ? initExplorerTransfers({
+  button:$('#file-explorer-transfer-jobs'),
+  listenProgress:handler => window.__TAURI__.event.listen('nexus-file-transfer-progress',({payload}) => handler(payload),
+    {target:{kind:'AnyLabel',label:desktopWindow?.label || 'main'}}),
+}) : null;
 const localExplorer = initLocalExplorer({
   root:fileWorkspace,
   detachedWindow,
@@ -230,11 +238,17 @@ const localExplorer = initLocalExplorer({
   systemContextMenu:nativeDragOut ? args => invoke('show_local_explorer_context_menu',args) : undefined,
   cancelSystemContextMenu:nativeDragOut ? requestId => invoke('cancel_local_explorer_context_menu',{requestId}) : undefined,
   fileAction:nativeDragOut ? args => invoke('local_explorer_file_action',args) : undefined,
+  fileRecovery:nativeDragOut ? {
+    undo:() => invoke('local_explorer_undo_file_operation'),
+    list:() => invoke('local_explorer_recycle_bin'),
+    restore:args => invoke('local_explorer_restore_recycled_file',args),
+  } : undefined,
   clipboard:nativeDragOut ? args => invoke('local_explorer_clipboard',args) : undefined,
   pasteConflicts:nativeDragOut ? {
     preview:args => invoke('local_explorer_preview_paste',args),
     apply:args => invoke('local_explorer_resolve_paste',args),
   } : undefined,
+  beginTransfer:fileTransfers?.begin,
   copy:copyWorkspaceText,
   columns:initExplorerColumns,
   onOpenFiles:() => { if (fileWorkspace.hidden) revealFileWorkspace(); },
@@ -253,12 +267,14 @@ const localExplorer = initLocalExplorer({
   onSelectionChange:() => {
     fileInspector?.refresh();
     fileNewMenu?.update();
+    fileDocumentSearch?.update();
     fileTeamOrganizer?.selectionChanged();
     fileMaterialToolbar?.stateChanged();
     if (!fileAssetDock.hidden && !assetWorkspaceVisible()) {
       const directory = localExplorer.getCurrentDirectory();
       if (directory !== fileDockDirectory) {
         fileDockDirectory = directory;
+        if (!fileAssetWorkspace.hidden && directory) void resolveMaterialFavoritePath(directory).catch(() => {});
         fileMaterialToolbar?.setFavorites(false);
         workspaceNavigation.render();
       }
@@ -269,6 +285,10 @@ const localExplorer = initLocalExplorer({
     : fileInspector?.togglePreview(),
   onOpenMaterialVideo:nativeDragOut ? entry => showFileVideoQuickPreview(entry,{startTime:fileMaterialVideo?.getStartTime(entry) || 0}) : undefined,
   onCompareMaterialVideos:nativeDragOut ? entries => assetCompare.show(entries.map(videoFileDescriptor)) : undefined,
+  materialFavorite:nativeDragOut ? {
+    has:path => fileMaterialFavorites?.has(path) || false,
+    toggle:entry => fileMaterialFavorites?.changeFavorite(entry),
+  } : undefined,
 });
 if (nativeDragOut) fileNewMenu = initExplorerNew({
   root:fileWorkspace,
@@ -279,6 +299,23 @@ if (nativeDragOut) fileNewMenu = initExplorerNew({
   }),
   createFolder:({directory,name}) => invoke('local_explorer_file_action',{action:'new-folder',path:directory,...(name && {name})}),
   report:toast,
+});
+if (nativeDragOut) fileDocumentSearch = initFileDocumentSearch({
+  trigger:$('#file-document-search-open'),
+  dialog:$('#file-document-search'),
+  getDirectory:() => !fileWorkspace.hidden && localExplorer.getCurrentDirectory(),
+  search:args => invoke('local_explorer_search_documents',args),
+  async locate(path) {
+    const directory = assetSourceDirectory(path);
+    const result = await localExplorer.revealSources([path],{directory,lead:path,keepTabs:true,refresh:true});
+    if (result?.count) {
+      if (fileMaterialFavorites?.isVisible()) fileMaterialToolbar?.setFavorites(false);
+      return true;
+    }
+    if (result?.unavailable === 'tab-limit') throw Error('标签页已满，关闭一个标签页后再定位文档。');
+    return false;
+  },
+  notify:toast,
 });
 function currentExplorerDetail() {
   return fileMaterialFavorites?.isVisible() ? fileMaterialFavorites.getSelectedEntry() : localExplorer.getSelectedEntry?.();
@@ -304,7 +341,20 @@ const explorerFileDrop = nativeDragOut ? initExplorerFileDrop({
   root:fileWorkspace,
   explorer:localExplorer,
   getAdditionalDragSource:hit => fileMaterialFavorites?.getDragSource(hit),
-  transfer:args => invoke('local_explorer_drop_files',args),
+  async transfer(args) {
+    const task = fileTransfers.begin(args);
+    try {
+      await fileTransfers.subscription;
+      task.running();
+      const outcome = await invoke('local_explorer_drop_files',{...args,transferId:task.id});
+      task.complete(outcome);
+      if (outcome?.error) throw Error(outcome.error);
+      return outcome;
+    } catch (failure) {
+      task.fail(failure);
+      throw failure;
+    }
+  },
   report:toast,
   pinAssetFolders:pinExplorerAssetFolders,
   pinTeamFolders:entries => fileTeamOrganizer.pinFolders(entries),
@@ -7274,10 +7324,13 @@ if (nativeDragOut) {
     loadLegacy:readLegacyMaterialFavorites,
     readThumbnail:readMaterialFavoriteThumbnail,
     openEntry:openMaterialFavorite,
-    removeFavorite:entry => fileTeamOrganizer.setFavorite(entry.path,false),
+    canonicalPath:explorerCatalogAddress,
+    resolvePath:resolveMaterialFavoritePath,
+    removeLegacy:removeLegacyMaterialFavorite,
     onContextMenu:showMaterialFavoriteContextMenu,
     onBack:() => fileMaterialToolbar?.setFavorites(false),
     onCount:count => fileMaterialToolbar?.setFavoriteCount(count),
+    onMembershipChange:() => localExplorer.refreshMaterialFavorites(),
     onSelectionChange() {
       fileInspector.refresh();
       fileTeamOrganizer.selectionChanged();
@@ -7316,20 +7369,18 @@ if (nativeDragOut) {
 }
 
 fileAssetWorkspaceSwitch.addEventListener('click',() => {
-  if (!fileAssetDockButton.hasAttribute('aria-busy')) showIntegratedFileList();
+  void closeFileAssetDock().catch(error);
 });
-fileMaterialViewSwitch.addEventListener('click',() => {
-  if (!fileAssetWorkspaceActive) showMaterialFolder();
-});
+fileMaterialViewSwitch.addEventListener('click',toggleMaterialFolder);
 fileMaterialModeControls.hidden = !nativeDragOut;
-fileAssetDockButton.addEventListener('click',() => {
-  if (fileAssetDockButton.hasAttribute('aria-busy')) return;
-  if (fileAssetDockOpen) void closeFileAssetDock().catch(error);
+
+function toggleMaterialFolder() {
+  if (fileAssetWorkspaceActive) void closeFileAssetDock().catch(error);
   else showMaterialFolder();
-});
+}
 
 function showMaterialFolder() {
-  if (!nativeDragOut || fileAssetDockButton.hasAttribute('aria-busy')) return;
+  if (!nativeDragOut || fileMaterialModeControls.hasAttribute('aria-busy')) return;
   if (fileWorkspace.hidden) void showFileWorkspace().catch(error);
   const wasOpen = fileAssetDockOpen;
   fileAssetDockOpen = true;
@@ -7339,7 +7390,8 @@ function showMaterialFolder() {
 }
 
 async function closeFileAssetDock() {
-  fileAssetDockButton.setAttribute('aria-busy','true');
+  if (!fileAssetDockOpen || fileMaterialModeControls.hasAttribute('aria-busy')) return;
+  fileMaterialModeControls.setAttribute('aria-busy','true');
   try {
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const dockStyle = getComputedStyle(fileAssetDock);
@@ -7364,7 +7416,7 @@ async function closeFileAssetDock() {
     fileAssetDock.removeAttribute('data-file-asset-dock-leaving');
     fileAssetDock.style.removeProperty('--file-dock-leave-opacity');
     fileAssetDock.style.removeProperty('--file-dock-leave-basis');
-    fileAssetDockButton.removeAttribute('aria-busy');
+    fileMaterialModeControls.removeAttribute('aria-busy');
   }
 }
 
@@ -7390,10 +7442,13 @@ function renderFileAssetDock() {
     }
   });
   fileMaterialToolbar?.setVisible(integrate);
+  if (integrate && !wasIntegrated && fileMaterialFavorites) {
+    fileMaterialFavorites.warm();
+    const directory = localExplorer.getCurrentDirectory();
+    if (directory) void resolveMaterialFavoritePath(directory).catch(() => {});
+  }
   fileInspector?.refresh();
-  fileMaterialModeControls.toggleAttribute('data-material-controls-open',open);
-  fileAssetWorkspaceSwitch.hidden = fileMaterialViewSwitch.hidden = !open;
-  fileAssetWorkspaceSwitch.setAttribute('aria-pressed',String(open && !integrate));
+  fileAssetWorkspaceSwitch.setAttribute('aria-pressed',String(!integrate));
   fileMaterialViewSwitch.setAttribute('aria-pressed',String(integrate));
   if (!integrate) finishFileAssetEntry();
   else if (!wasIntegrated && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -7409,9 +7464,6 @@ function renderFileAssetDock() {
     fileDockDirectory = localExplorer.getCurrentDirectory();
     workspaceNavigation.render();
   }
-  fileAssetDockButton.setAttribute('aria-expanded',String(open));
-  fileAssetDockButton.title = open ? '收起素材工作区' : '展开素材工作区';
-  fileAssetDockButton.setAttribute('aria-label',fileAssetDockButton.title);
   return listingUpdate;
 }
 
@@ -8472,6 +8524,7 @@ function rememberExplorerDriveAlias(drive,address) {
   if (drive && share?.startsWith('\\\\') && explorerDriveAliases.get(drive) !== share) {
     explorerDriveAliases.set(drive,share);
     explorerAssetPathIndexScope = null;
+    fileMaterialFavorites?.aliasesChanged();
   }
 }
 
@@ -8554,6 +8607,37 @@ function readLegacyMaterialFavorites({refresh,teamId,memberId}) {
   return refresh ? api('material_favorites_refresh',{teamId,memberId}) : api('material_favorites_cached');
 }
 
+async function resolveMaterialFavoritePath(path) {
+  const drive = /^[a-z]:/i.exec(path)?.[0].toLowerCase();
+  if (!drive) return explorerCatalogAddress(path);
+  const now = Date.now();
+  let check = materialFavoriteDriveChecks.get(drive);
+  if (!check || check.expires <= now) {
+    const ready = invoke('search_network_paths',{paths:[drive+'\\']}).then(values => {
+      if (!Array.isArray(values)) throw Error('无法识别素材所在的磁盘。');
+      if (values[0]) rememberExplorerDriveAlias(drive,values[0]);
+      else if (explorerDriveAliases.delete(drive)) {
+        explorerAssetPathIndexScope = null;
+        fileMaterialFavorites?.aliasesChanged();
+      }
+    }).catch(error => {
+      materialFavoriteDriveChecks.delete(drive);
+      throw error;
+    });
+    check = {ready,expires:now+30_000};
+    materialFavoriteDriveChecks.set(drive,check);
+  }
+  await check.ready;
+  return explorerCatalogAddress(path);
+}
+
+async function removeLegacyMaterialFavorite(entry,teamId) {
+  const result = isTeamAsset({id:entry.legacyId})
+    ? await api('team_set_favorite',{teamId,id:entry.legacyId,favorite:false})
+    : await api('patch_asset',{id:entry.legacyId,patch:{favorite:false}});
+  if (result?.favorite !== false) throw Error('收藏未取消，请重试。');
+}
+
 async function readMaterialFavoriteThumbnail(entry,{size,signal}) {
   if (entry.id) {
     const image = await api('read_preview',{id:entry.id,mode:'thumbnail',size}).catch(() => null);
@@ -8577,7 +8661,7 @@ async function openMaterialFavorite(entry) {
   return true;
 }
 
-async function showMaterialFavoriteContextMenu(entry,position,stillCurrent) {
+async function showMaterialFavoriteContextMenu(entry,position,stillCurrent,anchor) {
   const {path,name} = entry;
   const video = isFileMaterialVideo(entry);
   const items = [];
@@ -8613,10 +8697,19 @@ async function showMaterialFavoriteContextMenu(entry,position,stillCurrent) {
     items.push(separator);
     add('reveal','在资源管理器中显示',() => invoke('reveal_local_file',{path}));
     add('properties','属性',() => invoke('local_explorer_file_action',{action:'properties',path}));
-    if (entry.shared) add('unfavorite','取消收藏',() => fileTeamOrganizer.setFavorite(path,false));
+    if (entry.shared || entry.local || entry.legacyId)
+      add('unfavorite','取消收藏',() => fileMaterialFavorites.changeFavorite(entry,false));
   }
-  const action = await explorerContextMenu({...position,items});
-  if (stillCurrent() && !fileWorkspace.hidden) await actions.get(action)?.();
+  const canRun = () => stillCurrent() && !fileWorkspace.hidden;
+  if (path && nativeDragOut) items.push(separator,{id:'system-menu',label:'显示系统菜单…'});
+  let action;
+  do {
+    action = await explorerContextMenu({...position,items});
+    if (!canRun()) return;
+    if (action !== 'system-menu') break;
+    action = await localExplorer.showExternalEntrySystemMenu({path,anchor,position,stillCurrent:canRun});
+  } while (action === 'nexus-actions' && canRun());
+  if (canRun()) await actions.get(action)?.();
 }
 
 const explorerMeshFormats = new Set(['obj','fbx','stl','ply','glb','gltf']);
@@ -8823,7 +8916,7 @@ function pinExplorerAssetFolders(entries) {
 
 async function browseFolderAssets({path,isDirectory,selectedPath,selectedPaths}) {
   const directory = isDirectory ? path : assetSourceDirectory(path);
-  if (!directory || fileWorkspace.hidden || fileAssetDockButton.hasAttribute('aria-busy')) return;
+  if (!directory || fileWorkspace.hidden || fileMaterialModeControls.hasAttribute('aria-busy')) return;
   const fileTab = localExplorer.getTabIdentity();
   const files = isDirectory ? (selectedPaths || []) : [path];
   if (files.length) {
@@ -8847,8 +8940,7 @@ if (nativeDragOut) window.addEventListener('keydown',event => {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || !event.ctrlKey ||
       !event.shiftKey || event.key.toLowerCase() !== 'l' || $('dialog[open]')) return;
   event.preventDefault();
-  if (fileAssetWorkspaceActive) showIntegratedFileList();
-  else showMaterialFolder();
+  toggleMaterialFolder();
 },{capture:true});
 
 async function resolveExplorerCollectionFiles({scope,files}) {

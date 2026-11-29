@@ -161,7 +161,7 @@ pub(crate) async fn move_indexed_local_files(
 }
 
 #[cfg(windows)]
-mod windows_move {
+pub(crate) mod windows_move {
     use super::{
         recovery::{self, Entry, Identity, Intent},
         IndexedFileMove, IndexedMoveSource, RecoveryStatus, MAX_FILES,
@@ -263,7 +263,7 @@ mod windows_move {
         Ok((identity, metadata))
     }
 
-    pub(super) fn lock_directory(path: &Path) -> Result<Handle, String> {
+    pub(crate) fn lock_directory(path: &Path) -> Result<Handle, String> {
         let directory = fs::OpenOptions::new()
             .access_mode((FILE_READ_ATTRIBUTES | FILE_TRAVERSE).0)
             .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
@@ -277,7 +277,7 @@ mod windows_move {
         Handle::from_file(directory).map_err(|error| error.to_string())
     }
 
-    pub(super) fn move_open_file(file: &Handle, destination: &Path) -> Result<(), String> {
+    pub(crate) fn move_open_file(file: &Handle, destination: &Path) -> Result<(), String> {
         let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
         let bytes = name.len() * size_of::<u16>();
         let header = size_of::<FILE_RENAME_INFO>();

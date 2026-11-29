@@ -196,6 +196,53 @@
   pointer-events: none;
 }
 
+#file-workspace [data-material-cards] td:has(> .file-material-card-favorite) {
+  position: relative;
+}
+
+#file-workspace [data-material-cards] td:has(> .file-material-card-favorite) [data-material-format]::after {
+  margin-inline-end: 35px;
+  max-inline-size: calc(100% - 42px);
+}
+
+#file-workspace .file-material-card-favorite {
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-end: 5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  inline-size: 25px;
+  block-size: 25px;
+  padding: 0;
+  border: 1px solid #6d93917a;
+  border-radius: 4px;
+  color: #e2e9e6;
+  background: #202a2ce8;
+}
+
+#file-workspace .file-material-card-favorite:hover {
+  background: #34484c;
+}
+
+#file-workspace .file-material-card-favorite:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+#file-workspace .file-material-card-favorite > svg {
+  inline-size: 15px;
+  block-size: 15px;
+}
+
+#file-workspace .file-material-card-favorite[aria-pressed="true"] {
+  color: #f2bc6a;
+}
+
+#file-workspace .file-material-card-favorite[aria-pressed="true"] > svg {
+  fill: currentColor;
+}
+
 #file-workspace [data-material-cards] .local-explorer-sequence-count {
   align-self: end;
   margin: 5px;

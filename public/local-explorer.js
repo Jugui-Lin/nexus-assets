@@ -5,6 +5,7 @@ import {showExplorerBatchRename} from './local-explorer-batch-rename.js';
 import {initExplorerCommandSearch} from './local-explorer-command-search.js';
 import {createExplorerDirectorySelections,initExplorerProjectFilters} from './local-explorer-project-filters.js';
 import {showExplorerPasteConflicts} from './local-explorer-paste.js';
+import {initExplorerFileRecovery} from './local-explorer-file-recovery.js';
 import {explorerPathFormats,formatExplorerPaths} from './local-explorer-path-format.js';
 import {explorerShortcutAction,normalizeExplorerShortcuts} from './local-explorer-shortcuts.js';
 import {distinguishTabLabels} from './workspace-tab-labels.js';
@@ -171,7 +172,7 @@ function initEntryHover({root,scroller,tbody,element,entryAt,canShow,showHidden,
   function point(event) {
     const row = event.target.closest('tr[data-entry-index]:not([hidden])');
     if (event.pointerType === 'touch' || event.buttons || !canShow() || !tbody.contains(row) ||
-        event.target.closest('[data-explorer-row-asset]')) { clear(); return; }
+        event.target.closest('[data-explorer-row-asset],[data-material-card-favorite]')) { clear(); return; }
     if (hovered?.row === row) {
       if (tooltip.hidden) {
         hovered.x = event.clientX;
@@ -580,9 +581,9 @@ function visibleEntryDetails(scroller,tbody,entryDetails,isActive,applyDetails) 
 
 export function initLocalExplorer({
   root,tabBar,browse,open,openWith,reveal,contextMenu,systemContextMenu,cancelSystemContextMenu,computer,driveDetails,thumbnail,columns,
-  folderThumbnail,sequenceThumbnail,fileIcon,entryDetails,hoverDetails,selectAllEntries,clipboard,pasteConflicts,fileAction,onOpenAssetLibrary,onOpenFiles,treeChildren,
+  folderThumbnail,sequenceThumbnail,fileIcon,entryDetails,hoverDetails,selectAllEntries,clipboard,pasteConflicts,beginTransfer,fileAction,fileRecovery,onOpenAssetLibrary,onOpenFiles,treeChildren,
   onBrowseAssets,onAddToAssets,onOpenAssetDetails,onSelectionChange,onFolderNavigation,onQuickPreview,onDetachTab,onInspectRenderSequence,onCompareExrChannels,
-  onExportRenderSequence,onOpenMaterialVideo,onCompareMaterialVideos,
+  onExportRenderSequence,onOpenMaterialVideo,onCompareMaterialVideos,materialFavorite,
   canCloseLastTab,
   lookupAssets,onLoadAssets,onToggleFavorite,assetRating,assetComparison,onAddToCollection,onSendToC4d,
   canMoveIndexedFiles,onMoveIndexedFiles,onProjectDependencies,onCreateFolderShortcut,onInspectCleanup,searchAssets,assetSearchKey,
@@ -664,7 +665,13 @@ export function initLocalExplorer({
   const viewButtons = [...panel.querySelectorAll('[data-explorer-view]')];
   const buttons = new Map([...panel.querySelectorAll('[data-explorer-action]')]
     .map(button => [button.dataset.explorerAction,button]));
-  const browseAssetsButton = panel.querySelector('[data-explorer-asset-action="locate"]');
+  const recycleDialog = owner.getElementById('explorer-windows-recycle-bin');
+  const showRecycleBin = fileRecovery && recycleDialog && initExplorerFileRecovery({
+    dialog:recycleDialog,list:fileRecovery.list,restore:fileRecovery.restore,
+    onRestored:path => refreshAfterTransfer({paths:[path],effect:'move'}),
+  });
+  if (buttons.has('undo-file')) buttons.get('undo-file').hidden = !fileRecovery;
+  if (buttons.has('open-windows-recycle')) buttons.get('open-windows-recycle').hidden = !showRecycleBin;
   const favoriteAssetButton = panel.querySelector('[data-explorer-asset-action="favorite"]');
   const collectAssetsButton = panel.querySelector('[data-explorer-asset-action="collect"]');
   const detailCache = new Map();
@@ -1083,6 +1090,8 @@ export function initLocalExplorer({
     setDisabled('paste-files',blocked || !clipboard || !physical);
     setDisabled('rename-files',blocked || !fileAction || !physical || !hasSelection);
     setDisabled('trash-file',blocked || !fileAction || !physical || !hasSelection);
+    setDisabled('undo-file',blocked || !fileRecovery);
+    setDisabled('open-windows-recycle',!showRecycleBin);
     const rename = buttons.get('rename-files');
     const renameLabel = multiple ? '批量重命名' : '重命名';
     if (rename && rename.getAttribute('aria-label') !== renameLabel) {
@@ -1092,7 +1101,6 @@ export function initLocalExplorer({
     setDisabled('reveal',blocked || multiple || !reveal || !(selected?.path || physical));
     setDisabled('previous-page',blocked || materialBrowsing(snapshot) || snapshot?.previousOffset == null);
     setDisabled('next-page',blocked || materialBrowsing(snapshot) || snapshot?.nextOffset == null);
-    if (browseAssetsButton) browseAssetsButton.disabled = !onBrowseAssets || blocked || !physical || multiple && !hasSelectedFiles();
     updateAssetControls();
     addTabButton.disabled = tabs.length >= tabLimit;
     const pinned = physical && pins.some(item => pathKey(item.path) === pathKey(physical));
@@ -1885,8 +1893,28 @@ export function initLocalExplorer({
     button.append(element('span','local-explorer-entry-name',name));
     const nameCell = element('td');
     nameCell.append(button);
-    if (materialCards() && onOpenMaterialVideo)
-      addMaterialVideoCard(entry,button,nameCell,svg('play'));
+    if (materialCards() && !entry.isDirectory) {
+      if (onOpenMaterialVideo) addMaterialVideoCard(entry,button,nameCell,svg('play'));
+      if (materialFavorite) {
+        const star = element('button','file-material-card-favorite');
+        star.type = 'button';
+        star.tabIndex = -1;
+        star.setAttribute('data-material-card-favorite','');
+        star.append(svg('star'));
+        paintMaterialFavorite(star,entry);
+        star.addEventListener('click',async event => {
+          event.stopPropagation();
+          if (!isActive() || star.hasAttribute('aria-disabled') || event.detail > 1) return;
+          star.setAttribute('aria-disabled','true');
+          try { await materialFavorite.toggle(entry); }
+          finally {
+            star.removeAttribute('aria-disabled');
+            paintMaterialFavorite(star,entry);
+          }
+        });
+        nameCell.append(star);
+      }
+    }
     if (columnLayout) columnLayout.appendCells(row,entry,nameCell);
     else {
       row.append(nameCell);
@@ -1895,6 +1923,20 @@ export function initLocalExplorer({
       row.insertCell().textContent = sizeText(entry.size);
     }
     return row;
+  }
+
+  function paintMaterialFavorite(star,entry) {
+    const saved = materialFavorite.has(entry.path);
+    star.setAttribute('aria-pressed',String(saved));
+    star.title = saved ? '取消收藏' : '收藏';
+    star.setAttribute('aria-label',star.title + ' ' + entry.name);
+  }
+
+  function refreshMaterialFavorites() {
+    for (const star of tbody.querySelectorAll('[data-material-card-favorite]')) {
+      const entry = clickedEntry(star);
+      if (entry) paintMaterialFavorite(star,entry);
+    }
   }
 
   function sequenceRow(sequence,group,collapsed,open) {
@@ -1973,6 +2015,8 @@ export function initLocalExplorer({
 
   function setEntryTabStop(button,index) {
     button.tabIndex = index;
+    const favorite = button.parentElement?.querySelector(':scope > [data-material-card-favorite]');
+    if (favorite) favorite.tabIndex = index;
     const actions = button.nextElementSibling;
     if (actions?.classList.contains('local-explorer-row-asset-actions')) {
       for (const action of actions.children) action.tabIndex = index;
@@ -3300,6 +3344,21 @@ export function initLocalExplorer({
     return true;
   }
 
+  async function undoFileOperation() {
+    if (!fileRecovery) return;
+    const item = tab;
+    const snapshot = item.snapshot;
+    let outcome;
+    const completed = await performFileAction(async () => {
+      outcome = await fileRecovery.undo();
+      if (outcome.error && !outcome.changedPaths.length) throw Error(outcome.error);
+    },null,'已撤销文件操作。');
+    if (!completed) return;
+    if (outcome.error) report(item,outcome.error,true);
+    refreshAfterTransfer({paths:outcome.changedPaths,effect:'move',
+      failure:outcome.error ? {item,snapshot,message:outcome.error} : undefined});
+  }
+
   async function trashSelected(paths,directory) {
     if (getFileActionDirectory() !== directory) return;
     const item = tab;
@@ -3699,25 +3758,47 @@ export function initLocalExplorer({
     let transfer;
     let failure;
     await performFileAction(async path => {
-      const preview = await pasteConflicts?.preview({path});
-      if (!current()) return;
-      if (!preview?.signature || !preview.conflicts.length) {
-        const outcome = await clipboard({action:'paste',path,...(preview?.sequence != null && {sequence:preview.sequence})});
-        const paths = outcome?.affectedSourcePaths ?? [];
-        transfer = {paths,effect:paths.length ? 'move' : 'copy'};
-        if (outcome?.error) {
-          failure = {item,snapshot,message:outcome.error};
-          throw Error(outcome.error);
+      const task = beginTransfer?.({effect:'paste',directoryPath:path});
+      const request = task ? {transferId:task.id} : {};
+      try {
+        const preview = await pasteConflicts?.preview({path});
+        if (!current()) return;
+        if (preview) task?.update({total:preview.total,effect:preview.effect});
+        if (!preview?.signature || !preview.conflicts.length) {
+          task?.running();
+          const outcome = await clipboard({action:'paste',path,...request,
+            ...(preview?.sequence != null && {sequence:preview.sequence})});
+          const paths = outcome?.affectedSourcePaths ?? [];
+          transfer = {paths,effect:paths.length ? 'move' : 'copy'};
+          task?.complete(outcome || {});
+          if (outcome?.error) {
+            failure = {item,snapshot,message:outcome.error};
+            throw Error(outcome.error);
+          }
+          return;
         }
-        return;
+        const result = await showExplorerPasteConflicts({panel,destination:path,preview,
+          subscribeProgress:task?.subscribeProgress,
+          async apply(decisions) {
+            try {
+              if (!current()) throw Error('文件夹已切换，请重新粘贴。');
+              task?.running();
+              const outcome = await pasteConflicts.apply({path,sequence:preview.sequence,signature:preview.signature,decisions,...request});
+              task?.complete(outcome);
+              return outcome;
+            } catch (error) {
+              task?.fail(error);
+              throw error;
+            }
+          },
+        });
+        if (result?.copied) transfer = {effect:'copy'};
+      } catch (error) {
+        task?.fail(error);
+        throw error;
+      } finally {
+        task?.cancel();
       }
-      const result = await showExplorerPasteConflicts({panel,destination:path,preview,
-        apply(decisions) {
-          if (!current()) throw Error('文件夹已切换，请重新粘贴。');
-          return pasteConflicts.apply({path,sequence:preview.sequence,signature:preview.signature,decisions});
-        },
-      });
-      if (result?.copied) transfer = {effect:'copy'};
     },directoryPath);
     if (transfer) refreshAfterTransfer({directoryPath,...transfer,failure});
   }
@@ -3980,8 +4061,9 @@ export function initLocalExplorer({
       explorerPathFormats.map(([format,label]) => row('copy-path:' + format,label))};
   }
 
-  async function requestSystemEntryMenu(path,paths,anchor,position,canRename) {
-    const parent = pinParent(path);
+  async function requestSystemEntryMenu(path,paths,anchor,position,canRename,layout,trackRecycle = false) {
+    if (position.x == null && !anchor?.isConnected) return cancelledSystemMenu;
+    const parent = paths.length ? pinParent(path) : null;
     const directoryPath = parent && parent !== networkLocation ? parent : path;
     const bounds = position.x == null ? anchor.getBoundingClientRect() : null;
     const scale = owner.defaultView.devicePixelRatio || 1;
@@ -3999,8 +4081,8 @@ export function initLocalExplorer({
       if (pendingSystemMenu === pending && !pending.focusLost && isActive()) menuProgress.hidden = false;
     },200);
     try {
-      return await Promise.race([cancelled,systemContextMenu({requestId,directoryPath,selectedPaths:paths,
-        ...(canRename != null && {canRename}),anchor:{
+      return await Promise.race([cancelled,systemContextMenu({requestId,directoryPath,selectedPaths:paths,...layout,
+        ...(canRename != null && {canRename}),...(trackRecycle && {trackRecycle}),anchor:{
           x:Math.round((bounds?.left ?? position.x) * scale),
           y:Math.round((bounds?.bottom ?? position.y) * scale),
         }})]);
@@ -4018,45 +4100,87 @@ export function initLocalExplorer({
     else refreshAfterTransfer({directoryPath,paths,effect:'move'});
   }
 
+  async function showExternalEntrySystemMenu({path,anchor,position,stillCurrent}) {
+    const item = tab;
+    const isCurrent = () => item === tab && isActive() && stillCurrent();
+    if (!systemContextMenu || !path || !anchor?.isConnected || menuOpen || !isCurrent()) return;
+    menuOpen = true;
+    try {
+      const result = await requestSystemEntryMenu(path,[path],anchor,position,false);
+      if (result === cancelledSystemMenu || !isCurrent()) return;
+      if (!result?.shown) throw Error('暂时无法打开系统菜单。');
+      if (result.commandInvoked) refreshAfterSystemMenu(pinParent(path),[path]);
+      return result.action;
+    } finally {
+      menuOpen = false;
+    }
+  }
+
   async function showContextMenu(entry,position = {},systemAnchor) {
     if (!contextMenu || !tab.snapshot || tab.request || tab.fileAction || menuOpen) return;
     const item = tab;
     const current = item.snapshot;
+    const view = materialFolderView;
+    const path = entry?.path || (!isDriveView(current) && current.directory);
+    const hasSystemMenu = Boolean(systemContextMenu && systemAnchor?.isConnected && path);
     if (!entry || !tab.selection.has(pathKey(entry.path))) selectEntry(entry);
     const revision = item.selectionRevision;
-    const stillSelected = () => item === tab && current === tab.snapshot && isActive() && item.selectionRevision === revision;
+    const stillSelected = () => item === tab && current === tab.snapshot && view === materialFolderView &&
+      isActive() && item.selectionRevision === revision;
+    if (hasSystemMenu) systemAnchor.focus({preventScroll:true});
     menuOpen = true;
     try {
-      if (systemContextMenu && systemAnchor && entry) {
-        systemAnchor.focus({preventScroll:true});
-        const paths = getSelectedEntries().map(selected => selected.path);
-        const result = await requestSystemEntryMenu(entry.path,paths,systemAnchor,position,!isDriveView(current) && paths.length === 1);
-        if (result === cancelledSystemMenu || !stillSelected() || item.request || item.fileAction) return;
-        if (result?.commandInvoked) refreshAfterSystemMenu(current.directory,paths);
-        if (result?.shown && result.action !== 'nexus-actions') {
-          const {action} = result;
-          if (action === 'rename' && paths.length > 1) batchRename();
-          else if (['open','open-with','properties','rename','copy','cut','paste'].includes(action))
-            void applyAction(action,entry,current);
-          return;
+      let showSystemMenu = hasSystemMenu && !view;
+      while (stillSelected()) {
+        if (showSystemMenu) {
+          const paths = getSelectedEntries().map(selected => selected.path);
+          const {sortBy,descending,groupBy} = orderFor(item,current.directory);
+          const layout = entry ? undefined : {view:materialCards() ? 'grid' : fileViewSettings().view,sortBy,descending,groupBy};
+          const trackRecycle = Boolean(entry && !view && !isDriveView(current) && fileRecovery);
+          const result = await requestSystemEntryMenu(path,paths,systemAnchor,position,
+            !isDriveView(current) && paths.length === 1,layout,trackRecycle);
+          if (result === cancelledSystemMenu || !stillSelected() || item.request || item.fileAction) return;
+          if (!result?.shown && view) {
+            report(item,'暂时无法打开系统菜单。',true);
+            return;
+          }
+          if (result?.commandInvoked) refreshAfterSystemMenu(current.directory,paths);
+          if (result?.shown && result.action !== 'nexus-actions') {
+            const {action} = result;
+            if (action === 'rename' && paths.length > 1) batchRename();
+            else if (action && (!entry || ['open','open-with','properties','rename','copy','cut','paste','trash'].includes(action)))
+              void applyAction(action,entry,current);
+            return;
+          }
         }
+        const entries = entry && !entry.isDirectory && current.directory ? getSelectedEntries() : [];
+        const ratingTarget = entries.length && assetRating?.lookup(entries);
+        const compareTarget = assetComparison?.lookup(entries);
+        const items = contextItems(entry,current,ratingTarget,compareTarget);
+        if (view && hasSystemMenu) {
+          const parent = pathKey(pinParent(path));
+          const mixedParents = entry && getSelectedEntries().some(selected => pathKey(pinParent(selected.path)) !== parent);
+          items.push({separator:true},{id:'system-menu',disabled:mixedParents,
+            label:mixedParents ? '显示系统菜单…（仅支持同一文件夹内的多选）' : '显示系统菜单…'});
+        }
+        const action = await contextMenu({...position,items});
+        if (!action || !stillSelected() || item.request || item.fileAction) return;
+        if (action === 'system-menu') {
+          showSystemMenu = true;
+          continue;
+        }
+        const rating = /^asset-rating-([0-5])$/.exec(action);
+        if (rating) {
+          if (ratingTarget && stillSelected()) void performFileAction(
+            () => assetRating.save({...ratingTarget,rating:Number(rating[1]),stillSelected}),current.directory);
+        } else if (action === 'compare-assets') {
+          if (compareTarget && stillSelected() && !tab.request && !tab.fileAction) {
+            if (!scroller.contains(owner.activeElement)) focusContent();
+            assetComparison.show(compareTarget,entries);
+          }
+        } else void applyAction(action,entry,current);
+        return;
       }
-      const entries = entry && !entry.isDirectory && current.directory ? getSelectedEntries() : [];
-      const ratingTarget = entries.length && assetRating?.lookup(entries);
-      const compareTarget = assetComparison?.lookup(entries);
-      const items = contextItems(entry,current,ratingTarget,compareTarget);
-      const action = await contextMenu({...position,items});
-      if (!action || !stillSelected() || item.request || item.fileAction) return;
-      const rating = /^asset-rating-([0-5])$/.exec(action);
-      if (rating) {
-        if (ratingTarget && stillSelected()) void performFileAction(
-          () => assetRating.save({...ratingTarget,rating:Number(rating[1]),stillSelected}),current.directory);
-      } else if (action === 'compare-assets') {
-        if (compareTarget && stillSelected() && !tab.request && !tab.fileAction) {
-          if (!scroller.contains(owner.activeElement)) focusContent();
-          assetComparison.show(compareTarget,entries);
-        }
-      } else void applyAction(action,entry,current);
     } catch (failure) {
       if (item.snapshot === current) report(item,String(failure?.message || failure),true);
     } finally {
@@ -4331,6 +4455,8 @@ export function initLocalExplorer({
     'paste-files': () => applyAction('paste',null,tab.snapshot),
     'rename-files': () => applyAction(tab.selection.size > 1 ? 'batch-rename' : 'rename',selectedEditEntry(),tab.snapshot),
     'trash-file': () => applyAction('trash',selectedEditEntry(),tab.snapshot),
+    'undo-file': undoFileOperation,
+    'open-windows-recycle': () => showRecycleBin?.(),
     reveal: () => performFileAction(path => reveal({path}),tab.selected?.path || tab.snapshot.directory),
     'previous-page': () => navigate(tabPath(tab),{index:tab.index,offset:tab.snapshot.previousOffset}),
     'next-page': () => navigate(tabPath(tab),{index:tab.index,offset:tab.snapshot.nextOffset}),
@@ -4359,6 +4485,10 @@ export function initLocalExplorer({
         available:canDuplicateActive,run:duplicateActive},
       {id:'restore-tab',label:'重新打开已关闭的标签页',aliases:['reopen tab','undo close','恢复标签','重开标签'],
         available:hasClosedTabs,run:restoreClosedTab},
+      {id:'undo-file',label:'撤销文件操作',aliases:['undo','ctrl+z','恢复文件'],
+        available:() => Boolean(fileRecovery && canChangeView()),run:undoFileOperation},
+      {id:'open-windows-recycle',label:'打开 Windows 回收站',aliases:['recycle bin','回收站','还原'],
+        available:() => Boolean(showRecycleBin),run:actions['open-windows-recycle']},
       {id:'new-folder',label:'新建文件夹',aliases:['new folder','mkdir','建目录','新建目录'],
         available:() => Boolean(fileAction && canChangeView() && getCurrentDirectory()),
         run:() => applyAction('new-folder',null,tab.snapshot)},
@@ -4386,15 +4516,6 @@ export function initLocalExplorer({
   for (const [name,button] of buttons) {
     if (actions[name]) button.addEventListener('click',actions[name]);
   }
-  browseAssetsButton?.addEventListener('click',() => {
-    if (!tab.snapshot || !onBrowseAssets) return;
-    if (tab.selection.size <= 1) { void applyAction('locate-asset',tab.selected,tab.snapshot); return; }
-    const path = getCurrentDirectory();
-    const selectedPaths = getSelectedEntries().filter(entry => !entry.isDirectory).map(entry => entry.path);
-    const selectedPath = tab.selected?.isDirectory ? null : tab.selected?.path || null;
-    if (path && selectedPaths.length)
-      void performFileAction(() => onBrowseAssets({path,isDirectory:true,selectedPath,selectedPaths}),path);
-  });
   favoriteAssetButton?.addEventListener('click',() => void toggleAssetFavorite(getSelectedEntry()));
   collectAssetsButton?.addEventListener('click',() => {
     if (tab.snapshot) void applyAction('add-to-collection',null,tab.snapshot);
@@ -4712,7 +4833,7 @@ export function initLocalExplorer({
 
   function getDropTarget(hit) {
     if (!isActive() || !hit || !(panel.contains(hit) || navigation.contains(hit)) ||
-        hit.closest('.local-explorer-tab-close, [data-explorer-asset-action="load"]')) return null;
+        hit.closest('.local-explorer-tab-close, .file-material-mode-controls')) return null;
     const inListing = scroller.contains(hit);
     if (inListing && (catalogOnly() || catalogPane?.contains(hit))) return null;
     const zone = inListing ? scroller : hit.closest('.local-explorer-file-actions');
@@ -4806,7 +4927,8 @@ export function initLocalExplorer({
       const {explorerDropPath:path,explorerDropLabel:name} = location.dataset;
       return {path,label:name,element:location,isDirectory:true,entries:[{path,name,isDirectory:true}],paths:[path],assetPinsOnly:true};
     }
-    if (table.hidden || !tbody.contains(hit) || hit.closest('[data-explorer-row-asset],[data-material-video-open]')) return null;
+    if (table.hidden || !tbody.contains(hit) ||
+        hit.closest('[data-explorer-row-asset],[data-material-video-open],[data-material-card-favorite]')) return null;
     const entry = clickedEntry(hit);
     if (!entry) return null;
     const entries = (tab.selection.has(pathKey(entry.path)) ? [...tab.selection.values()] : [entry])
@@ -4861,7 +4983,8 @@ export function initLocalExplorer({
       openEntry(entry);
   });
   scroller.addEventListener('dblclick',event => {
-    if (catalogOnly() || catalogPane?.contains(event.target) || event.target.closest('[data-explorer-row-asset],[data-material-video-open]')) return;
+    if (catalogOnly() || catalogPane?.contains(event.target) ||
+        event.target.closest('[data-explorer-row-asset],[data-material-video-open],[data-material-card-favorite]')) return;
     if (suppressMarqueeClick || event.altKey || event.metaKey || event.shiftKey || tab.request || tab.fileAction) return;
     const sequence = event.target.closest('[data-explorer-sequence-toggle]');
     if (sequence) {
@@ -4898,7 +5021,7 @@ export function initLocalExplorer({
       void showGroupNamesMenu(group.dataset.explorerGroupToggle,position);
     } else {
       const entry = clickedEntry(event.target);
-      const anchor = entry && itemButton(event.target.closest('[data-entry-index]'));
+      const anchor = entry ? itemButton(event.target.closest('[data-entry-index]')) : scroller;
       void showContextMenu(entry,position,anchor);
     }
   });
@@ -4985,7 +5108,7 @@ export function initLocalExplorer({
     const physical = current && !isDriveView(current) && current.directory;
     const assetSearchResult = catalogOnly() || catalogPane?.contains(event.target);
     const space = key === ' ' || key === 'spacebar';
-    if ((space || key === 'enter') && event.target.closest?.('[data-material-video-open]')) return;
+    if ((space || key === 'enter') && event.target.closest?.('[data-material-video-open],[data-material-card-favorite]')) return;
     if (sequence && !assetSearchResult && !event.altKey && !modified && !event.shiftKey && (space || key === 'enter')) {
       event.preventDefault();
       event.stopPropagation();
@@ -5024,7 +5147,8 @@ export function initLocalExplorer({
       else if (folder) void showSidebarFolderMenu(folder);
       else if (group) void showGroupNamesMenu(group.dataset.explorerGroupToggle);
       else if (!columnLayout?.openHeaderMenu(event.target)) {
-        const anchor = selected && (focused ? itemButton(event.target.closest('[data-entry-index]')) : selectedControl());
+        const anchor = selected ? (focused ? itemButton(event.target.closest('[data-entry-index]')) : selectedControl())
+          : scroller.contains(event.target) ? scroller : undefined;
         void showContextMenu(selected,{},anchor);
       }
       return;
@@ -5040,7 +5164,9 @@ export function initLocalExplorer({
     }
     let shortcut = modified && !(event.shiftKey && key === 't') && ({t:addTab,w:() => closeTab(tab)})[key];
     if (!shortcut && !assetSearchResult && !editing && !event.repeat && current && !tab.request && !tab.fileAction) {
-      if (modified && !event.altKey && !event.shiftKey && key === 'a') {
+      if (fileRecovery && modified && !event.altKey && !event.shiftKey && key === 'z') {
+        shortcut = undoFileOperation;
+      } else if (modified && !event.altKey && !event.shiftKey && key === 'a') {
         shortcut = selectAll;
       } else if (modified && event.shiftKey && !event.altKey && key === 'c' && !sequence && (tab.selected || physical) &&
           owner.getSelection()?.isCollapsed) {
@@ -5085,7 +5211,7 @@ export function initLocalExplorer({
     getMaterialSubfolderDepth:() => materialSubfolderDepth,
     setMaterialSubfolderDepth,
     getTabIdentity,showTabIdentity,hasTabIdentity:(identity,path) => Boolean(tabWithIdentity(identity,path)),
-    canDuplicateActive,duplicateActive,refreshAssetDetails,refreshPreviewCacheSettings,setMaterialFolderView,setMaterialFormats,applyMaterialSort,
+    canDuplicateActive,duplicateActive,refreshAssetDetails,refreshPreviewCacheSettings,refreshMaterialFavorites,setMaterialFolderView,setMaterialFormats,applyMaterialSort,
     setMaterialSelectionFilter,setMaterialDisplay,focusDirectorySearch,setDirectorySearch,selectVisibleMaterialRows,
     getMaterialSort:() => ({sortBy:materialOrder.sortBy,descending:materialOrder.descending}),
     getMaterialDisplay:() => {
@@ -5095,5 +5221,5 @@ export function initLocalExplorer({
     findManagedTab,setTabPinned,canCloseOtherTabs,closeOtherTabs,closeManagedTab,restoreClosedTab,hasClosedTabs,
     getDropTarget,getSidebarPinTarget,getFolderTabsDropTarget,classifyDroppedFolders,openDroppedFolderTabs,
     expandDropFolder,clearDropFolders,getVolumeLabel,getDragSource,useAlternateMenu,
-    refreshAfterTransfer,pinFolders,pinSidebarFolders,clearRecentFolders};
+    refreshAfterTransfer,pinFolders,pinSidebarFolders,clearRecentFolders,showExternalEntrySystemMenu};
 }

@@ -236,22 +236,22 @@ impl MovePlan {
         Ok(())
     }
 
-    fn execute(&self) -> Result<(), String> {
+    fn execute(&self, move_path: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<(), String> {
         self.verify_parents()?;
         let current = real_subdirectory(&self.root, &self.old_relative)?;
         if folder_identity(&current)? != self.source_id {
             return Err("源文件夹已更换，请刷新后重试".into());
         }
-        move_to_empty_path(&self.from, &self.to)
+        move_path(&self.from, &self.to)
     }
 
-    fn rollback(&self) -> Result<(), String> {
+    fn rollback(&self, move_path: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<(), String> {
         self.verify_parents()?;
         let current = real_subdirectory(&self.root, &self.new_relative)?;
         if folder_identity(&current)? != self.source_id {
             return Err("目标文件夹已由其他操作更换".into());
         }
-        move_to_empty_path(&self.to, &self.from)
+        move_path(&self.to, &self.from)
     }
 
     fn folder(&self) -> Result<String, String> {
@@ -398,7 +398,7 @@ pub(crate) fn move_shared_folder(
 ) -> Result<String, String> {
     let plan = MovePlan::prepare(mount, folder, target_folder, new_name, protected_roots)?;
     let folder = plan.folder()?;
-    plan.execute()?;
+    plan.execute(move_to_empty_path)?;
     Ok(folder)
 }
 
@@ -451,6 +451,18 @@ pub(crate) fn move_local_folder(
     folder: &str,
     target_folder: &str,
     new_name: Option<&str>,
+) -> Result<String, String> {
+    move_local_folder_with(catalog, app_data, library_id, folder, target_folder, new_name, move_to_empty_path)
+}
+
+pub(crate) fn move_local_folder_with(
+    catalog: &Catalog,
+    app_data: &Path,
+    library_id: &str,
+    folder: &str,
+    target_folder: &str,
+    new_name: Option<&str>,
+    move_path: impl Fn(&Path, &Path) -> Result<(), String>,
 ) -> Result<String, String> {
     let tx = Transaction::new_unchecked(&catalog.conn, TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
@@ -509,9 +521,9 @@ pub(crate) fn move_local_folder(
         Some(clean_path(&join_suffix(&plan.new_relative, &suffix)).replace('\\', "/"))
     })?;
 
-    plan.execute()?;
+    plan.execute(&move_path)?;
     if let Err(error) = tx.commit() {
-        return match plan.rollback() {
+        return match plan.rollback(&move_path) {
             Ok(()) => Err(format!("保存资产索引失败，文件夹已移回原位：{error}")),
             Err(rollback) => Err(format!(
                 "保存资产索引失败且无法移回原位。请检查文件夹 {}。索引：{error}。回退：{rollback}",

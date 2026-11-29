@@ -3,7 +3,10 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
 
   const element = (suffix = '') => document.getElementById(`folder-system-integration${suffix}`);
   const menuButton = element();
+  const menuLabel = menuButton.querySelector('span');
+  const preferencesButton = document.getElementById('file-workspace-default-manager');
   const dialog = element('-dialog');
+  const title = element('-title');
   const status = element('-status');
   const error = element('-error');
   const actions = element('-actions');
@@ -17,6 +20,7 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
   const confirm = element('-confirm');
   let state = null;
   let busy = false;
+  let canRestore = false;
   const pauseKey = 'nexus-folder-shell-paused-v1';
   let paused = false;
   try { paused = localStorage.getItem(pauseKey) === 'true'; } catch {}
@@ -37,14 +41,21 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
 
   function render() {
     if (state?.enabled && paused) markPaused(false);
+    if (state) canRestore = Boolean(state.enabled || state.canRestore);
+    const label = canRestore ? '恢复系统管理器' : '接管系统管理器';
+    if (menuLabel.textContent !== label) {
+      menuLabel.textContent = label;
+      preferencesButton.textContent = label + '…';
+      title.textContent = label;
+    }
     setHidden(enable, !(state?.supported && state.canEnable));
     setHidden(restore, !(state?.supported && state.canRestore));
     setHidden(pause, !state?.enabled);
     setHidden(refresh, Boolean(state));
-    enable.textContent = paused ? '恢复 Nexus 接管…' : '设为默认文件管理器…';
-    status.textContent = paused && state?.canEnable ? '接管已暂停。需要时可以恢复 Nexus 接管。' : state?.detail || (state?.supported
-      ? (state.enabled ? '已设为默认文件管理器。' : '尚未设为默认文件管理器。')
-      : (state ? '当前版本无法设置默认文件管理器。' : '无法读取默认文件管理器状态。'));
+    enable.textContent = paused ? '继续接管系统管理器…' : '接管系统管理器…';
+    status.textContent = paused && state?.canEnable ? '接管已暂停。需要时可以继续接管。' : state?.detail || (state?.supported
+      ? (state.enabled ? 'Nexus 已接管文件夹和磁盘的打开方式。' : '当前使用系统管理器。')
+      : (state ? '当前版本无法接管系统管理器。' : '无法读取当前系统管理器状态。'));
     const details = [state?.currentHandler && '当前处理程序：' + state.currentHandler,
       state?.previousHandler && '接管前：' + state.previousHandler].filter(Boolean);
     handlerDetails.textContent = details.join(' ｜ ');
@@ -85,6 +96,8 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
 
   const readStatus = () => run('folder_shell_status', '正在读取当前设置…');
 
+  const menu = menuButton.closest('details');
+  menu?.addEventListener('toggle',() => { if (menu.open) void readStatus(); });
   menuButton.addEventListener('click', () => {
     closeMenu?.();
     if (!dialog.open) dialog.showModal();
@@ -101,12 +114,12 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
     enable.focus();
   });
   confirm.addEventListener('click', () => {
-    if (state?.canEnable) void run('enable_folder_shell', '正在设置默认文件管理器…');
+    if (state?.canEnable) void run('enable_folder_shell', '正在接管系统管理器…');
   });
   restore.addEventListener('click', () => {
     if (state?.canRestore) {
       markPaused(false);
-      void run('restore_folder_shell', '正在恢复原来的打开方式…');
+      void run('restore_folder_shell', '正在恢复系统管理器…');
     }
   });
   pause.addEventListener('click',async () => {
@@ -117,4 +130,5 @@ export function initFolderSystemIntegration({ api, enabled, closeMenu }) {
   });
   dialog.addEventListener('close', () => setConfirming(false));
   setHidden(menuButton, false);
+  void readStatus();
 }
