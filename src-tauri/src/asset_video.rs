@@ -117,8 +117,11 @@ fn approve_indexed_video(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ExplorerVideoThumbnailSource {
     url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_key: Option<String>,
 }
 
 async fn read_explorer_video<T: Send + 'static>(
@@ -153,12 +156,25 @@ async fn read_explorer_video<T: Send + 'static>(
 pub(crate) async fn local_explorer_video_thumbnail_source(
     app: tauri::AppHandle,
     path: String,
+    size: Option<u32>,
+    persist: Option<bool>,
 ) -> Result<Option<ExplorerVideoThumbnailSource>, String> {
     let streams = app.state::<stream::VideoStreams>().inner().clone();
+    let requested = PathBuf::from(&path);
+    let size = size.map(|size| checked_size(Some(size))).transpose()?;
     Ok(read_explorer_video(path, move |approved| {
+        let cache_key = size.and_then(|size| {
+            crate::thumbnail_desktop::explorer_video_cache_key(
+                &app.state::<Desktop>(),
+                &requested,
+                &approved.path,
+                size,
+                persist.unwrap_or(false),
+            )
+        });
         Ok(streams
             .issue(approved.file, approved.length, approved.mime, true)
-            .map(|url| ExplorerVideoThumbnailSource { url }))
+            .map(|url| ExplorerVideoThumbnailSource { url, cache_key }))
     })
     .await?
     .flatten())

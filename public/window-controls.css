@@ -66,11 +66,9 @@
 #file-workspace-menu[open] { z-index: 16; }
 
 #file-workspace-menu > #file-workspace-settings {
-  display: grid;
-  inline-size: 27px;
+  display: inline-flex;
   block-size: 27px;
-  padding: 0;
-  place-items: center;
+  padding-inline: 7px;
   border-radius: 4px;
   color: var(--muted);
 }

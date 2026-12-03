@@ -39,9 +39,9 @@ export function initThumbnailCacheLimit(dialog, api) {
     updateControls();
     try {
       const result = await api(command, args);
-      if (dialog.open) render(result);
+      if (dialog.open && dialog.dataset.mode === 'personal') render(result);
     } catch (failure) {
-      if (dialog.open) {
+      if (dialog.open && dialog.dataset.mode === 'personal') {
         section.hidden = false;
         status.textContent = String(failure?.message || failure);
       }

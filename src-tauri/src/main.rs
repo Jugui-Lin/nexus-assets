@@ -266,7 +266,9 @@ async fn pick_folder(purpose: Option<String>) -> Result<Option<String>, String> 
         let title = match purpose.as_deref() {
             Some("c4d-project") => "选择 Cinema 4D 工程的输出目录",
             Some("c4d-cache") => "选择 Cinema 4D 导入缓存位置",
-            Some("team-thumbnail-cache") => "选择团队共享缩略图缓存目录",
+            Some("team-thumbnail-cache") => "选择团队共享缓存目录",
+            Some("personal-team-cache") => "选择当前团队的本机缓存目录",
+            Some("team-folder-index") => "选择要更新团队索引的 NAS 文件夹",
             Some("asset-original-move") => "选择原件的新位置",
             _ => "选择资产文件夹（只建立索引，不移动原文件）",
         };
@@ -697,8 +699,11 @@ struct C4dProjectExport {
 }
 
 impl C4dProjectExport {
-    fn check(&mut self, extension: &str) -> Result<(), String> {
+    fn check(&mut self, session: &Value, extension: &str) -> Result<(), String> {
         use c4d_import_preferences::MaxMode;
+        if session["dcc"] != "c4d" || session["projectExport"] != true {
+            return Err("请在 DCC 连接中心查看同步状态，重开 Cinema 4D 后再转换。".into());
+        }
         if !matches!((extension, self.mode), ("max", _) | ("blend", MaxMode::Application)) {
             return Err("此转换方式不支持所选源工程".into());
         }
@@ -715,11 +720,70 @@ impl C4dProjectExport {
     }
 }
 
+#[derive(Debug)]
+struct C4dFileImportSource {
+    id: String,
+    name: String,
+    path: String,
+    extension: String,
+}
+
+fn resolve_c4d_file_import(path: &str) -> Result<C4dFileImportSource, String> {
+    use sha2::{Digest, Sha256};
+
+    if path.len() > 32_768 {
+        return Err("文件路径过长".into());
+    }
+    let path = Path::new(path);
+    local_explorer::validate_file_path(path)?;
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|ext| c4d_smart_compatible(ext))
+        .ok_or("请选择 Cinema 4D 支持的文件")?;
+    let canonical = fs::canonicalize(path)
+        .map_err(|_| "文件不可访问，请检查磁盘或共享目录")?;
+    local_explorer::validate_file_path(&canonical)?;
+    if !canonical.is_file() {
+        return Err("请选择可访问的文件".into());
+    }
+    if !canonical
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(&extension))
+    {
+        return Err("所选文件与链接目标的格式不一致".into());
+    }
+    let name = path
+        .file_name()
+        .ok_or("文件名无效")?
+        .to_string_lossy()
+        .into_owned();
+    let path = nexus_core::clean_path(&canonical);
+    let identity = if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.clone()
+    };
+    let digest: String = Sha256::digest(identity)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(C4dFileImportSource {
+        id: format!("file:{digest}"),
+        name,
+        path,
+        extension,
+    })
+}
+
 #[tauri::command]
 async fn queue_import(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
-    asset_id: String,
+    asset_id: Option<String>,
+    file_path: Option<String>,
     session_id: String,
     smart_options: Option<SmartImportOptions>,
     project_export: Option<C4dProjectExport>,
@@ -727,22 +791,45 @@ async fn queue_import(
 ) -> Result<Value, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-    let _workspace = workspaces::lock_io(&state)?;
     let session = state.sessions.lock().unwrap().get(&session_id).cloned().ok_or("目标实例已离线")?;
     if now().saturating_sub(session["lastSeen"].as_u64().unwrap_or(0)) >= 15 {
         return Err("目标实例已离线".into());
     }
-    let a = resolve_asset(&state, &app, &asset_id)?;
     let host = session["dcc"].as_str().unwrap_or("");
+    let source_file = match (asset_id.as_deref(), file_path.as_deref()) {
+        (Some(_), None) => None,
+        (None, Some(path)) => {
+            if host != "c4d" {
+                return Err("选中的文件路径仅可用于 Cinema 4D 导入或转换".into());
+            }
+            if smart_options.as_ref().is_some_and(|options| options.pbr_material_set.is_some()) {
+                return Err("请选择材质套图对应的资产记录".into());
+            }
+            if project_export.is_some()
+                && smart_options.as_ref().is_some_and(|options| !matches!(options.kind.as_str(), "auto" | "scene"))
+            {
+                return Err("转换并保存 C4D 工程需要场景导入模式".into());
+            }
+            Some(resolve_c4d_file_import(path)?)
+        }
+        _ => return Err("请选择一个导入来源".into()),
+    };
+    let _workspace = workspaces::lock_io(&state)?;
+    let asset = asset_id.as_deref().map(|id| resolve_asset(&state, &app, id)).transpose()?;
+    let (id, name, path, extension) = match (asset.as_ref(), source_file.as_ref()) {
+        (Some(asset), None) => (&asset.id, &asset.name, &asset.path, &asset.ext),
+        (None, Some(file)) => (&file.id, &file.name, &file.path, &file.extension),
+        _ => return Err("请选择一个导入来源".into()),
+    };
     let restricted_smart_import = session["smartImportFormats"].is_array();
     let restricted_max_import = restricted_smart_import
-        && a.ext.eq_ignore_ascii_case("max")
-        && session_supports_smart_import(&session, &a.ext);
+        && extension.eq_ignore_ascii_case("max")
+        && session_supports_smart_import(&session, extension);
     let mut smart_options = smart_options;
     if let Some(options) = &mut smart_options {
         options.validate()?;
         if options.max_material_renderer.is_some()
-            && (host != "c4d" || !a.ext.eq_ignore_ascii_case("max")
+            && (host != "c4d" || !extension.eq_ignore_ascii_case("max")
                 || session["maxMaterialPreferences"] != true || project_export.is_some())
         {
             return Err("MAX 专用材质设置需要支持此功能的 Cinema 4D 智能导入桥接。".into());
@@ -770,35 +857,35 @@ async fn queue_import(
     }
     let mut project_export = project_export;
     if let Some(project) = &mut project_export {
-        if host != "c4d" || session["projectExport"] != true {
-            return Err("请在 DCC 连接中心查看同步状态，重开 Cinema 4D 后再转换。".into());
-        }
-        project.check(&a.ext)?;
+        project.check(&session, extension)?;
     } else if smart_options.is_some() {
         if host != "c4d" || session["smartImport"] != true {
             return Err("请从 DCC 连接中心更新 Cinema 4D 插件并重启。".into());
         }
-        if !session_supports_smart_import(&session, &a.ext) {
-            return Err(format!("当前 Cinema 4D 实例的智能导入无法处理 .{}。", a.ext));
+        if !session_supports_smart_import(&session, extension) {
+            return Err(format!("当前 Cinema 4D 实例的智能导入无法处理 .{extension}。"));
         }
-    } else if !session_supports_asset(&session, &a.ext) {
-        if host == "blender" && a.ext.eq_ignore_ascii_case("max") {
+    } else if !session_supports_asset(&session, extension) {
+        if host == "blender" && extension.eq_ignore_ascii_case("max") {
             return Err("请从 DCC 连接中心更新 Blender 插件并重启 Blender 后导入 MAX。".into());
         }
         return Err(format!(
-            "目标 DCC 暂不支持 .{}，请先使用源软件转换为 OBJ / FBX",
-            a.ext
+            "目标 DCC 暂不支持 .{extension}，请先使用源软件转换为 OBJ / FBX"
         ));
     }
-    if !Path::new(&a.path).is_file() {
+    if source_file.is_none() && !Path::new(path).is_file() {
         return Err("资产文件不可用，请检查本地路径或网盘挂载".into());
     }
-    let mut j = json!({"id":Uuid::new_v4().to_string(),"sessionId":session_id,"dcc":session["dcc"],"assetId":a.id,"name":a.name,"path":a.path,"status":"queued","created":now()});
+    let mut j = json!({"id":Uuid::new_v4().to_string(),"sessionId":session_id,"dcc":session["dcc"],"assetId":id,"name":name,"path":path,"status":"queued","created":now()});
+    if let Some(original) = file_path {
+        j["sourceFilePath"] = json!(original);
+    }
     if let Some(options) = &smart_options {
         j["mode"] = json!("smart");
         j["options"] = json!(options);
         if let Some(request) = &options.pbr_material_set {
-            let maps = request.resolve(&asset_id, &a, |id| resolve_asset(&state, &app, id))?;
+            let (anchor_id, anchor) = asset_id.as_deref().zip(asset.as_ref()).ok_or("材质套图需要资产库中的原件")?;
+            let maps = request.resolve(anchor_id, anchor, |id| resolve_asset(&state, &app, id))?;
             j["options"]["pbr_maps"] = json!(maps);
             j["options"]["pbr_name"] = json!(request.name);
         }
@@ -811,7 +898,7 @@ async fn queue_import(
         if let Some(workspace) = workspace.as_deref() {
             if session["scopedC4dPreferences"] == true && (!restricted_smart_import || restricted_max_import) {
                 j["c4dPreferences"] = c4d_import_preferences::job_preferences(&state.root, workspace)?;
-                let converter = match a.ext.as_str() {
+                let converter = match extension.as_str() {
                     "blend" => Some(("blender", "blenderExecutable")),
                     ext if ext.eq_ignore_ascii_case("max") => {
                         let mode = j["projectExport"]["mode"].as_str()
@@ -840,7 +927,7 @@ async fn queue_import(
     }
     if host == "c4d" && session["maxTextureBindings"] != true && j["projectExport"].is_null() {
         let saved_mode = j["c4dPreferences"]["settings"]["maxMode"].as_str();
-        if smart_options.as_ref().is_some_and(|options| options.direct_max_textures(&a.ext, saved_mode)) {
+        if smart_options.as_ref().is_some_and(|options| options.direct_max_textures(extension, saved_mode)) {
             return Err("当前 Cinema 4D 会话还在运行旧桥接。请保存工程，待 DCC 连接中心同步完成后重开 Cinema 4D，再导入 MAX 贴图。".into());
         }
     }
@@ -1364,6 +1451,10 @@ fn main() {
             pick_asset_folders,
             folder_browser::list_import_folders,
             local_explorer::list_local_files,
+            local_explorer::local_explorer_list_shared_indexes,
+            local_explorer::start_team_folder_index_rebuild,
+            local_explorer::team_folder_index_rebuild_status,
+            local_explorer::cancel_team_folder_index_rebuild,
             #[cfg(windows)]
             local_explorer_search::local_explorer_search_documents,
             local_explorer::local_explorer_tree_children,
@@ -1391,6 +1482,7 @@ fn main() {
             thumbnail_desktop::local_explorer_thumbnail,
             thumbnail_desktop::local_explorer_mesh_thumbnail_data,
             thumbnail_desktop::store_local_explorer_mesh_thumbnail,
+            thumbnail_desktop::store_local_explorer_video_thumbnail,
             thumbnail_desktop::local_explorer_folder_thumbnail,
             thumbnail_desktop::local_explorer_file_icon,
             local_explorer::open_local_file,
@@ -1494,6 +1586,7 @@ fn main() {
             team_desktop::team_join_by_address,
             team_desktop::team_reconnect_nas,
             team_desktop::team_disconnect,
+            team_desktop::team_forget_saved_identity,
             team_desktop::team_cached_catalog,
             team_desktop::material_favorites::material_favorites_cached,
             team_desktop::material_favorites::material_favorites_refresh,
@@ -1504,6 +1597,7 @@ fn main() {
             team_desktop::team_set_thumbnail_cache_root,
             team_desktop::team_trust_thumbnail_cache_root,
             team_desktop::team_thumbnail_cache_usage,
+            team_desktop::team_thumbnail_cache_health,
             team_desktop::team_link_folders,
             team_desktop::classify_team_drop,
             team_desktop::team_import_paths,
@@ -1558,6 +1652,103 @@ mod bridge_tests {
         };
         (dir, state, headers)
     }
+
+    #[test]
+    fn cinema_file_import_resolves_the_selected_model_without_a_catalog_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("所选模型.MAX");
+        fs::write(&file, b"model fixture").unwrap();
+
+        let source = resolve_c4d_file_import(file.to_str().unwrap()).unwrap();
+        assert_eq!(source.extension, "max");
+        assert_eq!(source.name, "所选模型.MAX");
+        assert_eq!(source.path, nexus_core::clean_path(&fs::canonicalize(&file).unwrap()));
+        assert!(source.id.starts_with("file:"));
+        let same_file = resolve_c4d_file_import(&source.path).unwrap();
+        assert_eq!(source.id, same_file.id);
+    }
+
+    #[test]
+    fn cinema_file_import_rejects_relative_missing_and_unsupported_sources() {
+        assert!(resolve_c4d_file_import("relative.max").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("directory.max");
+        fs::create_dir(&folder).unwrap();
+        assert!(resolve_c4d_file_import(folder.to_str().unwrap()).is_err());
+        let missing = dir.path().join("missing.fbx");
+        assert!(resolve_c4d_file_import(missing.to_str().unwrap()).is_err());
+        let unsupported = dir.path().join("scene.max.exe");
+        fs::write(&unsupported, b"not a supported format").unwrap();
+        assert!(resolve_c4d_file_import(unsupported.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn cinema_file_import_resolves_supported_textures_and_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, extension) in [
+            ("texture.TIF", "tif"),
+            ("material.sbsar", "sbsar"),
+            ("archive.ZIP", "zip"),
+            ("light.ies", "ies"),
+        ] {
+            let file = dir.path().join(name);
+            fs::write(&file, b"fixture").unwrap();
+            let source = resolve_c4d_file_import(file.to_str().unwrap()).unwrap();
+            assert_eq!(source.extension, extension);
+        }
+    }
+
+    #[test]
+    fn cinema_file_project_export_checks_scene_format_mode_session_and_destination() {
+        use c4d_import_preferences::MaxMode;
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("输出目录");
+        fs::create_dir(&output).unwrap();
+        let max = dir.path().join("未入库工程.MAX");
+        fs::write(&max, b"fixture").unwrap();
+        let source = resolve_c4d_file_import(max.to_str().unwrap()).unwrap();
+        let supported = json!({"dcc":"c4d","projectExport":true});
+        let mut project = C4dProjectExport {
+            destination: output.to_str().unwrap().into(),
+            mode: MaxMode::Application,
+        };
+        assert!(project.check(&supported, &source.extension).is_ok());
+        assert!(project.check(&supported, "blend").is_ok());
+        assert!(project.check(&supported, "tif").is_err());
+        project.mode = MaxMode::Direct;
+        assert!(project.check(&supported, &source.extension).is_ok());
+        assert!(project.check(&supported, "blend").is_err());
+        for session in [
+            json!({"dcc":"c4d","projectExport":false}),
+            json!({"dcc":"blender","projectExport":true}),
+        ] {
+            assert!(project.check(&session, &source.extension).is_err());
+        }
+        project.destination = max.to_str().unwrap().into();
+        assert!(project.check(&supported, &source.extension).is_err());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn cinema_file_import_rejects_a_model_alias_with_a_different_target_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("source.txt");
+        let alias = dir.path().join("source.max");
+        fs::write(&target, b"not a model").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, &alias) {
+            assert_eq!(error.raw_os_error(), Some(1314));
+            return;
+        }
+        assert_eq!(
+            resolve_c4d_file_import(alias.to_str().unwrap()).unwrap_err(),
+            "所选文件与链接目标的格式不一致"
+        );
+    }
+
     #[test]
     fn bridge_rejects_missing_token_and_browser_origin() {
         let (_dir, state, headers) = setup();

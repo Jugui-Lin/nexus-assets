@@ -64,6 +64,17 @@ class Document:
         self.materials = []
         self.selection = [Node("camera", self.objects)]
         self.undo = []
+        self.alive = True
+        self.next_document = None
+
+    def IsAlive(self):
+        return self.alive
+
+    def GetNext(self):
+        return self.next_document
+
+    def GetDocumentName(self):
+        return "Scene.c4d"
 
     def GetObjects(self):
         return list(self.objects)
@@ -97,6 +108,7 @@ class SmartImportTests(TestCase):
         self.importer.status_updates = Queue()
         self.importer.status_stage = None
         self.importer.active_job = None
+        self.importer.pending_import = None
         self.previous_settings = dict(geometry=False, cameras=False, lights=False, tracks=True, materials=True, normals=2)
         self.settings = self.previous_settings.copy()
         self.filter_arguments = []
@@ -662,6 +674,94 @@ class SmartImportTests(TestCase):
         self.assertEqual(len(self.converted), 1)
         self.assertIs(self.converted[0][1], detached)
         self.assertEqual(self.converted[0][-1]["renderer"], "octane")
+
+    def prepared_import_in_background(self):
+        importer = self.importer
+        importer.results = Queue()
+        importer.import_progress = Queue()
+        importer.generation = 1
+        importer.active_job = "saved"
+        importer.document = self.doc
+        importer.archive_target = None
+        importer.cancel_event = Event()
+        other = Document()
+        other.next_document = self.doc
+        importer.c4d.documents.GetActiveDocument = lambda: other
+        importer.c4d.documents.GetFirstDocument = lambda: other
+        importer.results.put((1, "saved", {"path": "converted.fbx"}, None))
+        return other
+
+    def test_switching_projects_holds_completed_preparation_until_original_is_active(self):
+        importer = self.importer
+        self.prepared_import_in_background()
+        messages = []
+        importer.c4d.gui = SimpleNamespace(
+            StatusSetText=messages.append, StatusSetSpin=lambda: None, StatusClear=lambda: None,
+        )
+        with patch.object(importer, "_apply", return_value="完成") as apply:
+            self.assertIsNone(importer.poll())
+            self.assertIsNone(importer.poll())
+            self.assertEqual(importer.active_job, "saved")
+            self.assertEqual(len(messages), 1)
+            self.assertIn("切回目标", messages[0])
+            apply.assert_not_called()
+            importer.c4d.documents.GetActiveDocument = lambda: self.doc
+            self.assertEqual(importer.poll(), {"jobId": "saved", "ok": True, "message": "完成"})
+            self.assertIsNone(importer.poll())
+            apply.assert_called_once_with(self.doc, {"path": "converted.fbx"})
+        self.assertIsNone(importer.active_job)
+
+    def test_closing_project_does_not_apply_preparation_to_reopened_copy(self):
+        importer = self.importer
+        other = self.prepared_import_in_background()
+        self.assertEqual(other.GetDocumentName(), self.doc.GetDocumentName())
+        self.assertIsNone(importer.poll())
+        other.next_document = None
+        self.doc.alive = False
+        with patch.object(importer, "_apply") as apply:
+            result = importer.poll()
+            self.assertFalse(result["ok"])
+            self.assertIn("关闭了目标", result["error"])
+            apply.assert_not_called()
+        self.assertIsNone(importer.pending_import)
+        self.assertIsNone(importer.active_job)
+
+    def test_expired_preparation_cannot_apply_when_user_returns(self):
+        importer = self.importer
+        self.prepared_import_in_background()
+        with patch.object(BRIDGE.time, "monotonic", side_effect=[100, 100 + BRIDGE._DOCUMENT_WAIT_SECONDS]):
+            self.assertIsNone(importer.poll())
+            importer.c4d.documents.GetActiveDocument = lambda: self.doc
+            with patch.object(importer, "_apply") as apply:
+                result = importer.poll()
+                self.assertFalse(result["ok"])
+                self.assertIn("超时", result["error"])
+                apply.assert_not_called()
+        self.assertIsNone(importer.pending_import)
+
+    def test_cancel_discards_waiting_preparation(self):
+        importer = self.importer
+        self.prepared_import_in_background()
+        self.assertIsNone(importer.poll())
+        importer.cancel()
+        importer.c4d.documents.GetActiveDocument = lambda: self.doc
+        with patch.object(importer, "_apply") as apply:
+            self.assertIsNone(importer.poll())
+            apply.assert_not_called()
+        self.assertIsNone(importer.pending_import)
+
+    def test_resuming_import_validates_archive_directory(self):
+        importer = self.importer
+        self.prepared_import_in_background()
+        importer.archive_target = Path("original")
+        importer.texture_archive = SimpleNamespace(project_directory=lambda _doc: Path("new-directory"))
+        self.assertIsNone(importer.poll())
+        importer.c4d.documents.GetActiveDocument = lambda: self.doc
+        with patch.object(importer, "_apply") as apply:
+            result = importer.poll()
+            self.assertFalse(result["ok"])
+            self.assertIn("更改了工程保存目录", result["error"])
+            apply.assert_not_called()
 
     def test_status_feedback_tracks_only_the_active_job_and_clears_when_cancelled(self):
         importer = self.importer

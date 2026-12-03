@@ -1,6 +1,16 @@
 use crate::{
-    asset_cover, folder_browser, local_explorer::validate_file_path, mesh_preview,
-    thumbnail_cache_limit::folder_cache_directory, workspace_data::workspace_data_directory,
+    asset_cover, folder_browser,
+    local_explorer::validate_file_path,
+    mesh_preview,
+    team_desktop::{
+        cache_health::{
+            explorer_thumbnail_namespace, CacheReadKind, CacheReadReporter, CacheReadSource,
+            INDEXED_THUMBNAILS, LOCAL_EXPLORER_THUMBNAILS as CACHE_DIR, SHARED_THUMBNAILS,
+        },
+        Desktop, ExplorerSharedCacheScope,
+    },
+    thumbnail_cache_limit::folder_cache_directory,
+    workspace_data::workspace_data_directory,
     AppState,
 };
 use base64::Engine;
@@ -10,12 +20,13 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     fs,
+    io::Cursor,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
+use tauri::Manager;
 
-const CACHE_DIR: &str = "explorer-thumbnail-cache";
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(6);
 const MESH_THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(12);
 const FOLDER_SCAN_LIMIT: usize = 128;
@@ -24,9 +35,142 @@ const FOLDER_DESCENDANT_DEPTH: u8 = 2;
 const FOLDER_DESCENDANT_DIRECTORY_LIMIT: usize = 12;
 const FOLDER_DESCENDANT_ENTRY_LIMIT: usize = 256;
 const FOLDER_CHILD_SCAN_LIMIT: usize = 48;
+const MAX_SHARED_IMAGE_EDGE: u32 = 1024;
 static EXPLORER_THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
+struct SharedExplorerThumbnail {
+    scope: ExplorerSharedCacheScope,
+    record: Asset,
+}
+
+impl SharedExplorerThumbnail {
+    fn new(scope: ExplorerSharedCacheScope, asset: &Asset) -> Option<Self> {
+        let record = Self::record(&scope, asset)?;
+        Some(Self { scope, record })
+    }
+
+    fn record(scope: &ExplorerSharedCacheScope, asset: &Asset) -> Option<Asset> {
+        // A personal cover or a color override describes a different preview.
+        if asset.kind == "cover"
+            || asset.color.is_some() && thumbnail_cache::mesh_source_limit(&asset.ext).is_some()
+        {
+            return None;
+        }
+        let path = Path::new(&asset.path);
+        let stamp = |path: &Path| {
+            let metadata = fs::symlink_metadata(path).ok()?;
+            if !metadata.is_file() || crate::folder_deletion::is_link(&metadata) {
+                return None;
+            }
+            let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+            Some((metadata.len(), u64::try_from(modified.as_millis()).ok()?))
+        };
+        let (bytes, modified) = stamp(path)?;
+        let sidecar = if let Some(image) = asset
+            .thumbnail
+            .as_ref()
+            .filter(|_| asset.kind != "texture" || asset.ext == "ies")
+            .filter(|image| Path::new(image) != path)
+        {
+            let image = Path::new(image);
+            if image.parent() != path.parent() {
+                return None;
+            }
+            Some((image.file_name()?.to_str()?.to_lowercase(), stamp(image)?))
+        } else {
+            None
+        };
+        let mut record = asset.clone();
+        record.id = hash_key(&json!([scope.unc_path, sidecar]).to_string());
+        record.path.clone_from(&scope.unc_path);
+        record.size = bytes;
+        record.modified = json!(modified);
+        Some(record)
+    }
+
+    fn directory(&self, create: bool) -> Option<PathBuf> {
+        let namespace = explorer_thumbnail_namespace(&self.scope.team_id);
+        workspace_data_directory(
+            &self.scope.root,
+            &[
+                ".nexus",
+                SHARED_THUMBNAILS,
+                &namespace,
+                INDEXED_THUMBNAILS,
+            ],
+            create,
+        )
+        .ok()?
+    }
+
+    fn read(&self, size: u32) -> Option<(String, Vec<u8>)> {
+        thumbnail_cache::read_indexed(&self.record, &self.directory(false)?, size)
+            .ok()?
+            .filter(|image| valid_shared_image(MAX_SHARED_IMAGE_EDGE, image))
+    }
+
+    fn publish(&self, asset: &Asset, size: u32, image: &(String, Vec<u8>)) {
+        if !valid_shared_image(MAX_SHARED_IMAGE_EDGE, image) {
+            return;
+        }
+        let Some(current) = Self::record(&self.scope, asset) else {
+            return;
+        };
+        if current.id != self.record.id
+            || current.size != self.record.size
+            || current.modified != self.record.modified
+        {
+            return;
+        }
+        if let Some(directory) = self.directory(true) {
+            let _ = thumbnail_cache::store_indexed_if_missing(
+                &self.record,
+                &directory,
+                size,
+                &image.0,
+                &image.1,
+            );
+        }
+    }
+}
+
+fn valid_shared_image(size: u32, image: &(String, Vec<u8>)) -> bool {
+    let Ok(format) = image::guess_format(&image.1) else {
+        return false;
+    };
+    format.to_mime_type() == image.0
+        && matches!(format, image::ImageFormat::Png | image::ImageFormat::WebP)
+        && image::ImageReader::with_format(Cursor::new(&image.1), format)
+            .into_dimensions()
+            .is_ok_and(|(width, height)| width > 0 && height > 0 && width.max(height) <= size)
+}
+
+fn matching_shared_scope(
+    desktop: &Desktop,
+    requested: &Path,
+    resolved: &Path,
+) -> Option<ExplorerSharedCacheScope> {
+    let requested_scope = desktop.explorer_shared_cache_scope(requested)?;
+    if crate::folder_deletion::is_link(&fs::symlink_metadata(requested).ok()?) {
+        return None;
+    }
+    let resolved = desktop.explorer_shared_cache_scope(resolved)?;
+    (requested_scope.unc_path == resolved.unc_path
+        && requested_scope.root == resolved.root
+        && requested_scope.team_id == resolved.team_id
+        && requested_scope.connection_generation == resolved.connection_generation)
+        .then_some(resolved)
+}
+
+fn hash_key(value: &str) -> String {
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 pub(super) async fn read(
+    app: tauri::AppHandle,
     state: AppState,
     path: String,
     size: u32,
@@ -42,15 +186,17 @@ pub(super) async fn read(
         return Ok(None);
     }
     folder_browser::read_with_slots(&EXPLORER_THUMBNAILS, THUMBNAIL_TIMEOUT, move |cancelled| {
-        let path =
-            fs::canonicalize(path).map_err(|error| format!("无法读取缩略图来源：{error}"))?;
+        let resolved =
+            fs::canonicalize(&path).map_err(|error| format!("无法读取缩略图来源：{error}"))?;
+        let shared = matching_shared_scope(&app.state::<Desktop>(), &path, &resolved);
         read_file_image(
             &state,
-            &path,
+            &resolved,
             size,
             persist,
             cache_folder.as_deref(),
             cancelled,
+            shared,
         )
         .map(|image| image.map(data_url))
     })
@@ -84,6 +230,7 @@ fn mesh_asset(path: &Path) -> Result<Option<Asset>, String> {
 }
 
 pub(super) async fn read_mesh(
+    app: tauri::AppHandle,
     root: PathBuf,
     path: String,
     size: u32,
@@ -106,10 +253,24 @@ pub(super) async fn read_mesh(
             let Some(asset) = mesh_asset(&path)? else {
                 return Ok(None);
             };
+            let scope = matching_shared_scope(&app.state::<Desktop>(), &path, Path::new(&asset.path));
+            let reporter = scope.as_ref().and_then(|scope| scope.cache_reads.clone());
+            let shared = scope.and_then(|scope| SharedExplorerThumbnail::new(scope, &asset));
+            if let Some(image) = shared.as_ref().and_then(|cache| cache.read(size)) {
+                record_cache_read(reporter.as_ref(), CacheReadSource::Shared, cancelled);
+                return Ok(Some(json!({"url":data_url(image),"ext":asset.ext})));
+            }
             let (directory, legacy) =
                 explorer_cache_directories(&root, false, cache_folder.as_deref())?;
             for directory in [&directory, &legacy].into_iter().flatten() {
                 if let Ok(Some(image)) = thumbnail_cache::read(&asset, directory, size) {
+                    record_cache_read(reporter.as_ref(), CacheReadSource::Local, cancelled);
+                    if let Some(cache) = shared
+                        .as_ref()
+                        .filter(|_| !cancelled.load(Ordering::Acquire))
+                    {
+                        cache.publish(&asset, size, &image);
+                    }
                     return Ok(Some(json!({"url":data_url(image),"ext":asset.ext})));
                 }
             }
@@ -126,7 +287,7 @@ pub(super) async fn read_mesh(
                     "base64":base64::engine::general_purpose::STANDARD.encode(bytes),"ext":asset.ext
                 }),
             };
-            if persist {
+            if persist || shared.is_some() {
                 payload["cacheKey"] = json!(key);
             }
             Ok(Some(payload))
@@ -135,37 +296,117 @@ pub(super) async fn read_mesh(
     .await
 }
 
-pub(super) async fn store_mesh(
-    root: PathBuf,
-    path: String,
+fn video_asset(path: &Path) -> Option<Asset> {
+    let (ext, kind) = file_kind(path).filter(|(_, kind)| *kind == "video")?;
+    Some(explorer_asset(clean_path(path), path, ext, kind, None))
+}
+
+pub(super) fn video_cache_key(
+    desktop: &Desktop,
+    requested: &Path,
+    resolved: &Path,
     size: u32,
-    cache_key: String,
-    data_url: String,
-    encoded_start: usize,
-    cache_folder: Option<String>,
+    persist: bool,
+) -> Option<String> {
+    if !persist && matching_shared_scope(desktop, requested, resolved).is_none() {
+        return None;
+    }
+    thumbnail_cache::video_key(&video_asset(resolved)?, size).ok()?
+}
+
+pub(super) struct RenderedFrame {
+    pub path: String,
+    pub size: u32,
+    pub key: String,
+    pub data_url: String,
+    pub persist: bool,
+    pub cache_folder: Option<String>,
+    pub video: bool,
+}
+
+pub(super) async fn store_rendered(
+    app: tauri::AppHandle,
+    root: PathBuf,
+    frame: RenderedFrame,
 ) -> Result<(), String> {
+    let RenderedFrame {
+        path,
+        size,
+        key,
+        data_url,
+        persist,
+        cache_folder,
+        video,
+    } = frame;
     if path.len() > 32_768 {
-        return Err("模型路径超过长度限制".into());
+        return Err("素材路径超过长度限制".into());
     }
     let path = PathBuf::from(path);
     validate_file_path(&path)?;
     folder_browser::read_with_slots(&EXPLORER_THUMBNAILS, THUMBNAIL_TIMEOUT, move |cancelled| {
-        let asset = mesh_asset(&path)?.ok_or("无法保存此文件的模型缩略图")?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&data_url[encoded_start..])
-            .map_err(|_| "缩略图数据无效")?;
-        if cancelled.load(Ordering::Acquire) {
+        let asset = if video {
+            let resolved = fs::canonicalize(&path).map_err(|error| error.to_string())?;
+            validate_file_path(&resolved)?;
+            video_asset(&resolved)
+        } else {
+            mesh_asset(&path)?
+        }
+        .ok_or("无法保存此文件的缩略图")?;
+        let shared = matching_shared_scope(&app.state::<Desktop>(), &path, Path::new(&asset.path))
+            .and_then(|scope| SharedExplorerThumbnail::new(scope, &asset));
+        if !persist && shared.is_none() || cancelled.load(Ordering::Acquire) {
             return Ok(());
         }
-        let (directory, _) = explorer_cache_directories(&root, true, cache_folder.as_deref())?;
-        let directory = directory.ok_or("无法创建文件浏览缩略图缓存")?;
-        thumbnail_cache::store_mesh(&asset, &directory, size, &cache_key, &bytes)?;
-        Ok(())
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&data_url[super::WEBP_PREFIX.len()..])
+            .map_err(|_| "缩略图数据无效")?;
+        let actual_key = if video {
+            thumbnail_cache::video_key(&asset, size)?
+        } else {
+            thumbnail_cache::inspect(&asset, &root.join(CACHE_DIR), size)?.key
+        };
+        if actual_key.as_deref() != Some(key.as_str()) {
+            return Err("素材已更新，请重新生成缩略图".into());
+        }
+        let local = if persist {
+            (|| {
+                let (directory, _) =
+                    explorer_cache_directories(&root, true, cache_folder.as_deref())?;
+                let directory = directory.ok_or("无法创建文件浏览缩略图缓存")?;
+                if video {
+                    thumbnail_cache::store_video(&asset, &directory, size, &key, &bytes)?;
+                } else {
+                    thumbnail_cache::store_mesh(&asset, &directory, size, &key, &bytes)?;
+                }
+                Ok::<_, String>(())
+            })()
+        } else {
+            Ok(())
+        };
+        if let Some(shared) = shared.filter(|_| !cancelled.load(Ordering::Acquire)) {
+            let image = ("image/webp".into(), bytes);
+            if valid_shared_image(size, &image) {
+                let mut reader = image::ImageReader::with_format(
+                    Cursor::new(&image.1),
+                    image::ImageFormat::WebP,
+                );
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(size);
+                limits.max_image_height = Some(size);
+                limits.max_alloc = Some(8 * 1024 * 1024);
+                reader.limits(limits);
+                if reader.decode().is_ok() {
+                    shared.publish(&asset, size, &image);
+                }
+            }
+        }
+        local
     })
     .await
 }
 
 pub(super) async fn read_folder(
+    app: tauri::AppHandle,
     state: AppState,
     path: String,
     size: u32,
@@ -178,10 +419,14 @@ pub(super) async fn read_folder(
     let path = PathBuf::from(path);
     validate_file_path(&path)?;
     folder_browser::read_with_slots(&EXPLORER_THUMBNAILS, THUMBNAIL_TIMEOUT, move |cancelled| {
-        let Ok(folder) = fs::canonicalize(path) else {
+        let Ok(folder) = fs::canonicalize(&path) else {
             return Ok(None);
         };
         validate_file_path(&folder)?;
+        let desktop = app.state::<Desktop>();
+        let shared = matching_shared_scope(&desktop, &path, &folder)
+            .is_some()
+            .then_some(&*desktop);
         Ok(folder_image(
             &state,
             &folder,
@@ -189,6 +434,7 @@ pub(super) async fn read_folder(
             persist,
             cache_folder.as_deref(),
             cancelled,
+            shared,
         )
         .map(data_url))
     })
@@ -196,6 +442,7 @@ pub(super) async fn read_folder(
 }
 
 pub(super) async fn read_render_frame(
+    app: tauri::AppHandle,
     state: AppState,
     path: String,
     size: u32,
@@ -218,19 +465,23 @@ pub(super) async fn read_render_frame(
         {
             return Ok(None);
         }
-        let actual = fs::canonicalize(path).map_err(|error| error.to_string())?;
+        let actual = fs::canonicalize(&path).map_err(|error| error.to_string())?;
         // The sequence always uses the source frame. Asset-library cover overrides
         // and shell icon fallbacks can show something different from the render.
         let asset = unindexed_asset(clean_path(&actual), &actual, ext, "texture");
-        let (directory, legacy) =
-            explorer_cache_directories(&state.root, persist, cache_folder.as_deref())?;
-        read_local_image(
-            &asset,
-            directory.as_deref(),
-            legacy.as_deref(),
-            size,
-            persist,
-        )
+        let scope = matching_shared_scope(&app.state::<Desktop>(), &path, &actual);
+        shared_image(&asset, scope, size, cancelled, |reporter| {
+            let (directory, legacy) =
+                explorer_cache_directories(&state.root, persist, cache_folder.as_deref())?;
+            read_local_image(
+                &asset,
+                directory.as_deref(),
+                legacy.as_deref(),
+                size,
+                persist,
+                || record_cache_read(reporter, CacheReadSource::Local, cancelled),
+            )
+        })
         .map(|image| image.map(data_url))
     })
     .await
@@ -243,6 +494,7 @@ fn read_file_image(
     persist: bool,
     cache_folder: Option<&str>,
     cancelled: &AtomicBool,
+    scope: Option<ExplorerSharedCacheScope>,
 ) -> Result<Option<(String, Vec<u8>)>, String> {
     validate_file_path(path)?;
     if cancelled.load(Ordering::Acquire) || !path.is_file() {
@@ -251,7 +503,15 @@ fn read_file_image(
     let Some((ext, kind)) = file_kind(path) else {
         #[cfg(windows)]
         if shell_thumbnail_candidate(path) {
-            return Ok(shell_thumbnail(path, size, cancelled));
+            let ext = path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            let asset = explorer_asset(clean_path(path), path, ext, "shell", None);
+            return shared_image(&asset, scope, size, cancelled, |_| {
+                Ok(shell_thumbnail(path, size, cancelled))
+            });
         }
         return Ok(None);
     };
@@ -262,14 +522,51 @@ fn read_file_image(
             asset.thumbnail = asset_thumbnail(Path::new(&asset.path));
         }
         asset_cover::apply_cover(asset, directory);
-        if let Some(image) = read_library_cache(asset, directory, size) {
+    }
+    let unindexed;
+    let asset = if let Some((asset, _)) = &library {
+        asset
+    } else {
+        unindexed = unindexed_asset(canonical, path, ext, kind);
+        &unindexed
+    };
+    shared_image(asset, scope, size, cancelled, |reporter| {
+        if let Some(image) = library
+            .as_ref()
+            .and_then(|(_, directory)| read_library_cache(asset, directory, size))
+        {
             return Ok(Some(image));
         }
+        thumbnail(asset, &state.root, size, persist, cache_folder, cancelled, reporter)
+    })
+}
+
+fn shared_image(
+    asset: &Asset,
+    scope: Option<ExplorerSharedCacheScope>,
+    size: u32,
+    cancelled: &AtomicBool,
+    read_local: impl FnOnce(Option<&CacheReadReporter>) -> Result<Option<(String, Vec<u8>)>, String>,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let reporter = scope.as_ref().and_then(|scope| scope.cache_reads.clone());
+    let shared = scope.and_then(|scope| SharedExplorerThumbnail::new(scope, asset));
+    if let Some(image) = shared.as_ref().and_then(|cache| cache.read(size)) {
+        record_cache_read(reporter.as_ref(), CacheReadSource::Shared, cancelled);
+        return Ok(Some(image));
     }
-    let asset = library
-        .map(|(asset, _)| asset)
-        .unwrap_or_else(|| unindexed_asset(canonical, path, ext, kind));
-    thumbnail(&asset, &state.root, size, persist, cache_folder, cancelled)
+    let image = read_local(reporter.as_ref())?;
+    if let (Some(cache), Some(image)) = (shared, image.as_ref()) {
+        if !cancelled.load(Ordering::Acquire) {
+            cache.publish(asset, size, image);
+        }
+    }
+    Ok(image)
+}
+
+fn record_cache_read(reporter: Option<&CacheReadReporter>, source: CacheReadSource, cancelled: &AtomicBool) {
+    if let Some(reporter) = reporter.filter(|_| !cancelled.load(Ordering::Acquire)) {
+        reporter.record(CacheReadKind::ExplorerThumbnail, source);
+    }
 }
 
 fn folder_image(
@@ -279,6 +576,7 @@ fn folder_image(
     persist: bool,
     cache_folder: Option<&str>,
     cancelled: &AtomicBool,
+    desktop: Option<&Desktop>,
 ) -> Option<(String, Vec<u8>)> {
     let cover = |candidates: Vec<(u8, PathBuf)>| {
         candidates
@@ -287,7 +585,9 @@ fn folder_image(
             .take_while(|_| !cancelled.load(Ordering::Acquire))
             .find_map(|(_, candidate)| {
                 let path = plain_canonical_path(&candidate, false)?;
-                read_file_image(state, &path, size, persist, cache_folder, cancelled)
+                let shared =
+                    desktop.and_then(|desktop| matching_shared_scope(desktop, &candidate, &path));
+                read_file_image(state, &path, size, persist, cache_folder, cancelled, shared)
                     .ok()
                     .flatten()
             })
@@ -557,6 +857,7 @@ fn thumbnail(
     persist: bool,
     cache_folder: Option<&str>,
     cancelled: &AtomicBool,
+    reporter: Option<&CacheReadReporter>,
 ) -> Result<Option<(String, Vec<u8>)>, String> {
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
@@ -568,6 +869,7 @@ fn thumbnail(
         legacy.as_deref(),
         size,
         persist,
+        || record_cache_read(reporter, CacheReadSource::Local, cancelled),
     );
     #[cfg(windows)]
     if !matches!(&image, Ok(Some(_))) {
@@ -619,6 +921,7 @@ fn read_local_image(
     legacy: Option<&Path>,
     size: u32,
     persist: bool,
+    on_cache_hit: impl FnOnce(),
 ) -> Result<Option<(String, Vec<u8>)>, String> {
     if asset.kind == "video" || legacy.is_some() {
         for folder in [directory, legacy].into_iter().flatten() {
@@ -629,18 +932,21 @@ fn read_local_image(
                 thumbnail_cache::read(asset, folder, size)
             };
             if let Ok(Some(image)) = cached {
+                on_cache_hit();
                 return Ok(Some(image));
             }
         }
     }
     if persist {
-        thumbnail_cache::read_or_generate(
+        thumbnail_cache::read_or_generate_preferring_observed(
             asset,
             directory.ok_or("无法创建文件浏览缩略图缓存")?,
             size,
+            || None,
+            on_cache_hit,
         )
     } else {
-        thumbnail_cache::read_or_generate_transient(asset, directory, size)
+        thumbnail_cache::read_or_generate_transient_observed(asset, directory, size, on_cache_hit)
     }
 }
 
@@ -653,6 +959,73 @@ pub(super) fn data_url((mime, bytes): (String, Vec<u8>)) -> String {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn explorer_promotes_existing_thumbnails_and_reuses_them_through_another_mount() {
+        let scratch = tempfile::tempdir().unwrap();
+        let local = scratch.path().join("local-cache");
+        let shared = scratch.path().join("team-cache");
+        let originals = scratch.path().join("originals");
+        let other_mount = scratch.path().join("other-mount");
+        for directory in [&local, &shared, &originals, &other_mount] {
+            fs::create_dir(directory).unwrap();
+        }
+        let path = originals.join("Texture.png");
+        let alias = other_mount.join("texture.png");
+        image::RgbImage::new(320, 160).save(&path).unwrap();
+        fs::hard_link(&path, &alias).unwrap();
+        let asset = |path: &Path| unindexed_asset(clean_path(path), path, "png".into(), "texture");
+        let scope = |team: &str| ExplorerSharedCacheScope {
+            root: shared.clone(),
+            team_id: team.into(),
+            connection_generation: 0,
+            cache_reads: None,
+            unc_path: r"\\nas.invalid\materials\texture.png".into(),
+            excluded: Vec::new(),
+        };
+        let cancelled = AtomicBool::new(false);
+        let source = asset(&path);
+        let expected = thumbnail(&source, &local, 128, true, None, &cancelled, None).unwrap();
+        assert!(expected.is_some());
+        assert!(!shared.join(".nexus").exists());
+        assert_eq!(
+            shared_image(&source, Some(scope("team")), 128, &cancelled, |reporter| {
+                thumbnail(&source, &local, 128, false, None, &cancelled, reporter)
+            })
+            .unwrap(),
+            expected
+        );
+        let viewer = asset(&alias);
+        assert_ne!(viewer.id, source.id);
+        assert_eq!(
+            shared_image(&viewer, Some(scope("team")), 128, &cancelled, |_| {
+                panic!("shared preview should bypass local decoding")
+            })
+            .unwrap(),
+            expected
+        );
+        assert_eq!(
+            shared_image(
+                &viewer,
+                Some(scope("another-team")),
+                128,
+                &cancelled,
+                |_| Ok(None)
+            )
+            .unwrap(),
+            None
+        );
+
+        let mut personal_cover = viewer.clone();
+        personal_cover.kind = "cover".into();
+        personal_cover.thumbnail = Some(clean_path(&alias));
+        assert!(SharedExplorerThumbnail::new(scope("team"), &personal_cover).is_none());
+        fs::write(alias, b"updated source").unwrap();
+        assert!(SharedExplorerThumbnail::new(scope("team"), &viewer)
+            .unwrap()
+            .read(128)
+            .is_none());
+    }
 
     #[test]
     fn folder_cover_prefers_named_image_and_reuses_the_file_preview() {
@@ -691,11 +1064,11 @@ mod tests {
             .all(|(_, path)| path.parent() == Some(folder.as_path())
                 && path.extension().is_some_and(|ext| ext == "png")));
         let cover = fs::canonicalize(cover).unwrap();
-        let transient = folder_image(&state, &folder, 128, false, None, &cancelled).unwrap();
+        let transient = folder_image(&state, &folder, 128, false, None, &cancelled, None).unwrap();
         assert!(!data.path().join(CACHE_DIR).exists());
-        let thumbnail = folder_image(&state, &folder, 128, true, None, &cancelled).unwrap();
+        let thumbnail = folder_image(&state, &folder, 128, true, None, &cancelled, None).unwrap();
         assert_eq!(transient, thumbnail);
-        let file_thumbnail = read_file_image(&state, &cover, 128, true, None, &cancelled)
+        let file_thumbnail = read_file_image(&state, &cover, 128, true, None, &cancelled, None)
             .unwrap()
             .unwrap();
         assert_eq!(thumbnail, file_thumbnail);
@@ -706,24 +1079,25 @@ mod tests {
         );
         fs::remove_file(cover).unwrap();
         let regular = fs::canonicalize(regular).unwrap();
-        let fallback = read_file_image(&state, &regular, 128, true, None, &cancelled)
+        let fallback = read_file_image(&state, &regular, 128, true, None, &cancelled, None)
             .unwrap()
             .unwrap();
         assert_eq!(
-            folder_image(&state, &folder, 128, true, None, &cancelled),
+            folder_image(&state, &folder, 128, true, None, &cancelled, None),
             Some(fallback)
         );
         fs::remove_file(regular).unwrap();
         let nested_cover = fs::canonicalize(nested.join("preview.png")).unwrap();
-        let nested_thumbnail = read_file_image(&state, &nested_cover, 128, true, None, &cancelled)
-            .unwrap()
-            .unwrap();
+        let nested_thumbnail =
+            read_file_image(&state, &nested_cover, 128, true, None, &cancelled, None)
+                .unwrap()
+                .unwrap();
         assert_eq!(
-            folder_image(&state, &folder, 128, true, None, &cancelled),
+            folder_image(&state, &folder, 128, true, None, &cancelled, None),
             Some(nested_thumbnail)
         );
         fs::remove_file(nested_cover).unwrap();
-        assert!(folder_image(&state, &folder, 128, true, None, &cancelled).is_none());
+        assert!(folder_image(&state, &folder, 128, true, None, &cancelled, None).is_none());
     }
 
     #[test]
@@ -766,11 +1140,11 @@ mod tests {
             unindexed_asset(clean_path(&other), &other, ext, kind).id
         );
         let cancelled = AtomicBool::new(false);
-        let transient = thumbnail(&asset, data.path(), 128, false, None, &cancelled)
+        let transient = thumbnail(&asset, data.path(), 128, false, None, &cancelled, None)
             .unwrap()
             .unwrap();
         assert!(!data.path().join(CACHE_DIR).exists());
-        let image = thumbnail(&asset, data.path(), 128, true, None, &cancelled)
+        let image = thumbnail(&asset, data.path(), 128, true, None, &cancelled, None)
             .unwrap()
             .unwrap();
         assert_eq!(transient, image);
@@ -782,7 +1156,7 @@ mod tests {
             1
         );
         assert_eq!(
-            thumbnail(&asset, data.path(), 128, false, None, &cancelled).unwrap(),
+            thumbnail(&asset, data.path(), 128, false, None, &cancelled, None).unwrap(),
             Some(image)
         );
     }

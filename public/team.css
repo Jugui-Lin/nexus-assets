@@ -29,7 +29,24 @@
 .team-library-actions:empty { display: none; }
 .team-form { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .team-storage-help { margin: 4px 0 7px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-#team-members-title { margin: 0; }
+.team-settings-tabs {
+  display: flex;
+  gap: 6px;
+  margin-block-start: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.team-settings-tabs button {
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.team-settings-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); }
+.team-settings-tabs button:disabled { opacity: .55; }
+.team-settings-panel { margin-block-start: 12px; }
 #team-members-list { display: grid; gap: 0; max-height: min(40vh, 250px); overflow-y: auto; list-style: none; padding: 0; margin: 6px 0 0; }
 #team-members-list:empty, #team-members-status:empty, #team-member-role-status:empty { display: none; }
 .team-member-row { display: flex; align-items: center; gap: 10px; padding-block: 6px; }
@@ -40,17 +57,39 @@
 .team-member-details small { color: var(--muted); }
 .team-member-row .text-button { flex: none; }
 #team-members-more { margin-top: 4px; }
-.team-thumbnail-storage h3 { margin: 0; }
 .team-thumbnail-storage-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .team-thumbnail-cache-locations { flex: 1 1 220px; min-width: 0; }
 .team-thumbnail-cache-caption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 #team-thumbnail-cache-local-usage { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-#team-thumbnail-cache-path, #team-thumbnail-cache-local-path { overflow-wrap: anywhere; user-select: text; }
-#team-thumbnail-cache-path { margin: 0 0 8px; }
-#team-thumbnail-cache-local-path { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
-#team-thumbnail-cache-local-path:empty { display: none; }
-#team-thumbnail-cache-status { margin: 6px 0 0; }
-#team-thumbnail-cache-status:empty { display: none; }
+#team-thumbnail-cache-path, #team-thumbnail-cache-local-path, #personal-team-cache-path { overflow-wrap: anywhere; user-select: text; }
+#team-thumbnail-cache-path { margin: 0; }
+#team-thumbnail-cache-local-path, #personal-team-cache-path { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+#team-thumbnail-cache-local-path:empty, #personal-team-cache-path:empty { display: none; }
+:is(#team-thumbnail-cache-status, #personal-team-cache-status, #team-folder-index-status) { margin: 6px 0 0; }
+:is(#team-thumbnail-cache-status, #personal-team-cache-status, #team-folder-index-status):empty { display: none; }
+.team-cache-health { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-block-start: 8px; color: var(--muted); font-size: 12px; }
+.team-cache-health-badge { padding: 2px 7px; border: 1px solid var(--line); border-radius: 4px; color: var(--accent); }
+.team-cache-health-badge[data-status="offline"] { color: var(--muted); }
+#team-index-catalog { margin-block-start: 16px; padding-block-start: 12px; border-top: 1px solid var(--line); }
+#team-dialog [hidden] { display: none; }
+.team-index-head, .team-index-progress-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.team-index-head h3, .team-index-progress p { margin: 0; }
+.team-index-catalog-table { margin-block-start: 8px; max-height: 320px; overflow: auto; }
+.team-index-catalog-table table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.team-index-catalog-table :is(th, td) { padding: 7px 4px; border-bottom: 1px solid var(--line); text-align: start; }
+.team-index-catalog-table th { color: var(--muted); font-weight: 500; }
+.team-index-catalog-table th:nth-child(2) { width: 116px; }
+.team-index-catalog-table th:nth-child(3) { width: 52px; }
+.team-index-catalog-table th:nth-child(4) { width: 62px; }
+.team-index-catalog-table th:last-child { width: 66px; }
+.team-index-catalog-table td:last-child { text-align: end; }
+.team-index-catalog-table td small, .team-index-catalog-table td strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-index-catalog-table td small { margin-top: 3px; color: var(--muted); }
+#team-index-catalog-more { margin-block-start: 6px; }
+.team-index-progress { display: grid; gap: 6px; margin-block-start: 10px; padding: 10px 0 0; border-top: 1px solid var(--line); }
+#team-folder-index-path { overflow-wrap: anywhere; }
+.team-index-progress progress { width: 100%; height: 7px; accent-color: var(--accent); }
+#team-folder-index-counts { color: var(--muted); }
 .team-path-field { display: flex; gap: 8px; }
 .team-path-field input { min-width: 0; }
 .team-dialog-status { color: var(--accent); line-height: 1.6; overflow-wrap: anywhere; margin-bottom: 0; }

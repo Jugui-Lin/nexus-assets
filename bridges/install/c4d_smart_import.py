@@ -2,6 +2,7 @@
 import importlib.util
 import queue
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -11,9 +12,11 @@ _STATUS = {
     "direct-max": "正在使用 Blender 直接解析 MAX",
     "application-max": "正在调用 3ds Max Batch 转换 MAX",
     "blender": "正在转换 Blender 工程",
+    "waiting-document": "素材已准备，请切回目标 Cinema 4D 工程继续导入",
     "importing": "正在导入 Cinema 4D 工程",
     "exporting": "正在保存 Cinema 4D 工程和贴图",
 }
+_DOCUMENT_WAIT_SECONDS = 5 * 60
 
 
 def _scene_loader_settings(c4d, plugin_id):
@@ -154,6 +157,7 @@ class SmartImporter:
             self.project_export = None
         self.archive_target = None
         self.document = None
+        self.pending_import = None
         self.generation = 0
         self.results = queue.Queue()
         self.import_progress = queue.Queue()
@@ -172,6 +176,7 @@ class SmartImporter:
         self.archive_target = (self.texture_archive.project_directory(self.document, allow_unsaved=True)
                                if scene.get("storeTextures") else None)
         self.generation += 1
+        self.pending_import = None
         self.active_job = job["id"]
         self.cancel_event = threading.Event()
         self._show_status("preparing")
@@ -218,6 +223,7 @@ class SmartImporter:
         self.cancel_event = None
         self.active_job = None
         self.document = None
+        self.pending_import = None
         self.archive_target = None
         self._clear_status()
 
@@ -320,9 +326,12 @@ class SmartImporter:
         if gui is None or self.status_stage == stage:
             return
         try:
+            if stage == "waiting-document":
+                gui.StatusClear()
             gui.StatusSetText("Nexus · " + _STATUS[stage])
             self.status_stage = stage
-            gui.StatusSetSpin()
+            if stage != "waiting-document":
+                gui.StatusSetSpin()
         except (AttributeError, RuntimeError):
             pass
 
@@ -355,12 +364,36 @@ class SmartImporter:
         executable = preferences.get("maxBatchExecutable") if ext == ".max" else blender
         return self.conversion.convert(source, converted, executable_path=executable, cancel=cancel)
 
+    def _ready_document(self, deadline):
+        target = self.document
+        if target is None or not target.IsAlive():
+            raise RuntimeError("准备期间关闭了目标 Cinema 4D 工程，请重新打开后导入。")
+        if deadline is not None and time.monotonic() >= deadline:
+            raise RuntimeError("等待切回目标 Cinema 4D 工程超时，请重新导入。")
+        documents = self.c4d.documents
+        active = documents.GetActiveDocument()
+        if active is not None and active == target:
+            return active
+        opened = documents.GetFirstDocument()
+        while opened is not None:
+            if opened == target:
+                return None
+            opened = opened.GetNext()
+        raise RuntimeError("准备期间关闭了目标 Cinema 4D 工程，请重新打开后导入。")
+
     def poll(self):
         self._display_worker_status()
-        try:
-            generation, job_id, plan, failure = self.results.get_nowait()
-        except queue.Empty:
-            return None
+        pending = self.pending_import
+        self.pending_import = None
+        if pending is None:
+            try:
+                result = self.results.get_nowait()
+            except queue.Empty:
+                return None
+            deadline = None
+        else:
+            deadline, result = pending
+        generation, job_id, plan, failure = result
         if generation != self.generation:
             return None
         try:
@@ -386,9 +419,13 @@ class SmartImporter:
                     warnings.append("外部依赖：" + "、".join(project["unsupportedTextures"][:4]))
                 message = " · ".join([f"已保存工程并收集 {project['textureCount']} 项贴图", *warnings])
                 return {"jobId": job_id, "ok": True, "message": message[:1000], "projectPath": project["projectPath"]}
-            doc = c4d.documents.GetActiveDocument()
-            if doc is None or doc != self.document:
-                raise RuntimeError("准备期间切换了工程。请回到目标工程重新导入。")
+            doc = self._ready_document(deadline)
+            if doc is None:
+                if deadline is None:
+                    deadline = time.monotonic() + _DOCUMENT_WAIT_SECONDS
+                self._show_status("waiting-document")
+                self.pending_import = (deadline, result)
+                return None
             if self.archive_target is not None and self.texture_archive.project_directory(doc) != self.archive_target:
                 raise RuntimeError("准备期间更改了工程保存目录，请重新导入。")
             self._stage(job_id, "importing")
@@ -398,11 +435,12 @@ class SmartImporter:
         except Exception as error:
             return {"jobId": job_id, "ok": False, "error": str(error)[:1000]}
         finally:
-            self.document = None
-            self.active_job = None
-            self.cancel_event = None
-            self.archive_target = None
-            self._clear_status()
+            if self.pending_import is None:
+                self.document = None
+                self.active_job = None
+                self.cancel_event = None
+                self.archive_target = None
+                self._clear_status()
 
     def _max_octane(self, doc, plan):
         c4d = self.c4d

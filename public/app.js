@@ -21,7 +21,7 @@ import {initAssetFolderHistory, matchFolderAddress} from './folder-address.js';
 import {initLocalExplorer} from './local-explorer.js';
 import {initExplorerAssetReferences} from './local-explorer-asset-references.js';
 import {explorerPathFormats,formatExplorerPaths} from './local-explorer-path-format.js';
-import {initExplorerC4dSend} from './local-explorer-c4d-send.js';
+import {explorerC4dProjectMenu,initExplorerC4dSend} from './local-explorer-c4d-send.js';
 import {initExplorerIndexedRecovery} from './local-explorer-indexed-recovery.js';
 import {initProjectDependencies} from './project-dependencies.js';
 import {initProjectCleanup} from './project-cleanup.js';
@@ -47,6 +47,7 @@ import {initWorkspaceGuide} from './workspace-guide.js';
 import {initFormatHelp} from './format-help.js';
 import {initAssetEmptySearch} from './asset-empty-search.js';
 import {initWorkspaceSettingsSearch} from './workspace-settings-search.js';
+import {initTeamCacheSettings} from './team-cache-settings.js';
 import {initVideoHoverPreview} from './video-hover-preview.js';
 import {initVideoControls} from './video-controls.js';
 import {initVideoFraming} from './video-framing.js';
@@ -256,6 +257,7 @@ const localExplorer = initLocalExplorer({
   onOpenAssetLibrary:() => nativeDragOut ? showMaterialFolder() : showCatalogPreview().catch(error),
   onBrowseAssets:nativeDragOut ? location => browseFolderAssets(location).catch(error) : undefined,
   onSendToC4d:nativeDragOut ? sendExplorerFilesToC4d : undefined,
+  onConvertToC4d:nativeDragOut ? (entry,mode,stillSelected) => queueC4dProject(explorerC4dSource(entry.path),mode,stillSelected) : undefined,
   onProjectDependencies:nativeDragOut ? path => projectDependencies.show(path) : undefined,
   onCreateFolderShortcut:nativeDragOut ? async path => toast(await invoke('create_desktop_shortcut',{folderPath:path})) : undefined,
   onInspectCleanup:nativeDragOut ? path => projectCleanup.show(path) : undefined,
@@ -334,7 +336,7 @@ if (nativeDragOut) fileInspector = initExplorerInspector({
   openLinkLocation:path => localExplorer.openPath(path),
   openEntry:async entry => isFileMaterialVideo(entry) ? showFileVideoQuickPreview(entry)
     : invoke('open_local_file',{path:await workspaceNetworkPath(entry.path,true)}),
-  canSendEntry:entry => /\.(?:c4d|fbx|obj|abc|stl|max|blend)$/i.test(entry.path),
+  canSendEntry:entry => Boolean(explorerC4dSource(entry.path)),
   sendEntry:entry => sendExplorerFilesToC4d({files:[entry],stillSelected:() => currentExplorerDetail()?.path === entry.path && !fileWorkspace.hidden}),
 });
 const explorerFileDrop = nativeDragOut ? initExplorerFileDrop({
@@ -534,6 +536,7 @@ let assetModeHighlightTimer;
 let folderTrees = new Map();
 let markedAnchor = null;
 const team = { active: false, configured: false, info: null, revision: null, pending: null, epoch: 0,
+  rememberedIdentity: false, rememberedUrl: null,
   fromLocalIndex: false, thumbnailCacheRoot: null, thumbnailCacheShared: false, thumbnailCacheNeedsTrust: false,
   thumbnailCacheUnsupportedPlatform: false,
   catalog: null, allLibraries: [], removedFolders: [], sharedHiddenFolders: [], linkedFolders: [], folderVisibility: false,
@@ -626,20 +629,28 @@ function queueAsset(asset, session, scene = false, overrides = {}) {
   } else if (options && scene) {
     Object.assign(options, {kind:'scene', lod:null}, overrides);
   }
-  return api('queue_import', {assetId: asset.id, sessionId: session.id, workspace:libraryScope(),
+  const source = asset.filePath ? {filePath:asset.filePath} : {assetId:asset.id};
+  return api('queue_import', {...source, sessionId: session.id, workspace:libraryScope(),
     smartOptions:options});
 }
 
-async function queueC4dProject(assetId, mode) {
+async function queueC4dProject(source, mode, stillSelected = () => assetsById.get(source?.id) === source) {
+  if (!source || !(source.ext === 'max' || source.ext === 'blend' && mode === 'application')) {
+    throw Error('请选择支持转换的 MAX 或 BLEND 工程');
+  }
   const scope = collectionScope();
-  const asset = assetsById.get(assetId);
-  const sessions = state.sessions.filter(session => session.dcc === 'c4d' && session.projectExport);
-  const session = sessions.find(item => item.id === $('#target-session').value) || sessions[0];
+  const isCurrent = () => scope === collectionScope() && stillSelected();
+  const sessions = (await refreshExplorerC4dSessions()).filter(session => session.projectExport);
+  if (!isCurrent()) return;
+  const preferredSession = $('#target-session')?.value;
+  const session = sessions.find(item => item.id === preferredSession) || sessions[0];
   if (!session) throw Error('请在 DCC 连接中心检查桥接状态，重开 Cinema 4D 后再转换');
-  if (!asset || !['max', 'blend'].includes(asset.ext)) throw Error('源工程已不在当前资产库');
   const destination = await api('pick_folder', {purpose:'c4d-project'});
-  if (!destination || scope !== collectionScope() || !assetsById.has(assetId)) return;
-  const job = await api('queue_import', {assetId, sessionId:session.id, smartOptions:smartOptions(), workspace:libraryScope(),
+  if (!destination || !isCurrent()) return;
+  const options = smartOptions();
+  if (source.filePath) options.kind = 'scene';
+  const input = source.filePath ? {filePath:source.filePath} : {assetId:source.id};
+  const job = await api('queue_import', {...input, sessionId:session.id, smartOptions:options, workspace:libraryScope(),
     projectExport:{destination, mode}});
   if (scope !== collectionScope()) return;
   if (!state.jobs.some(item => item.id === job.id)) state.jobs.unshift(job);
@@ -1981,7 +1992,6 @@ const folderListingCacheQueue = new Map();
 const folderListingCacheFailures = new Map();
 let activeFolderListingCache;
 let folderPreviewCacheUsageRevision = 0;
-$('#thumbnail-folder-cache').hidden = !native;
 let thumbnailTargets = new Map();
 let thumbnailRun = null;
 
@@ -2015,7 +2025,7 @@ function renderFolderPreviewCacheSettings() {
     if (failure) listing.title = failure.message;
     if (active) listing.textContent = active.rebuild ? '正在更新索引…' : '正在缓存文件列表…';
     else if (queued) listing.textContent = queued.rebuild ? '等待更新索引…' : '等待缓存文件列表…';
-    else if (failure?.rebuild) listing.textContent = usage?.listingBytes ? '更新失败，已保留原索引' : '更新索引失败';
+    else if (failure?.rebuild) listing.textContent = '索引更新未完成';
     else if (usage?.listingBytes) listing.textContent = '文件列表 ' + bytes(usage.listingBytes);
     else if (failure) listing.textContent = '文件列表缓存失败';
     else listing.textContent = '文件列表尚未缓存';
@@ -2025,16 +2035,16 @@ function renderFolderPreviewCacheSettings() {
     const update = document.createElement('button');
     update.type = 'button';
     update.className = 'button subtle';
-    update.textContent = '更新索引';
+    update.textContent = '更新本机索引';
     update.dataset.thumbnailFolderIndexUpdate = path;
-    update.setAttribute('aria-label',`更新 ${path} 的索引`);
+    update.setAttribute('aria-label',`更新 ${path} 的本机索引`);
     update.disabled = Boolean(busy || queued);
     const clear = document.createElement('button');
     clear.type = 'button';
     clear.className = 'button subtle';
-    clear.textContent = '清理';
+    clear.textContent = '清理本机缓存';
     clear.dataset.thumbnailFolderCacheClear = path;
-    clear.setAttribute('aria-label',`清理 ${path} 的缓存`);
+    clear.setAttribute('aria-label',`清理 ${path} 的本机缓存`);
     clear.disabled = busy || queued || !(usage?.usedBytes || usage?.listingBytes);
     remove.disabled = Boolean(busy);
     actions.append(update,clear,remove);
@@ -2083,28 +2093,29 @@ async function warmFolderListingCaches(paths,{rebuild = false} = {}) {
     try {
       const listing = await api('list_local_files',{
         address:path,offset:0,materialSubfolders:true,materialCacheFolder:path,materialPreferLive:true,
-        ...(rebuild && {refresh:true,materialFacets:true}),
+        ...(rebuild && {refresh:true,materialFacets:true,materialIndexScope:'local'}),
         showHidden:readFileWorkspacePreferences().showHidden,
       });
       if (listing?.truncated || listing?.materialCacheIncomplete)
-        throw Error('目录未完整读取。可点击「更新索引」再试。');
+        throw Error('目录未完整读取。可点击「更新本机索引」再试。');
       const [usage] = await api('folder_thumbnail_cache_usage',{folders:[path]}).catch(failure => {
         if (!rebuild) throw failure;
         return [];
       });
       if (!folderPreviewCachePaths.includes(path)) continue;
       if (usage) folderPreviewCacheUsage.set(path,usage);
-      if (!rebuild && !usage?.listingBytes) throw Error('文件列表未保存。可点击「更新索引」再试。');
+      if (!rebuild && !usage?.listingBytes && !listing?.materialFromSharedCache)
+        throw Error('文件列表未保存。可点击「更新本机索引」再试。');
       if (rebuild && thumbnailDialog.open) {
         const count = listing?.materialFileCount;
         thumbnailFolderCacheStatus.textContent = Number.isSafeInteger(count)
-          ? `索引已更新，共 ${count.toLocaleString('zh-CN')} 个文件。` : '索引已更新。';
+          ? `本机索引已更新，共 ${count.toLocaleString('zh-CN')} 个文件。` : '本机索引已更新。';
       }
     } catch (failure) {
       if (folderPreviewCachePaths.includes(path)) {
         const message = String(failure?.message || failure);
         folderListingCacheFailures.set(path,{message,rebuild});
-        if (rebuild && thumbnailDialog.open) thumbnailFolderCacheStatus.textContent = `更新索引失败。 ${message}`;
+        if (rebuild && thumbnailDialog.open) thumbnailFolderCacheStatus.textContent = `索引更新未完成。 ${message}`;
       }
     } finally {
       activeFolderListingCache = undefined;
@@ -2123,7 +2134,7 @@ async function clearFolderPreviewCache(path) {
     const row = await api('clear_folder_thumbnail_cache',{folder:path});
     folderPreviewCacheUsage.set(path,row);
     folderListingCacheFailures.delete(path);
-    thumbnailFolderCacheStatus.textContent = row.complete ? '已清理该文件夹的缩略图和文件列表缓存。' : '部分缓存暂时无法清理。';
+    thumbnailFolderCacheStatus.textContent = row.complete ? '已清理该文件夹的本机缩略图和文件列表缓存。' : '部分本机缓存暂时无法清理。';
     void thumbnailCacheLimit?.refresh();
   } catch (failure) {
     thumbnailFolderCacheStatus.textContent = String(failure?.message || failure);
@@ -2200,16 +2211,26 @@ thumbnailFolderCacheList.addEventListener('click',event => {
   (next?.querySelector('[data-thumbnail-folder-cache-remove]') || thumbnailFolderCacheAdd).focus({preventScroll:true});
 });
 
-function showThumbnailSettings(ids = [], folder = null) {
-  folderPreviewCachePaths = readFolderPreviewCachePaths();
-  thumbnailFolderCacheStatus.textContent = '';
-  renderFolderPreviewCacheSettings();
+function showThumbnailSettings(ids = [], folder = null, {personal = false} = {}) {
   if (thumbnailRun) {
     openDialog('#thumbnail-dialog');
     return;
   }
+  thumbnailDialog.dataset.mode = personal ? 'personal' : 'batch';
+  $('#thumbnail-title').textContent = personal ? '本机缓存设置' : '批量生成缩略图';
+  $('#thumbnail-description').hidden = personal;
+  $('#thumbnail-scope-label').hidden = personal;
+  $('#thumbnail-scope').hidden = personal;
+  $('#generate-thumbnails').hidden = personal;
+  $('#thumbnail-folder-cache').hidden = !personal || !native;
+  if (!personal) $('#thumbnail-local-cache').hidden = true;
   thumbnailTargets = new Map();
-  if (folder) {
+  if (personal) {
+    folderPreviewCachePaths = readFolderPreviewCachePaths();
+    thumbnailFolderCacheStatus.textContent = '';
+    $('#personal-team-cache-status').textContent = '';
+    renderFolderPreviewCacheSettings();
+  } else if (folder) {
     const library = state.libraries.find(item => item.id === folder.libraryId);
     const matches = createFolderMatcher(library, folder.path);
     const folderIds = (assetsByLibrary.get(folder.libraryId) || []).filter(matches).map(asset => asset.id);
@@ -2231,8 +2252,12 @@ function showThumbnailSettings(ids = [], folder = null) {
     : '生成的缩略图保存在当前工作空间的数据目录。快速预览仍可查看大图。';
   thumbnailProgress.classList.add('hidden');
   openDialog('#thumbnail-dialog');
-  void refreshFolderPreviewCacheUsage();
-  void thumbnailCacheLimit?.refresh();
+  if (personal) {
+    void refreshFolderPreviewCacheUsage();
+    void thumbnailCacheLimit?.refresh();
+    void syncConfiguredFileThumbnailCache();
+  }
+  refreshPersonalTeamCache();
 }
 
 function saveThumbnailSize() {
@@ -2251,18 +2276,21 @@ function saveThumbnailSize() {
 $('#thumbnail-settings').classList.toggle('hidden', !native);
 $('#thumbnail-settings').addEventListener('click', () => {
   closeTopTools(true);
-  showThumbnailSettings([...markedAssets]);
+  showThumbnailSettings([],null,{personal:true});
 });
 $('#batch-thumbnails').addEventListener('click', () => showThumbnailSettings([...markedAssets]));
 $('#save-thumbnail-size').addEventListener('click', () => {
   if (saveThumbnailSize()) thumbnailDialog.close();
 });
 $('#stop-thumbnails').addEventListener('click', () => { if (thumbnailRun) thumbnailRun.stop = true; });
-thumbnailDialog.addEventListener('close', () => { if (thumbnailRun) thumbnailRun.stop = true; });
+thumbnailDialog.addEventListener('close', () => {
+  if (thumbnailRun) thumbnailRun.stop = true;
+  teamThumbnailUsageRequest = null;
+});
 $('#thumbnail-form').addEventListener('submit', async event => {
   event.preventDefault();
   const target = thumbnailTargets.get($('#thumbnail-scope').value);
-  if (thumbnailRun || !target?.ids.length) return;
+  if (thumbnailDialog.dataset.mode !== 'batch' || thumbnailRun || !target?.ids.length) return;
   const run = {scope:collectionScope(),stop:false};
   thumbnailRun = run;
   if (!saveThumbnailSize()) {
@@ -2804,6 +2832,15 @@ for (const list of [jobList,materialJobList]) list.addEventListener('click', eve
 async function locateJobSource(jobId) {
   const job = state.jobs.find(item => item.id === jobId);
   if (!job) throw Error('导入记录已更新，请重新选择');
+  if (job.sourceFilePath) {
+    if (materialJobsDialog.open) materialJobsDialog.close();
+    revealFileWorkspace();
+    const path = job.sourceFilePath;
+    const located = await localExplorer.revealSources([path],{directory:assetSourceDirectory(path),lead:path,keepTabs:true});
+    if (!located?.count) throw Error('找不到这项任务的源文件，请检查文件是否已移动。');
+    fileMaterialToolbar?.setFavorites(false);
+    return;
+  }
   let asset = assetsById.get(job.assetId);
   if (!asset && typeof job.path === 'string' && job.path) {
     const matches = state.assets.filter(item => item.path === job.path);
@@ -4458,7 +4495,6 @@ function loadLibraryPreferences() {
 function updateWorkspaceLabel() {
   $('#workspace-badge').textContent = '团队设置';
   $('#team-sync-controls').classList.toggle('hidden', !team.active);
-  $('#team-folder-settings').classList.toggle('hidden', !team.active);
   $('#team-profile-option').classList.toggle('hidden', !team.active && !team.configured);
   if (nativeDragOut) return;
   updateFolderEditToggle();
@@ -4661,7 +4697,6 @@ async function showTeamProfile() {
 }
 
 $('#team-profile-option').addEventListener('click', showTeamProfile);
-$('#team-edit-profile').addEventListener('click', showTeamProfile);
 $('#online-members').addEventListener('click', event => { if (event.target.closest('[data-team-profile]')) showTeamProfile(); });
 profileDialog.addEventListener('close', () => { profileDraft = null; });
 profileName.addEventListener('input', () => {
@@ -4722,6 +4757,7 @@ $('#team-profile-form').addEventListener('submit', async event => {
 });
 
 let teamSetupMode = 'join';
+let teamSettingsPage = 'connection';
 let hostedTeam;
 let hostedTeamBusy = false;
 let hostedStatusRequest = 0;
@@ -4730,12 +4766,42 @@ let nasExportDirectory = null;
 let teamThumbnailCacheBusy = false;
 let teamThumbnailCacheMutation = 0;
 let teamThumbnailUsageRequest = null;
+let teamFolderIndexRun = false;
 let fileTeamThumbnailCacheSettings;
 let fileTeamThumbnailCacheRequest;
 let fileTeamConnectionRequest;
 let fileTeamThumbnailCacheNextPoll;
 let fileTeamThumbnailCacheSyncError;
 const fileTeamThumbnailCacheInterval = 30_000;
+const teamSettingsTabs = [...$('#team-settings-tabs').querySelectorAll('[role="tab"]')];
+const teamCacheSettings = initTeamCacheSettings({
+  api,
+  getShowHidden:() => readFileWorkspacePreferences().showHidden,
+  onBusyChange:busy => {
+    teamFolderIndexRun = busy;
+    renderTeamThumbnailCache();
+  },
+});
+
+function selectTeamSettingsPage(button) {
+  if (button.disabled) return;
+  teamSettingsPage = button.dataset.teamSettingsPage;
+  renderTeamSettings();
+  if (teamSettingsPage === 'members') void loadTeamMemberRoster();
+}
+
+for (const tab of teamSettingsTabs) tab.addEventListener('click',() => selectTeamSettingsPage(tab));
+$('#team-settings-tabs').addEventListener('keydown',event => {
+  if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+  const available = teamSettingsTabs.filter(tab => !tab.disabled);
+  const current = available.indexOf(event.target);
+  if (current < 0) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? available[0] : event.key === 'End' ? available.at(-1)
+    : available[(current + (event.key === 'ArrowRight' ? 1 : -1) + available.length) % available.length];
+  selectTeamSettingsPage(next);
+  next.focus({preventScroll:true});
+});
 
 async function readHostedTeam() {
   const request = ++hostedStatusRequest;
@@ -4757,28 +4823,26 @@ function openTeamDialog() {
   }
   $('#team-dialog-status').textContent = '';
   $('#team-thumbnail-cache-status').textContent = '';
-  if (!$('#team-dialog').open) teamThumbnailUsageRequest = null;
   teamSetupMode = 'join';
   renderTeamSettings();
   openDialog('#team-dialog');
-  void loadTeamMemberRoster();
+  if (teamSettingsPage === 'members') void loadTeamMemberRoster();
+  if (teamSettingsPage === 'cache') renderTeamThumbnailCache();
   if (usingFileTeamSettings()) {
     renderTeamPresence([],false);
     void refreshFileTeamControls({forceThumbnailSettings:true});
   }
-  readTeamThumbnailCacheUsage();
+  if (!team.rememberedIdentity) void readConfiguredTeamStatus().then(() => {
+    if ($('#team-dialog').open) renderTeamSettings();
+  }).catch(() => {});
   readHostedTeam();
 }
 $('#team-dialog').addEventListener('close', () => {
   if ($('#team-dialog').open) return;
-  teamThumbnailUsageRequest = null;
   teamMemberRosterRequest = undefined;
   teamMemberRoster = undefined;
   teamMemberAvatarObserver.disconnect();
-});
-$('#team-folder-settings').addEventListener('click', () => {
-  closeTopTools(true);
-  openTeamDialog();
+  renderTeamThumbnailCache();
 });
 
 function linkedTeamFolderName(library, folder) {
@@ -4810,8 +4874,9 @@ function teamThumbnailCacheState() {
   return {fileWorkspace,teamId:data.team.id,member:data.member,data};
 }
 
-function canSetTeamThumbnailCache(context = teamThumbnailCacheState()) {
-  return Boolean(context && (!context.data.thumbnailCacheShared || context.member.role === 'admin'));
+function canSetTeamThumbnailCache(context, personal) {
+  return Boolean(context && (personal ? !context.data.thumbnailCacheShared
+    : context.data.thumbnailCacheShared && context.member.role === 'admin'));
 }
 
 function fileTeamThumbnailCacheTarget(data) {
@@ -4822,8 +4887,24 @@ function fileTeamThumbnailCacheTarget(data) {
 
 function applyFileTeamThumbnailCacheSettings(data) {
   const previous = fileTeamThumbnailCacheTarget(fileTeamThumbnailCacheSettings?.data);
+  const target = fileTeamThumbnailCacheTarget(data);
   fileTeamThumbnailCacheSettings = data ? {epoch:team.epoch,data} : undefined;
-  if (previous !== fileTeamThumbnailCacheTarget(data)) localExplorer.refreshPreviewCacheSettings();
+  if (personalCacheOpen()) refreshPersonalTeamCache();
+  if (previous === target) return;
+  localExplorer.refreshPreviewCacheSettings();
+  if (target && data.thumbnailCacheShared) void shareExistingFolderIndexes(target);
+}
+
+async function shareExistingFolderIndexes(target) {
+  const showHidden = readFileWorkspacePreferences().showHidden;
+  for (const path of [...folderPreviewCachePaths]) {
+    if (target !== fileTeamThumbnailCacheTarget(fileTeamThumbnailCacheSettings?.data)) return;
+    if (folderPreviewCacheClearing.has(path) || !folderPreviewCachePaths.includes(path)) continue;
+    await api('list_local_files',{
+      address:path,offset:0,materialSubfolders:true,materialCacheFolder:path,
+      materialPreferLive:true,materialCacheOnly:true,showHidden,
+    }).catch(() => {});
+  }
 }
 
 function resetFileTeamThumbnailCacheSettings() {
@@ -4833,12 +4914,24 @@ function resetFileTeamThumbnailCacheSettings() {
   applyFileTeamThumbnailCacheSettings(undefined);
 }
 
+function applyRememberedTeamIdentity(saved) {
+  team.rememberedIdentity = saved?.rememberedIdentity === true;
+  team.rememberedUrl = team.rememberedIdentity ? saved.rememberedUrl || null : null;
+  const url = $('#team-url');
+  if (!saved?.configured && team.rememberedUrl && !url.value.trim()) {
+    url.value = team.rememberedUrl;
+    $('#team-allow-lan').checked = saved.rememberedAllowLanHttp === true;
+  }
+}
+
 function readConfiguredTeamStatus() {
   const epoch = team.epoch;
   if (fileTeamConnectionRequest?.epoch === epoch) return fileTeamConnectionRequest.result;
   const request = fileTeamConnectionRequest = {epoch};
   request.result = api('team_status').then(saved => {
-    if (team.epoch !== epoch || team.active) return;
+    if (fileTeamConnectionRequest !== request || team.epoch !== epoch) return;
+    applyRememberedTeamIdentity(saved);
+    if (team.active) return;
     team.configured = Boolean(saved?.configured);
     $('#team-profile-option').classList.toggle('hidden', !team.configured);
     const known = fileTeamThumbnailCacheSettings?.data;
@@ -4875,7 +4968,7 @@ function readFileTeamThumbnailCacheSettings({force = false} = {}) {
   fileTeamThumbnailCacheRequest = request;
   const current = () => fileTeamThumbnailCacheRequest === request && team.configured && team.epoch === epoch &&
     mutation === teamThumbnailCacheMutation;
-  const visible = () => $('#team-dialog').open && usingFileTeamSettings() && teamSetupMode === 'join';
+  const visible = () => $('#team-dialog').open && usingFileTeamSettings() && teamSettingsPage === 'cache';
   if (visible() && fileTeamThumbnailCacheSettings?.epoch !== epoch) renderTeamThumbnailCache();
   request.result = api('team_thumbnail_cache_settings').then(data => {
     if (!current()) return;
@@ -4895,10 +4988,7 @@ function readFileTeamThumbnailCacheSettings({force = false} = {}) {
   }).finally(() => {
     if (fileTeamThumbnailCacheRequest !== request) return;
     fileTeamThumbnailCacheRequest = undefined;
-    if (visible()) {
-      renderTeamThumbnailCache();
-      void readTeamThumbnailCacheUsage();
-    }
+    if (visible()) renderTeamThumbnailCache();
   });
   return request.result;
 }
@@ -4915,20 +5005,24 @@ function updateTeamThumbnailCache(data) {
   team.thumbnailCacheNeedsTrust = needsTrust;
   team.thumbnailCacheUnsupportedPlatform = unsupported;
   if (changed) resetThumbnails();
+  if (personalCacheOpen()) refreshPersonalTeamCache();
   return changed;
 }
 
+function personalCacheOpen() {
+  return thumbnailDialog.open && thumbnailDialog.dataset.mode === 'personal';
+}
+
 async function readTeamThumbnailCacheUsage() {
-  const dialog = $('#team-dialog');
   const context = teamThumbnailCacheState();
-  if (!dialog.open || teamSetupMode !== 'join' || !context) return;
+  if (!personalCacheOpen() || !context) return;
   const epoch = team.epoch;
   const {teamId,fileWorkspace} = context;
   if (teamThumbnailUsageRequest?.epoch === epoch && teamThumbnailUsageRequest.teamId === teamId &&
       teamThumbnailUsageRequest.fileWorkspace === fileWorkspace) return;
   const request = {epoch,teamId,fileWorkspace};
   teamThumbnailUsageRequest = request;
-  const current = () => dialog.open && teamSetupMode === 'join' && team.epoch === epoch &&
+  const current = () => personalCacheOpen() && team.epoch === epoch &&
     teamThumbnailCacheState()?.teamId === teamId && usingFileTeamSettings() === fileWorkspace &&
     teamThumbnailUsageRequest === request;
   const path = $('#team-thumbnail-cache-local-path');
@@ -4945,48 +5039,71 @@ async function readTeamThumbnailCacheUsage() {
       return;
     }
     const note = result.complete ? '' : '（部分未读取）';
-    usage.textContent = '当前团队占用 ' + bytes(result.bytes) + note;
+    usage.textContent = '已用 ' + bytes(result.bytes) + note;
   } catch {
     if (current()) usage.textContent = '无法读取缓存占用';
   }
+}
+
+function refreshPersonalTeamCache() {
+  const context = personalCacheOpen() ? teamThumbnailCacheState() : null;
+  $('#personal-team-cache-settings').hidden = !context;
+  if (!context) {
+    teamThumbnailUsageRequest = null;
+    return;
+  }
+  const {thumbnailCacheRoot:root,thumbnailCacheShared:shared,thumbnailCacheNeedsTrust:needsTrust,
+    thumbnailCacheUnsupportedPlatform:unsupported} = context.data;
+  $('#team-thumbnail-cache-local-label').textContent = shared && root && !needsTrust && !unsupported
+    ? '备用缓存' : '默认缓存';
+  $('#personal-team-cache-override').hidden = shared;
+  const path = $('#personal-team-cache-path');
+  path.textContent = path.title = !shared && root ? root : '';
+  $('#personal-team-cache-pick').disabled = teamThumbnailCacheBusy;
+  const reset = $('#personal-team-cache-reset');
+  reset.classList.toggle('hidden', !root);
+  reset.disabled = teamThumbnailCacheBusy;
+  void readTeamThumbnailCacheUsage();
+}
+
+function canUpdateTeamFolderIndex(context) {
+  const data = context?.data;
+  return Boolean(data?.thumbnailCacheShared && fileTeamThumbnailCacheTarget(data));
 }
 
 function renderTeamThumbnailCache() {
   const context = teamThumbnailCacheState();
   const {thumbnailCacheRoot:root, thumbnailCacheShared:shared, thumbnailCacheNeedsTrust:needsTrust,
     thumbnailCacheUnsupportedPlatform:unsupported} = context?.data || {};
-  const canSet = canSetTeamThumbnailCache(context);
-  $('#team-thumbnail-cache-local-label').textContent = shared && root && !unsupported && !needsTrust
-    ? '本机备用缓存' : '本机默认缓存';
+  const canSet = canSetTeamThumbnailCache(context, false);
   $('#team-thumbnail-cache-help').textContent = !context ? '' : shared
-    ? '管理员设置一次，成员同步后会自动收到共享路径。缓存可与素材目录分开保存。'
-    : '当前团队服务未提供统一设置。这里选择的缓存目录仅在此电脑生效。';
+    ? '管理员设置共享目录后，团队 NAS 文件夹的缩略图和文件列表索引会自动共享，其他成员可直接复用。'
+    : '当前团队服务未提供共享缓存设置。';
   const path = $('#team-thumbnail-cache-path');
-  path.hidden = !root;
-  path.textContent = root || '';
-  path.title = root || '';
-  let mode = '此电脑正在使用默认缓存。';
+  path.hidden = !shared || !root;
+  path.textContent = path.title = !path.hidden ? root : '';
+  let mode = '';
   if (!context) {
     mode = fileTeamThumbnailCacheRequest ? '正在读取缓存设置…'
       : usingFileTeamSettings() && fileTeamThumbnailCacheSyncError?.epoch === team.epoch ? '暂时无法读取团队缓存设置。' : '';
-    $('#team-thumbnail-cache-local-path').textContent = $('#team-thumbnail-cache-local-path').title = '';
-    $('#team-thumbnail-cache-local-usage').textContent = '';
-  } else if (unsupported) mode = '当前平台使用本机默认缓存。团队共享路径目前由 Windows 客户端使用。';
-  else if (needsTrust) mode = '此电脑正在使用默认缓存。确认共享路径后即可使用团队缓存。';
-  else if (root) mode = shared ? '共享目录可用时，此电脑会使用团队缓存。' : '此电脑使用所选缓存目录。';
-  if (context?.data.thumbnailCacheSettingsStale) mode += ' · 使用上次同步的设置';
+  } else if (unsupported) mode = '团队共享路径目前由 Windows 客户端使用。';
+  else if (needsTrust) mode = '允许此共享路径后，此电脑可使用团队缓存。';
+  if (context?.data.thumbnailCacheSettingsStale) mode += (mode ? ' · ' : '') + '使用上次同步的设置';
   $('#team-thumbnail-cache-mode').textContent = mode;
   const pick = $('#team-thumbnail-cache-pick');
   pick.classList.toggle('hidden', !canSet || unsupported);
-  pick.textContent = shared ? '选择共享目录…' : '选择文件夹…';
-  pick.disabled = teamThumbnailCacheBusy;
+  pick.disabled = teamThumbnailCacheBusy || teamFolderIndexRun;
   const reset = $('#team-thumbnail-cache-reset');
   reset.classList.toggle('hidden', !canSet || !root);
-  reset.textContent = shared ? '清除团队设置' : '恢复默认';
-  reset.disabled = teamThumbnailCacheBusy;
+  reset.disabled = teamThumbnailCacheBusy || teamFolderIndexRun;
   const trust = $('#team-thumbnail-cache-trust');
   trust.classList.toggle('hidden', !needsTrust);
-  trust.disabled = teamThumbnailCacheBusy;
+  trust.disabled = teamThumbnailCacheBusy || teamFolderIndexRun;
+  const scope = canUpdateTeamFolderIndex(context) ? {
+    teamId:context.teamId,fileWorkspace:context.fileWorkspace,
+    key:JSON.stringify([team.epoch,context.fileWorkspace,fileTeamThumbnailCacheTarget(context.data)]),
+  } : undefined;
+  teamCacheSettings.sync(scope,$('#team-dialog').open && teamSettingsPage === 'cache',teamThumbnailCacheBusy);
 }
 
 function renderTeamSettings() {
@@ -4995,6 +5112,15 @@ function renderTeamSettings() {
   const joining = teamSetupMode === 'join';
   const fileTeam = usingFileTeamSettings();
   const connected = fileTeam ? team.configured : team.active;
+  if (!connected) teamSettingsPage = 'connection';
+  for (const tab of teamSettingsTabs) {
+    const page = tab.dataset.teamSettingsPage;
+    const active = page === teamSettingsPage;
+    tab.disabled = page !== 'connection' && !connected;
+    tab.tabIndex = active ? 0 : -1;
+    tab.setAttribute('aria-selected',String(active));
+  }
+  $('#team-settings-connection').hidden = teamSettingsPage !== 'connection';
   $('#team-join-mode').textContent = connected ? '当前团队' : '加入已有团队';
   $('#team-sync-controls').classList.toggle('hidden', !connected);
   $('#team-join-mode').setAttribute('aria-pressed', String(joining));
@@ -5006,10 +5132,16 @@ function renderTeamSettings() {
   $('#team-open-existing').classList.toggle('hidden', fileTeam || !joining || !team.configured || team.active);
   $('#team-disconnect').classList.toggle('hidden', !team.configured);
   $('#team-disconnect').disabled = nasTeamBusy || hostedTeamBusy;
+  const identityHelp = $('#team-remembered-help');
+  identityHelp.hidden = !joining || !team.rememberedIdentity;
+  identityHelp.textContent = team.configured
+    ? '此 Windows 帐户已保存团队身份，重装后可继续使用原成员资料。'
+    : '再次连接原团队地址，即可继续使用已保存的成员身份。';
+  $('#team-forget-identity').hidden = !team.rememberedIdentity || team.configured;
   $('#team-connect-form').classList.toggle('hidden', !joining || connected);
   $('#team-manage').classList.toggle('hidden', fileTeam || !joining || !team.active);
-  teamMembersSection.classList.toggle('hidden', !joining || !hasTeamConnection());
-  $('#team-thumbnail-cache-settings').classList.toggle('hidden', !joining || !connected);
+  teamMembersSection.classList.toggle('hidden', teamSettingsPage !== 'members' || !hasTeamConnection());
+  $('#team-thumbnail-cache-settings').classList.toggle('hidden', teamSettingsPage !== 'cache' || !connected);
   $('#team-nas-setup').classList.toggle('hidden', !nas);
   $('#team-nas-export').disabled = nasTeamBusy || !hostedTeam;
   $('#team-nas-join-option').classList.toggle('hidden', !hostedTeam);
@@ -5023,10 +5155,7 @@ function renderTeamSettings() {
       (hostedTeam.running ? ' · 运行中' : ' · 未启动');
     $('#team-host-start').textContent = hostedTeam.running ? '进入本机团队' : '启动并进入团队';
   }
-  if (joining && connected) {
-    renderTeamThumbnailCache();
-    readTeamThumbnailCacheUsage();
-  }
+  renderTeamThumbnailCache();
   if (fileTeam || !joining || !team.active) return;
   const {member} = team.info;
   const canPublishSnapshot = member.role === 'admin' && !team.allLibraries.some(library => library.watching);
@@ -5320,29 +5449,33 @@ $('#team-link-directory').addEventListener('click', () => {
   showAssetImport();
 });
 
-async function changeTeamThumbnailCache(action) {
+async function changeTeamThumbnailCache(action, personal = false) {
   const context = teamThumbnailCacheState();
-  if (!context || teamThumbnailCacheBusy) return;
+  if (!context || teamThumbnailCacheBusy || (!personal && teamFolderIndexRun)) return;
   const trust = action === 'trust';
   const pick = action === 'pick';
-  if (trust ? !context.data.thumbnailCacheNeedsTrust : !canSetTeamThumbnailCache(context)) return;
+  if (trust ? !context.data.thumbnailCacheNeedsTrust : !canSetTeamThumbnailCache(context,personal)) return;
   if (pick && context.data.thumbnailCacheUnsupportedPlatform) return;
   const {teamId,fileWorkspace} = context;
   const epoch = team.epoch;
   const current = () => team.epoch === epoch && usingFileTeamSettings() === fileWorkspace &&
     teamThumbnailCacheState()?.teamId === teamId;
-  const status = $('#team-thumbnail-cache-status');
+  const prefix = personal ? '#personal-team-cache' : '#team-thumbnail-cache';
+  const dialog = personal ? thumbnailDialog : $('#team-dialog');
+  const status = $(prefix+'-status');
   teamThumbnailCacheBusy = true;
   status.textContent = '';
   renderTeamThumbnailCache();
+  refreshPersonalTeamCache();
   try {
-    const path = pick ? await api('pick_folder', {purpose:'team-thumbnail-cache'}) : trust ? context.data.thumbnailCacheRoot : null;
+    const purpose = personal ? 'personal-team-cache' : 'team-thumbnail-cache';
+    const path = pick ? await api('pick_folder',{purpose}) : trust ? context.data.thumbnailCacheRoot : null;
     if (!current() || (pick && !path)) return;
-    if (!trust && !canSetTeamThumbnailCache()) throw Error('只有团队管理员可以更改共享缓存目录。');
+    if (!trust && !canSetTeamThumbnailCache(teamThumbnailCacheState(),personal)) throw Error('缓存设置已变更，请重新打开后再试。');
     if (pick && teamThumbnailCacheState().data.thumbnailCacheUnsupportedPlatform) return;
     status.textContent = trust ? '正在确认共享路径…' : '正在保存缓存位置…';
     const result = await api(trust ? 'team_trust_thumbnail_cache_root' : 'team_set_thumbnail_cache_root',
-      {teamId,path,...(fileWorkspace && {fileWorkspace})});
+      {teamId,path,...(!trust && {expectedShared:!personal}),...(fileWorkspace && {fileWorkspace})});
     if (!current()) return;
     teamThumbnailCacheMutation++;
     if (fileWorkspace) applyFileTeamThumbnailCacheSettings({...context.data,...result});
@@ -5355,10 +5488,12 @@ async function changeTeamThumbnailCache(action) {
     if (current()) status.textContent = String(failure?.message || failure);
   } finally {
     teamThumbnailCacheBusy = false;
-    if (teamThumbnailCacheState()) renderTeamThumbnailCache();
-    if (current() && $('#team-dialog').open && teamSetupMode === 'join' && document.activeElement === document.body) {
-      const pickButton = $('#team-thumbnail-cache-pick');
-      (pickButton.classList.contains('hidden') ? $('#team-join-mode') : pickButton).focus({preventScroll:true});
+    renderTeamThumbnailCache();
+    refreshPersonalTeamCache();
+    if (current() && dialog.open && (personal || teamSettingsPage === 'cache') && document.activeElement === document.body) {
+      const pickButton = $(prefix+'-pick');
+      const fallback = personal ? $('#thumbnail-size') : $('#team-settings-cache-tab');
+      (pickButton.getClientRects().length ? pickButton : fallback).focus({preventScroll:true});
     }
   }
 }
@@ -5366,12 +5501,8 @@ async function changeTeamThumbnailCache(action) {
 $('#team-thumbnail-cache-pick').addEventListener('click', () => changeTeamThumbnailCache('pick'));
 $('#team-thumbnail-cache-reset').addEventListener('click', () => changeTeamThumbnailCache('reset'));
 $('#team-thumbnail-cache-trust').addEventListener('click', () => changeTeamThumbnailCache('trust'));
-$('#team-folder-list-cache-settings').addEventListener('click', () => {
-  $('#team-dialog').close();
-  showThumbnailSettings();
-  $('#thumbnail-folder-cache').scrollIntoView({block:'nearest'});
-  thumbnailFolderCacheAdd.focus({preventScroll:true});
-});
+$('#personal-team-cache-pick').addEventListener('click', () => changeTeamThumbnailCache('pick',true));
+$('#personal-team-cache-reset').addEventListener('click', () => changeTeamThumbnailCache('reset',true));
 $('#team-refresh').addEventListener('click', async event => {
   const button = event.currentTarget;
   button.disabled = true;
@@ -5379,6 +5510,7 @@ $('#team-refresh').addEventListener('click', async event => {
     const roster = loadTeamMemberRoster();
     if (usingFileTeamSettings()) await Promise.all([roster, refreshFileTeamControls({forceThumbnailSettings:true})]);
     else await Promise.all([roster, refreshCurrentWorkspace(), teamAssetMessages.refresh()]);
+    teamCacheSettings.refresh(true);
   }
   finally { button.disabled = false; }
 });
@@ -5402,6 +5534,9 @@ function acceptTeamSettings(data) {
   fileTeamOrganizer.reset();
   fileMaterialFavorites?.reset();
   renderTeamSettings();
+  void readConfiguredTeamStatus().then(() => {
+    if ($('#team-dialog').open) renderTeamSettings();
+  }).catch(() => {});
   void loadTeamMemberRoster();
   void readFileTeamThumbnailCacheSettings({force:true});
   void refreshFileTeamControls();
@@ -5417,8 +5552,50 @@ $('#team-disconnect').addEventListener('click', async () => {
     fileMaterialFavorites?.reset();
     localStorage.removeItem('nexus-team-name');
     await openPersonal();
+    await readConfiguredTeamStatus().catch(() => {});
   } catch (e) { error(e); }
 });
+
+const forgetTeamIdentityDialog = $('#team-forget-identity-dialog');
+const forgetTeamIdentityConfirm = $('#team-forget-identity-confirm');
+const forgetTeamIdentityCancel = $('#team-forget-identity-cancel');
+const forgetTeamIdentityStatus = $('#team-forget-identity-status');
+$('#team-forget-identity').addEventListener('click', () => {
+  if (team.configured || !team.rememberedIdentity) return;
+  forgetTeamIdentityStatus.hidden = true;
+  forgetTeamIdentityStatus.textContent = '';
+  openDialog('#team-forget-identity-dialog');
+});
+forgetTeamIdentityDialog.addEventListener('cancel', event => {
+  if (forgetTeamIdentityConfirm.disabled) event.preventDefault();
+});
+forgetTeamIdentityConfirm.addEventListener('click', async () => {
+  if (team.configured || !team.rememberedIdentity || forgetTeamIdentityConfirm.disabled) return;
+  const rememberedUrl = team.rememberedUrl;
+  forgetTeamIdentityConfirm.disabled = forgetTeamIdentityCancel.disabled = true;
+  try {
+    await api('team_forget_saved_identity');
+    fileTeamConnectionRequest = undefined;
+    applyRememberedTeamIdentity(null);
+    const url = $('#team-url');
+    if (url.value === rememberedUrl) {
+      url.value = '';
+      $('#team-allow-lan').checked = false;
+    }
+    forgetTeamIdentityDialog.close();
+    renderTeamSettings();
+    if ($('#team-dialog').open) {
+      $('#team-dialog-status').textContent = '已忘记此电脑保存的团队身份。';
+      url.focus({preventScroll:true});
+    }
+  } catch (e) {
+    forgetTeamIdentityStatus.textContent = String(e?.message || e);
+    forgetTeamIdentityStatus.hidden = false;
+  } finally {
+    forgetTeamIdentityConfirm.disabled = forgetTeamIdentityCancel.disabled = false;
+  }
+});
+
 $('#team-connect-form').addEventListener('submit', async event => {
   event.preventDefault();
   const button = $('#team-connect-button');
@@ -6290,6 +6467,7 @@ const c4dDropImport = initC4dDropImport({
   openMaxPreferences: native ? () => new Promise(resolve => {
     showSmartImportSettings('max').addEventListener('close', resolve, {once:true});
   }) : null,
+  fileKey: explorerPathKey,
   async queue(asset, sessionId, scene, options) {
     const session = state.sessions.find(item => item.id === sessionId);
     if (!session) throw Error('目标 Cinema 4D 已离线');
@@ -6868,7 +7046,7 @@ assetMenu.addEventListener('click', event => {
   else if (action === 'favorite') favorite(id).catch(error);
   else if (action === 'file-workspace-reveal') openAssetSourceInFolder(id).catch(error);
   else if (action === 'reveal') api('reveal_asset', {id}).catch(error);
-  else if (action.startsWith('c4d-project:')) queueC4dProject(id, action.slice('c4d-project:'.length)).catch(error);
+  else if (action.startsWith('c4d-project:')) queueC4dProject(assetsById.get(id), action.slice('c4d-project:'.length)).catch(error);
   else if (action.startsWith('send:')) sendAssets(draggedIds(id), action.slice(5)).catch(error);
 });
 function showAssetMenuSection(section) {
@@ -7552,12 +7730,20 @@ const chooseExplorerC4dTarget = initExplorerC4dSend($('#explorer-c4d-send'), {
   openMaxPreferences: () => showSmartImportSettings('max'),
 });
 
-function inspectExplorerC4dSources(files) {
+function explorerC4dSource(path) {
+  const name = path.split(/[\\/]/).at(-1);
+  const dot = name.lastIndexOf('.');
+  const key = explorerPathKey(path);
+  if (dot <= 0 || !key) return null;
+  const ext = name.slice(dot + 1).toLowerCase();
+  return smartFormats.has(ext) ? {id:'file:' + key, name, ext, path, filePath:path} : null;
+}
+
+function inspectExplorerC4dSources(files, scenesOnly = false) {
   return files.map(({path,name}) => {
-    const asset = indexedExplorerFile(path,{unique:true});
-    if (asset) return {path,name,asset};
-    const reason = indexedExplorerFile(path) ? '对应多条资产记录' : '当前资产库没有可用记录';
-    return {path,name,reason};
+    const source = explorerC4dSource(path);
+    if (source && (!scenesOnly || isC4dSceneAsset(source))) return {path,name,asset:source};
+    return {path,name,reason:'Cinema 4D 不支持此文件格式'};
   });
 }
 
@@ -7588,11 +7774,10 @@ async function refreshExplorerC4dSessions() {
 }
 
 async function sendExplorerFilesToC4d({files,stillSelected}) {
-  await ensureAssetCatalog();
   if (!stillSelected() || $('dialog[open]')) return;
   const scope = collectionScope();
   const checkSelection = () => {
-    if (!stillSelected() || scope !== collectionScope()) throw Error('文件选择或资产库已变化，请重新发送。');
+    if (!stillSelected() || scope !== collectionScope()) throw Error('文件选择或工作空间已变化，请重新发送。');
   };
   const online = await refreshExplorerC4dSessions();
   checkSelection();
@@ -7602,7 +7787,7 @@ async function sendExplorerFilesToC4d({files,stillSelected}) {
   const sessions = online.filter(session => sources.some(({asset}) => asset && c4dCanReceiveAsset(session,asset)))
     .map(session => ({...session,label:session.label || session.name || 'Cinema 4D'}));
   const chosen = await chooseExplorerC4dTarget({sessions,inspect,hasMax:files.some(file => /\.max$/i.test(file.name || file.path)),
-    empty:sessions.length ? '' : online.length ? '所选文件中没有可发送到在线实例的资产。' : '启动或连接 Cinema 4D 后重试。',
+    empty:sessions.length ? '' : online.length ? '在线实例暂不支持所选文件格式。' : '启动或连接 Cinema 4D 后重试。',
     async prepare({session,ready}) {
       checkSelection();
       const target = (await refreshExplorerC4dSessions()).find(item => item.id === session.id);
@@ -7611,7 +7796,7 @@ async function sendExplorerFilesToC4d({files,stillSelected}) {
       const paths = new Map(ready.map(({id,path}) => [id,path]));
       const current = planExplorerC4dSend(inspectExplorerC4dSources(files),target).ready;
       if (current.length !== ready.length || current.some(({id,path}) => paths.get(id) !== path))
-        throw Error('文件索引或目标支持的格式已变化，请关闭后重新确认。');
+        throw Error('文件来源或目标支持的格式已变化，请关闭后重新确认。');
       return {sessionId:target.id,paths};
     },
   });
@@ -7620,9 +7805,9 @@ async function sendExplorerFilesToC4d({files,stillSelected}) {
 }
 
 async function dragExplorerFilesOut({paths,entries}) {
-  const initialScope = assetCatalogReady && !appRoot.classList.contains('app-starting') ? collectionScope() : null;
+  const scope = collectionScope();
   const result = await invoke('start_local_file_drag',{paths});
-  if (fileWorkspace.hidden || initialScope && initialScope !== collectionScope()) return;
+  if (fileWorkspace.hidden || scope !== collectionScope()) return;
   if (result?.bridgeRequired) {
     runtimeLog.add(result.bridgeRequired,'error','transfer');
     dccConnections.show(result.bridgeRequired);
@@ -7630,11 +7815,9 @@ async function dragExplorerFilesOut({paths,entries}) {
   }
   const sessionId = result?.c4dSessionId;
   if (!sessionId || $('dialog[open]')) return;
-  await ensureAssetCatalog();
-  const scope = collectionScope();
   const checkSelection = () => {
-    if (fileWorkspace.hidden || scope !== collectionScope() || initialScope && initialScope !== scope) {
-      throw Error('资产库已切换，请重新拖动文件。');
+    if (fileWorkspace.hidden || scope !== collectionScope()) {
+      throw Error('工作空间已切换，请重新拖动文件。');
     }
   };
   checkSelection();
@@ -7644,9 +7827,9 @@ async function dragExplorerFilesOut({paths,entries}) {
   if ($('dialog[open]')) return;
   const files = entries?.filter(item => !item.isDirectory) ??
     paths.map(path => ({path,name:path.split(/[\\/]/).at(-1)}));
-  const sources = inspectExplorerC4dSources(files).filter(({asset}) => !asset || isC4dSceneAsset(asset));
+  const sources = inspectExplorerC4dSources(files,true);
   const {ready,excluded} = planExplorerC4dSend(sources,session);
-  if (!ready.length) throw Error('当前资产库没有可导入的模型。请确认模型已入库、原件可访问且 Cinema 4D 桥接支持该格式。');
+  if (!ready.length) throw Error('所选文件无法导入当前 Cinema 4D 实例。' + (excluded.length ? ' ' + excluded[0].name + ' · ' + excluded[0].reason : ''));
   if (excluded.length) toast('已跳过 ' + excluded.length + ' 项 · ' + excluded[0].name + ' · ' + excluded[0].reason,true);
   const sourcePaths = new Map(ready.map(({id,path}) => [id,path]));
   return sendExplorerC4dPlan({sessionId,paths:sourcePaths},checkSelection);
@@ -7654,16 +7837,20 @@ async function dragExplorerFilesOut({paths,entries}) {
 
 function sendExplorerC4dPlan(chosen,checkSelection) {
   checkSelection();
+  const sourceFor = id => {
+    const path = chosen.paths.get(id);
+    return path ? explorerC4dSource(path) : null;
+  };
   const validate = (id,sessionId) => {
     checkSelection();
-    const asset = indexedExplorerFile(chosen.paths.get(id),{unique:true});
-    if (asset?.id !== id) throw Error('文件对应的资产已变化。');
+    const asset = sourceFor(id);
+    if (asset?.id !== id) throw Error('所选文件来源已变化。');
     const session = state.sessions.find(item => item.id === sessionId && item.dcc === 'c4d');
     if (!session) throw Error('所选 Cinema 4D 实例已离线。');
     if (!c4dCanReceiveAsset(session,asset)) throw Error('目标实例不再支持此文件。');
     return {asset,session};
   };
-  return sendAssets([...chosen.paths.keys()],chosen.sessionId,{validate,exactSources:true});
+  return c4dDropImport.show([...chosen.paths.keys()],chosen.sessionId,{validate,exactSources:true,sourceFor});
 }
 
 async function openTeamSettingsFromHeader() {
@@ -8443,6 +8630,7 @@ async function loadAssetCatalog() {
     ]);
     if (workspace) personalWorkspace = workspace;
     team.configured = Boolean(saved?.configured);
+    applyRememberedTeamIdentity(saved);
     if (team.configured) {
       $('#team-url').value = saved.url;
       $('#team-allow-lan').checked = saved.allowLanHttp;
@@ -8666,6 +8854,7 @@ async function showMaterialFavoriteContextMenu(entry,position,stillCurrent,ancho
   const video = isFileMaterialVideo(entry);
   const items = [];
   const actions = new Map();
+  const canRun = () => stillCurrent() && !fileWorkspace.hidden;
   const separator = {separator:true};
   function add(id,label,run) {
     items.push({id,label,disabled:!run});
@@ -8680,6 +8869,16 @@ async function showMaterialFavoriteContextMenu(entry,position,stillCurrent,ancho
   if (path) {
     add('open-with','打开方式…',() => openExplorerFileWith(path));
     add('locate-asset','在素材工作区查看',() => browseFolderAssets({path,selectedPath:path}));
+    if (nativeDragOut && explorerC4dSource(path)) {
+      add('send-to-c4d','发送到 Cinema 4D…',() => sendExplorerFilesToC4d({files:[entry],stillSelected:canRun}));
+      const conversion = explorerC4dProjectMenu(path);
+      if (conversion) {
+        items.push(conversion);
+        for (const {id} of conversion.children) {
+          actions.set(id,() => queueC4dProject(explorerC4dSource(path),id.split(':')[1],canRun));
+        }
+      }
+    }
     items.push(separator);
     add('cut','剪切',() => invoke('local_explorer_clipboard',{action:'cut',path}));
     add('copy','复制',() => invoke('local_explorer_clipboard',{action:'copy',path}));
@@ -8700,7 +8899,6 @@ async function showMaterialFavoriteContextMenu(entry,position,stillCurrent,ancho
     if (entry.shared || entry.local || entry.legacyId)
       add('unfavorite','取消收藏',() => fileMaterialFavorites.changeFavorite(entry,false));
   }
-  const canRun = () => stillCurrent() && !fileWorkspace.hidden;
   if (path && nativeDragOut) items.push(separator,{id:'system-menu',label:'显示系统菜单…'});
   let action;
   do {
@@ -8723,7 +8921,7 @@ async function readExplorerThumbnail({teamAssetId,...args}) {
     }
     const settings = teamThumbnailCacheState()?.data;
     if (settings?.thumbnailCacheShared && fileTeamThumbnailCacheTarget(settings)) {
-      const shared = await invoke('read_preview',{id:teamAssetId,mode:'thumbnail',size:args.size}).catch(() => null);
+      const shared = await invoke('read_preview',{id:teamAssetId,mode:'thumbnail_shared',size:args.size}).catch(() => null);
       if (shared?.url?.startsWith('data:image/')) return shared.url;
     }
   }
@@ -8744,8 +8942,13 @@ async function readExplorerThumbnail({teamAssetId,...args}) {
   if (explorerVideoFormats.has(ext)) {
     const next = explorerVideoThumbnails.then(async () => {
       if (!fileAssetWorkspaceActive || fileWorkspace.hidden) return null;
-      const source = await invoke('local_explorer_video_thumbnail_source',{path:args.path});
-      return source?.url ? captureVideoThumbnail(source.url,args.size,performance.now() + 8_000) : null;
+      const source = await readExplorerPreview('local_explorer_video_thumbnail_source',args);
+      if (!source?.url) return null;
+      const dataUrl = await captureVideoThumbnail(source.url,args.size,performance.now() + 8_000);
+      if (dataUrl && source.cacheKey) {
+        void readExplorerPreview('store_local_explorer_video_thumbnail',{...args,dataUrl,cacheKey:source.cacheKey}).catch(() => {});
+      }
+      return dataUrl;
     });
     explorerVideoThumbnails = next.catch(() => {});
     return next;

@@ -9,7 +9,7 @@ import {seedDemo} from './lib/demo.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const catalog=new Catalog(path.join(root,'data','preview'));seedDemo(catalog);
 const token=crypto.randomBytes(32).toString('hex'),port=Number(process.env.PORT||47820);
-const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp'};
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.woff2':'font/woff2'};
 const json=(res,data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
 const server=http.createServer(async(req,res)=>{
   try{

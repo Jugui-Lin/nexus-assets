@@ -40,6 +40,23 @@ impl UncDirectory {
         self.host.eq_ignore_ascii_case(&other.host)
     }
 
+    pub(super) fn same_share(&self, other: &Self) -> bool {
+        self.same_host(other)
+            && self.components[0].to_lowercase() == other.components[0].to_lowercase()
+    }
+
+    pub(super) fn is_share_root(&self) -> bool {
+        self.components.len() == 1
+    }
+
+    pub(super) fn join_relative(&self, relative: &str) -> Option<Self> {
+        nexus_core::team::relative_path(relative)?;
+        let mut path = self.clone();
+        path.components
+            .extend(relative.split('/').map(str::to_owned));
+        Some(path)
+    }
+
     #[cfg(test)]
     fn relative_to_share(&self) -> (String, String) {
         (

@@ -98,7 +98,7 @@
       <div class="local-explorer-workspace-actions">
         <button type="button" id="workspace-tab-overview-open" class="explorer-icon-button" aria-label="搜索标签页" title="搜索标签页 (Ctrl+Shift+A)" aria-haspopup="dialog" aria-controls="workspace-tab-overview" aria-keyshortcuts="Control+Shift+A" hidden><svg aria-hidden="true"><use href="#i-search"/></svg></button>
         <details id="file-workspace-menu" class="top-tools" hidden>
-          <summary class="explorer-icon-button" id="file-workspace-settings" title="设置与工具" aria-label="设置与工具"><svg aria-hidden="true"><use href="#i-list"/></svg></summary>
+          <summary class="button subtle workspace-personal-settings-trigger" id="file-workspace-settings" title="个人设置" aria-label="个人设置"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>个人设置</span></summary>
         </details>
       </div>
       <div class="nexus-window-controls" data-window-controls role="group" aria-label="窗口操作" hidden></div>
@@ -112,7 +112,7 @@
     <div class="top-actions">
       <button id="workspace-settings" type="button" class="button subtle" data-workspace-team-settings title="团队设置" aria-label="团队设置" aria-haspopup="dialog" aria-controls="team-dialog"><svg aria-hidden="true"><use href="#i-person"/></svg><span id="workspace-badge">团队设置</span></button>
       <details id="top-tools" class="top-tools">
-        <summary class="icon-button" title="设置与工具" aria-label="设置与工具"><svg aria-hidden="true"><use href="#i-settings"/></svg></summary>
+        <summary class="button subtle workspace-personal-settings-trigger" title="个人设置" aria-label="个人设置"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>个人设置</span></summary>
         <div class="top-tools-panel workspace-tools-panel">
           <label class="workspace-settings-search">
             <svg aria-hidden="true"><use href="#i-search"/></svg>
@@ -124,6 +124,7 @@
           <button type="button" class="nav-item" data-file-workspace-command="tab-preferences" aria-haspopup="dialog" aria-controls="workspace-tab-preferences-dialog"><svg aria-hidden="true"><use href="#i-stack"/></svg>标签页设置</button>
           <button id="file-preference-transfer" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="file-preference-transfer-dialog"><svg aria-hidden="true"><use href="#i-settings"/></svg>备份与恢复设置…</button>
           <button id="settings" type="button" class="nav-item"><svg aria-hidden="true"><use href="#i-link"/></svg>DCC 连接中心</button>
+          <button id="team-profile-option" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="team-profile-dialog"><svg aria-hidden="true"><use href="#i-person"/></svg>我的团队资料</button>
           <hr>
           <details class="workspace-tools-section" name="workspace-tools-sections" data-workspace-tools-section="appearance">
             <summary><svg aria-hidden="true"><use href="#i-picture"/></svg>外观<svg class="workspace-tools-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
@@ -140,14 +141,12 @@
             </div>
           </details>
           <details class="workspace-tools-section" name="workspace-tools-sections" data-workspace-tools-section="assets">
-            <summary><svg aria-hidden="true"><use href="#i-grid"/></svg>素材与团队<svg class="workspace-tools-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <summary><svg aria-hidden="true"><use href="#i-grid"/></svg>素材与缓存<svg class="workspace-tools-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
             <div class="workspace-tools-section-actions">
               <button id="asset-type-preferences" type="button" class="nav-item" aria-haspopup="dialog" aria-controls="asset-type-preferences-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-grid"/></svg>资产类型偏好</button>
               <button id="open-asset-duplicate-review" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="asset-duplicate-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-compare"/></svg>按日期检查重复…</button>
-              <button id="thumbnail-settings" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="thumbnail-dialog"><svg aria-hidden="true"><use href="#i-picture"/></svg>缩略图设置</button>
-              <button id="team-folder-settings" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="team-dialog"><svg aria-hidden="true"><use href="#i-link"/></svg>团队文件夹设置</button>
+              <button id="thumbnail-settings" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="thumbnail-dialog"><svg aria-hidden="true"><use href="#i-picture"/></svg>本机缓存设置</button>
               <button id="show-hidden-folders" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="removed-folders-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-folder"/></svg>已移除的文件夹…</button>
-              <button id="team-profile-option" type="button" class="nav-item hidden" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-person"/></svg>我的团队资料</button>
               <button id="open-recycle-bin" type="button" class="nav-item hidden" aria-haspopup="dialog" aria-controls="recycle-bin-dialog" data-asset-workspace-required><svg aria-hidden="true"><use href="#i-trash"/></svg>回收站</button>
             </div>
           </details>
@@ -656,12 +655,14 @@
             <button type="button" class="asset-filter-trigger file-material-icon-tool" data-material-tool="more-filters" popovertarget="file-material-panel-more-filters" aria-label="更多筛选" title="更多筛选"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
           </div>
           <div class="file-material-tools file-material-tools-end" role="group" aria-label="素材操作">
-            <label class="file-material-stack-sequences"><input type="checkbox" data-material-stack-sequences checked><span>堆叠序列帧</span></label>
-            <div class="file-material-subfolder-controls">
-              <label class="file-material-subfolders"><input type="checkbox" data-material-subfolders><span>包含子文件夹</span></label>
-              <select class="file-material-subfolder-depth" data-material-subfolder-depth aria-label="子文件夹层级" hidden>
-                <option value="">全部层级</option><option value="1">一级</option><option value="2">二级</option><option value="3">三级</option>
-              </select>
+            <div class="file-material-scope-controls" role="group" aria-label="素材显示范围">
+              <label class="file-material-stack-sequences"><input type="checkbox" role="switch" data-material-stack-sequences checked><span>堆叠序列帧</span></label>
+              <div class="file-material-subfolder-controls">
+                <label class="file-material-subfolders"><input type="checkbox" role="switch" data-material-subfolders><span>包含子文件夹</span></label>
+                <select class="file-material-subfolder-depth" data-material-subfolder-depth aria-label="子文件夹层级" hidden>
+                  <option value="">全部层级</option><option value="1">一级</option><option value="2">二级</option><option value="3">三级</option>
+                </select>
+              </div>
             </div>
             <span class="file-material-subfolders-status" data-material-subfolders-status role="status" hidden></span>
             <button type="button" class="asset-filter-trigger" data-material-tool="favorites" aria-label="收藏" title="收藏" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span>收藏</span><small data-material-favorite-count></small></button>
@@ -1181,7 +1182,7 @@
     <p id="thumbnail-description" class="modal-description"></p>
     <label class="field-label" for="thumbnail-size">最长边（像素）</label>
     <input id="thumbnail-size" class="text-field" type="number" min="128" max="1024" step="1" value="256" required>
-    <label class="field-label" for="thumbnail-scope">生成范围</label>
+    <label id="thumbnail-scope-label" class="field-label" for="thumbnail-scope">生成范围</label>
     <select id="thumbnail-scope" class="text-field"></select>
     <fieldset id="thumbnail-local-cache" class="smart-import-section" hidden>
       <legend>本机缩略图缓存</legend>
@@ -1201,12 +1202,28 @@
       <p id="thumbnail-cache-limit-status" class="import-note" role="status"></p>
     </fieldset>
     <fieldset id="thumbnail-folder-cache" class="smart-import-section" hidden>
-      <legend>缓存文件夹</legend>
-      <p id="thumbnail-folder-cache-description" class="import-note">所选目录的文件列表和缩略图可在重启后继续使用。「更新索引」会重新读取原目录，包含子文件夹。素材工作区的刷新读取本机缓存。</p>
+      <legend>本机缓存文件夹</legend>
+      <p id="thumbnail-folder-cache-description" class="import-note">所选目录的本机缓存可在重启后继续使用。「更新本机索引」会重新读取原目录及子文件夹。</p>
       <ul id="thumbnail-folder-cache-list" aria-label="已开启缓存的文件夹"></ul>
       <p id="thumbnail-folder-cache-empty" class="import-note" hidden>尚未选择缓存文件夹。</p>
       <button id="thumbnail-folder-cache-add" type="button" class="button subtle">添加文件夹…</button>
       <p id="thumbnail-folder-cache-status" class="import-note" role="status"></p>
+    </fieldset>
+    <fieldset id="personal-team-cache-settings" class="smart-import-section" hidden>
+      <legend>当前团队的本机缓存</legend>
+      <div class="team-thumbnail-cache-caption">
+        <span id="team-thumbnail-cache-local-label">本机缓存</span>
+        <small id="team-thumbnail-cache-local-usage" role="status"></small>
+      </div>
+      <bdi id="team-thumbnail-cache-local-path" dir="ltr"></bdi>
+      <div id="personal-team-cache-override" hidden>
+        <bdi id="personal-team-cache-path" dir="ltr"></bdi>
+        <div class="team-workspace-actions">
+          <button id="personal-team-cache-pick" type="button" class="button subtle">选择本机缓存目录…</button>
+          <button id="personal-team-cache-reset" type="button" class="button subtle hidden">恢复默认</button>
+        </div>
+      </div>
+      <p id="personal-team-cache-status" class="team-dialog-status" role="status"></p>
     </fieldset>
     <div id="thumbnail-progress" class="progress-box hidden" role="status"></div>
     <div class="modal-footer"><button type="button" id="stop-thumbnails" class="button subtle hidden">停止</button><button type="button" id="save-thumbnail-size" class="button subtle">保存尺寸</button><button type="submit" id="generate-thumbnails" class="button primary">批量生成</button></div>
@@ -1465,10 +1482,10 @@
         <p id="c4d-import-max-material-help">此设置适用于 MAX。目标实例缺少 Octane 时会生成标准材质。</p>
         <label class="field-label" for="c4d-import-max-batch-executable">3ds Max Batch 可执行文件</label>
         <div class="c4d-import-path-row">
-          <input id="c4d-import-max-batch-executable" class="text-field" type="text" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="留空自动查找 3dsmaxbatch.exe">
+          <input id="c4d-import-max-batch-executable" class="text-field" type="text" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="留空自动查找 3dsmaxbatch.exe" aria-describedby="c4d-import-max-batch-help">
           <button type="button" class="button subtle" data-c4d-import-picker="max">选择程序…</button>
         </div>
-        <p>直接解析 MAX 时使用「Blender」里的程序路径。</p>
+        <p id="c4d-import-max-batch-help">安装了多个版本时，可选择与已授权的 3ds Max 同目录的 3dsmaxbatch.exe。直接解析 MAX 时使用「Blender」里的程序路径。</p>
       </div>
     </fieldset>
     </section>
@@ -1569,24 +1586,31 @@
     <div class="modal-footer"><button type="button" class="button subtle close-modal">取消</button><button id="team-profile-save" type="submit" class="button primary" disabled>保存</button></div>
   </form>
 </dialog>
-<dialog id="team-dialog" class="modal">
-  <div class="modal-header"><h2>团队设置</h2><button class="icon-button close-modal" title="关闭"><svg><use href="#i-close"/></svg></button></div>
+<dialog id="team-dialog" class="modal" aria-labelledby="team-dialog-title">
+  <div class="modal-header"><h2 id="team-dialog-title">团队设置</h2><button class="icon-button close-modal" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <div class="team-dialog-presence" aria-label="团队同步与在线成员">
       <div id="team-sync-controls" class="team-sync-controls hidden"><span id="team-sync-status" role="status"></span><button id="team-refresh" type="button" class="icon-button" title="立即同步团队" aria-label="立即同步团队"><span aria-hidden="true">↻</span></button></div>
       <div id="online-members" class="online-avatars hidden" role="group" aria-label="在线团队成员"></div>
       <button id="team-asset-messages" class="icon-button hidden" type="button" title="团队消息" aria-label="团队消息" aria-haspopup="dialog" aria-controls="team-asset-messages-dialog"><svg aria-hidden="true"><use href="#i-mail"/></svg><span id="team-asset-message-count" aria-live="polite"></span></button>
   </div>
+  <div id="team-settings-tabs" class="team-settings-tabs" role="tablist" aria-label="团队设置分类">
+    <button id="team-settings-connection-tab" type="button" role="tab" aria-selected="true" aria-controls="team-settings-connection" data-team-settings-page="connection">连接与部署</button>
+    <button id="team-settings-members-tab" type="button" role="tab" aria-selected="false" aria-controls="team-members-settings" data-team-settings-page="members" tabindex="-1" disabled>成员与权限</button>
+    <button id="team-settings-cache-tab" type="button" role="tab" aria-selected="false" aria-controls="team-thumbnail-cache-settings" data-team-settings-page="cache" tabindex="-1" disabled>共享缓存</button>
+  </div>
+  <section id="team-settings-connection" role="tabpanel" aria-labelledby="team-settings-connection-tab">
   <div class="team-workspace-actions">
     <button id="team-open-existing" class="button primary hidden">连接已配置团队</button>
     <button id="team-disconnect" class="button subtle hidden">断开连接</button>
   </div>
+  <p id="team-remembered-help" class="team-storage-help" hidden></p>
   <div class="team-setup-modes" role="group" aria-label="团队入口">
     <button id="team-join-mode" type="button" class="button subtle" aria-pressed="true">加入已有团队</button>
     <button id="team-create-mode" type="button" class="button subtle" aria-pressed="false">创建团队</button>
     <button id="team-nas-mode" type="button" class="button subtle" aria-pressed="false">NAS 团队</button>
   </div>
   <form id="team-connect-form">
-    <p class="modal-description">输入管理员提供的团队地址即可加入。</p>
+    <p class="modal-description">首次加入时输入管理员提供的团队地址。已有成员可使用原访问密钥连接。</p>
     <label class="field-label" for="team-url">团队服务地址</label>
     <input id="team-url" class="text-field" placeholder="https://assets.example.com" required autocomplete="off">
     <label class="field-label" for="team-join-name">成员名称（可选）</label>
@@ -1596,7 +1620,10 @@
       <input id="team-token" class="text-field" type="password" minlength="64" maxlength="64" autocomplete="off" spellcheck="false">
     </details>
     <label class="team-check"><input id="team-allow-lan" type="checkbox">允许受信任私网内使用 HTTP</label>
-    <div class="team-workspace-actions"><button id="team-connect-button" class="button primary">连接团队</button></div>
+    <div class="team-workspace-actions">
+      <button id="team-connect-button" class="button primary">连接团队</button>
+      <button id="team-forget-identity" type="button" class="button subtle" hidden>忘记此电脑的团队身份…</button>
+    </div>
   </form>
   <section id="team-host-setup" class="hidden">
     <form id="team-host-form">
@@ -1647,38 +1674,66 @@
       <div class="team-workspace-actions"><button id="team-publish-save" class="button primary">扫描并发布</button></div>
     </form>
   </section>
-  <section id="team-members-settings" class="team-form hidden" aria-labelledby="team-members-title">
-    <div class="team-library-heading">
-      <h3 id="team-members-title">团队成员</h3>
-      <button id="team-edit-profile" type="button" class="button subtle" aria-haspopup="dialog" aria-controls="team-profile-dialog">编辑我的资料</button>
-    </div>
+  </section>
+  <section id="team-members-settings" class="team-settings-panel hidden" role="tabpanel" aria-labelledby="team-settings-members-tab">
     <p id="team-members-status" class="team-dialog-status" role="status"></p>
     <ul id="team-members-list"></ul>
     <button id="team-members-more" type="button" class="text-button hidden">显示更多成员</button>
   </section>
-  <section id="team-thumbnail-cache-settings" class="team-form team-thumbnail-storage hidden" aria-labelledby="team-thumbnail-storage-title">
-    <h3 id="team-thumbnail-storage-title">团队共享缩略图缓存</h3>
+  <section id="team-thumbnail-cache-settings" class="team-settings-panel team-thumbnail-storage hidden" role="tabpanel" aria-labelledby="team-settings-cache-tab">
     <p id="team-thumbnail-cache-help" class="team-storage-help"></p>
     <div class="team-thumbnail-storage-row">
-      <div class="team-thumbnail-cache-locations">
-        <p id="team-thumbnail-cache-path" dir="ltr" hidden></p>
-        <div class="team-thumbnail-cache-caption">
-          <span id="team-thumbnail-cache-local-label">本机默认缓存</span>
-          <small id="team-thumbnail-cache-local-usage" role="status"></small>
-        </div>
-        <bdi id="team-thumbnail-cache-local-path" dir="ltr"></bdi>
-      </div>
+      <p id="team-thumbnail-cache-path" class="team-thumbnail-cache-locations" dir="ltr" hidden></p>
       <div class="team-library-actions">
-        <button id="team-thumbnail-cache-pick" type="button" class="button subtle">选择文件夹…</button>
-        <button id="team-thumbnail-cache-reset" type="button" class="button subtle hidden">恢复默认</button>
+        <button id="team-thumbnail-cache-pick" type="button" class="button subtle">选择共享目录…</button>
+        <button id="team-thumbnail-cache-reset" type="button" class="button subtle hidden">清除共享设置</button>
         <button id="team-thumbnail-cache-trust" type="button" class="button subtle hidden">允许此共享路径</button>
       </div>
     </div>
+    <div id="team-cache-health" class="team-cache-health" aria-live="polite" hidden>
+      <span id="team-cache-health-badge" class="team-cache-health-badge"></span>
+      <span id="team-cache-health-route"></span>
+    </div>
+    <p id="team-cache-health-last" class="team-storage-help" hidden></p>
     <p id="team-thumbnail-cache-mode" class="team-storage-help"></p>
     <p id="team-thumbnail-cache-status" class="team-dialog-status" role="status"></p>
-    <button id="team-folder-list-cache-settings" type="button" class="text-button" aria-haspopup="dialog" aria-controls="thumbnail-dialog">管理文件列表缓存</button>
+    <section id="team-index-catalog" aria-labelledby="team-index-catalog-title" hidden>
+      <div class="team-index-head">
+        <h3 id="team-index-catalog-title">已缓存目录</h3>
+        <div class="team-library-actions">
+          <button id="team-index-catalog-reload" type="button" class="button subtle">刷新列表</button>
+          <button id="team-folder-index-update" type="button" class="button subtle">更新目录…</button>
+        </div>
+      </div>
+      <div id="team-folder-index-progress" class="team-index-progress" hidden>
+        <p id="team-folder-index-path" dir="ltr"></p>
+        <progress aria-label="索引更新进度"></progress>
+        <div class="team-index-progress-controls">
+          <p id="team-folder-index-counts"></p>
+          <button id="team-folder-index-cancel" type="button" class="button subtle">取消更新</button>
+        </div>
+      </div>
+      <p id="team-folder-index-status" class="team-dialog-status" role="status"></p>
+      <p id="team-index-catalog-status" class="team-storage-help" role="status"></p>
+      <div id="team-index-catalog-table" class="team-index-catalog-table" hidden>
+        <table aria-labelledby="team-index-catalog-title">
+          <thead><tr><th scope="col">文件夹</th><th scope="col">更新时间</th><th scope="col">文件</th><th scope="col">状态</th><th scope="col" aria-label="操作"></th></tr></thead>
+          <tbody id="team-index-catalog-rows"></tbody>
+        </table>
+      </div>
+      <button id="team-index-catalog-more" type="button" class="text-button" hidden>显示更多</button>
+    </section>
   </section>
   <p id="team-dialog-status" class="team-dialog-status" role="status"></p>
+</dialog>
+<dialog id="team-forget-identity-dialog" class="modal compact-dialog" aria-labelledby="team-forget-identity-title" aria-describedby="team-forget-identity-description">
+  <div class="modal-header"><h2 id="team-forget-identity-title">忘记此电脑的团队身份</h2></div>
+  <p id="team-forget-identity-description" class="modal-description">此操作会清除当前 Windows 帐户保存的团队凭据。之后如需继续使用原成员身份，请用原访问密钥连接。</p>
+  <p id="team-forget-identity-status" class="team-dialog-status" role="status" hidden></p>
+  <div class="modal-footer">
+    <button id="team-forget-identity-cancel" type="button" class="button subtle close-modal" autofocus>取消</button>
+    <button id="team-forget-identity-confirm" type="button" class="button subtle danger">忘记身份</button>
+  </div>
 </dialog>
 <dialog id="team-member-role-dialog" class="modal compact-dialog" aria-labelledby="team-member-role-title" aria-describedby="team-member-role-description">
   <form id="team-member-role-form">

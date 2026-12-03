@@ -1,33 +1,4 @@
 :is(#file-workspace, #nexus-workspace-bar) {
-  --bg: #191a1c;
-  --panel: #191a1c;
-  --card: #222325;
-  --line: #35373a;
-  --text: #f1f2f4;
-  --muted: #b7bcc4;
-  --accent: #9bc8ee;
-  --accent-dark: #414346;
-  --explorer-tab-bar: #141516;
-  --explorer-hover: #2d2f32;
-  --explorer-selected-line: #73777d;
-  --explorer-sidebar: #1e1f21;
-  --explorer-input: var(--bg);
-  --explorer-column-bar: #202123;
-  --explorer-meter: #187bc2;
-  --explorer-track: #d5d8dc;
-  --explorer-low: #c34136;
-  --explorer-network: #88bfb7;
-  --explorer-pin: #d9b365;
-  --explorer-folder-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 78' preserveAspectRatio='none'%3E%3Cpath d='M0 10Q0 1 9 1H26C33 1 36 5 40 10Q44 15 50 15H91Q100 15 100 24V70Q100 78 92 78H8Q0 78 0 70Z'/%3E%3C/svg%3E");
-  --explorer-folder-back: linear-gradient(145deg, #fbc761, #d79536 82%);
-  --explorer-folder-front: linear-gradient(155deg, #ffe0a1, #f3b953 86%);
-  color-scheme: dark;
-  color: var(--text);
-  font: 13px/1.4 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  scrollbar-color: #5b5e64 transparent;
-}
-
-:root:not([data-theme]) :is(#file-workspace, #nexus-workspace-bar) {
   --bg: var(--workspace-canvas);
   --panel: var(--bg);
   --card: var(--workspace-chrome);
@@ -38,11 +9,21 @@
   --accent-dark: var(--workspace-selected);
   --explorer-tab-bar: var(--workspace-tab-bar);
   --explorer-hover: var(--workspace-hover);
-  --explorer-selected-line: #737373;
+  --explorer-selected-line: var(--dotin-focus, #737373);
   --explorer-sidebar: var(--workspace-sidebar);
   --explorer-input: var(--workspace-field);
   --explorer-column-bar: var(--workspace-column-bar);
-  scrollbar-color: #626262 transparent;
+  --explorer-meter: var(--dotin-meter, #187bc2);
+  --explorer-track: var(--dotin-track, #d5d8dc);
+  --explorer-low: var(--dotin-danger, #c34136);
+  --explorer-network: var(--dotin-info, #88bfb7);
+  --explorer-pin: var(--dotin-warning, #d9b365);
+  --explorer-folder-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 78' preserveAspectRatio='none'%3E%3Cpath d='M0 10Q0 1 9 1H26C33 1 36 5 40 10Q44 15 50 15H91Q100 15 100 24V70Q100 78 92 78H8Q0 78 0 70Z'/%3E%3C/svg%3E");
+  --explorer-folder-back: linear-gradient(145deg, #fbc761, #d79536 82%);
+  --explorer-folder-front: linear-gradient(155deg, #ffe0a1, #f3b953 86%);
+  color: var(--text);
+  font: 13px/1.4 var(--dotin-font, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif);
+  scrollbar-color: var(--dotin-control-line, #626262) transparent;
 }
 
 #file-workspace {
@@ -273,7 +254,7 @@
 }
 
 #nexus-workspace-bar .local-explorer-asset-switch[aria-pressed="true"] {
-  color: #b0d1ed;
+  color: var(--dotin-focus, #b0d1ed);
   background: transparent;
 }
 
@@ -681,7 +662,7 @@
 
 #file-workspace .local-explorer-sidebar-personal[data-explorer-drop-active] {
   outline-style: dashed;
-  background: #273a4b80;
+  background: var(--dotin-selection-overlay, #273a4b80);
 }
 
 .local-explorer-places-group + .local-explorer-places-group {
@@ -855,7 +836,7 @@
 }
 
 #file-workspace :is(tr, button)[data-explorer-drop-active] {
-  background: #273a4b;
+  background: var(--dotin-selected, #273a4b);
 }
 
 #file-workspace .local-explorer-grid tr[data-explorer-drop-active] .local-explorer-folder-preview {
@@ -938,9 +919,9 @@
   max-inline-size: calc(100% - 24px);
   padding: 6px 11px;
   transform: translateX(-50%);
-  border: 1px solid #57758d;
+  border: 1px solid var(--dotin-focus, #57758d);
   border-radius: 4px;
-  background: #233544;
+  background: var(--dotin-selected, #233544);
   color: var(--text);
   overflow-wrap: anywhere;
   text-align: center;
@@ -970,8 +951,8 @@
   position: fixed;
   z-index: 5;
   box-sizing: border-box;
-  border: 1px solid #69b7f0;
-  background: #288fdf38;
+  border: 1px solid var(--dotin-focus, #69b7f0);
+  background: var(--dotin-selection-overlay, #288fdf38);
   pointer-events: none;
 }
 
@@ -1299,9 +1280,9 @@
   display: grid;
   min-block-size: var(--explorer-drive-tile, 36px);
   place-items: center;
-  border: 1px solid #414952;
+  border: 1px solid var(--dotin-control-line, #414952);
   border-radius: 4px;
-  background: #242b32;
+  background: var(--dotin-control, #242b32);
   color: var(--accent);
 }
 
@@ -1358,10 +1339,10 @@
   padding: 4px;
   overflow: auto;
   overscroll-behavior: contain;
-  border: 1px solid #4c5055;
+  border: 1px solid var(--dotin-control-line, #4c5055);
   border-radius: 5px;
-  background: #222426;
-  box-shadow: 0 7px 25px #0008;
+  background: var(--dotin-chrome, #222426);
+  box-shadow: 0 7px 25px var(--dotin-shadow, #0008);
 }
 
 .local-explorer-context-progress {

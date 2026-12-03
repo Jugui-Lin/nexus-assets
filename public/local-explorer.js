@@ -7,6 +7,7 @@ import {createExplorerDirectorySelections,initExplorerProjectFilters} from './lo
 import {showExplorerPasteConflicts} from './local-explorer-paste.js';
 import {initExplorerFileRecovery} from './local-explorer-file-recovery.js';
 import {explorerPathFormats,formatExplorerPaths} from './local-explorer-path-format.js';
+import {explorerC4dProjectMenu} from './local-explorer-c4d-send.js';
 import {explorerShortcutAction,normalizeExplorerShortcuts} from './local-explorer-shortcuts.js';
 import {distinguishTabLabels} from './workspace-tab-labels.js';
 import {simplifyAssetQuery} from './asset-empty-search.js';
@@ -585,7 +586,7 @@ export function initLocalExplorer({
   onBrowseAssets,onAddToAssets,onOpenAssetDetails,onSelectionChange,onFolderNavigation,onQuickPreview,onDetachTab,onInspectRenderSequence,onCompareExrChannels,
   onExportRenderSequence,onOpenMaterialVideo,onCompareMaterialVideos,materialFavorite,
   canCloseLastTab,
-  lookupAssets,onLoadAssets,onToggleFavorite,assetRating,assetComparison,onAddToCollection,onSendToC4d,
+  lookupAssets,onLoadAssets,onToggleFavorite,assetRating,assetComparison,onAddToCollection,onSendToC4d,onConvertToC4d,
   canMoveIndexedFiles,onMoveIndexedFiles,onProjectDependencies,onCreateFolderShortcut,onInspectCleanup,searchAssets,assetSearchKey,
   projectFiltersEnabled = false,
   detachedWindow = false,deferInitialTab = false,preferences,
@@ -2113,6 +2114,7 @@ export function initLocalExplorer({
           ...(current.materialFilter && {materialFilter:current.materialFilter}),
           ...(current.materialSubfolders && {materialSubfolders:true,
             ...(current.materialSubfolderDepth != null && {materialSubfolderDepth:current.materialSubfolderDepth})}),
+          ...(current.materialFromSharedCache && {materialFromSharedCache:true}),
           ...(current.materialFromTeamIndex && {materialFromTeamIndex:true}),
           ...(prefs.showHidden && {showHidden:true})});
         if (!Array.isArray(listing?.entries)) throw Error('无法选择此目录的项目。');
@@ -2189,7 +2191,7 @@ export function initLocalExplorer({
       if (distance > materialPageDistance) return;
       void navigate(snapshot.directory,{
         index:tab.index,offset,extendMaterial:direction,revealTree:false,
-        materialCacheOnly:Boolean(snapshot.materialFromDisk || snapshot.materialFromTeamIndex),
+        materialCacheOnly:Boolean(snapshot.materialFromSharedCache || snapshot.materialFromDisk || snapshot.materialFromTeamIndex),
       });
     });
   }
@@ -2199,7 +2201,8 @@ export function initLocalExplorer({
     const start = next ? snapshot.offset + snapshot.entries.length : page.offset + page.entries.length;
     if (page.offset !== offset || start !== (next ? page.offset : snapshot.offset) ||
         page.total !== snapshot.total || page.truncated !== snapshot.truncated ||
-        page.materialFromDisk !== snapshot.materialFromDisk || page.materialFromTeamIndex !== snapshot.materialFromTeamIndex ||
+        page.materialFromSharedCache !== snapshot.materialFromSharedCache || page.materialFromDisk !== snapshot.materialFromDisk ||
+        page.materialFromTeamIndex !== snapshot.materialFromTeamIndex ||
         !page.entries.length) throw Error('文件索引已更新，请刷新后继续浏览。');
     const segment = ({offset,previousOffset,nextOffset,entries}) => ({offset,previousOffset,nextOffset,length:entries.length});
     const segments = snapshot.materialPages ?? [segment(snapshot)];
@@ -2393,7 +2396,7 @@ export function initLocalExplorer({
       return;
     }
     const partialLabel = snapshot.materialSubfolders ? '（部分子文件夹内容未显示）' : '（目录条目过多，已部分显示）';
-    const cacheLabel = snapshot.materialFromDisk ? ' · 本机列表缓存'
+    const cacheLabel = snapshot.materialFromSharedCache ? ' · 团队共享列表缓存' : snapshot.materialFromDisk ? ' · 本机列表缓存'
       : snapshot.materialFromTeamIndex ? ' · 已有团队索引' : '';
     const cacheUpdateLabel = snapshot.materialCacheIncomplete ? ' · 本次读取不完整，缓存未更新' : '';
     totalCount.data = (showPage ? displayNumber.format(snapshot.offset + 1) + '–' +
@@ -3273,7 +3276,8 @@ export function initLocalExplorer({
 
   function refresh({afterFileChange = false} = {}) {
     if (!isActive()) return false;
-    if (!afterFileChange && canIncludeSubfolders(tab.snapshot?.directory) && !catalogOnly()) {
+    if (!afterFileChange && (tab.snapshot?.materialFromSharedCache || canIncludeSubfolders(tab.snapshot?.directory)) &&
+        !catalogOnly()) {
       if (!tab.fileAction && !tab.request)
         void navigate(tabPath(tab),{index:tab.index,offset:tab.snapshot.offset,materialCacheOnly:true,revealTree:false});
       return true;
@@ -3881,6 +3885,14 @@ export function initLocalExplorer({
           return performFileAction(() => onAddToCollection(files),directory);
         break;
       }
+      case 'c4d-project:direct':
+      case 'c4d-project:application': {
+        if (!onConvertToC4d || !entry || entry.isDirectory || tab.selection.size !== 1) break;
+        const item = tab;
+        const revision = item.selectionRevision;
+        const stillSelected = () => item === tab && current === item.snapshot && isActive() && item.selectionRevision === revision;
+        return performFileAction(() => onConvertToC4d(entry,action.split(':')[1],stillSelected),entry.path);
+      }
       case 'send-to-c4d':
       case 'move-indexed-files': {
         if (!directory) break;
@@ -4061,6 +4073,8 @@ export function initLocalExplorer({
         if (ratingItem) tools.push(ratingItem);
         if (file && onAddToCollection) tools.push(row('add-to-collection','加入合集…'));
         if (file && onSendToC4d) tools.push(row('send-to-c4d','发送到 Cinema 4D…'));
+        const conversion = file && onConvertToC4d && explorerC4dProjectMenu(path);
+        if (conversion) tools.push(conversion);
         if (file && onMoveIndexedFiles && canMoveIndexedFiles?.([entry]))
           tools.push(row('move-indexed-files','移动原件并保留资产记录…'));
         if (file && onProjectDependencies && /\.gltf$/i.test(path)) tools.push(row('project-dependencies','检查与替换 glTF 依赖…'));

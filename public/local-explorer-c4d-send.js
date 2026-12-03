@@ -1,3 +1,14 @@
+export function explorerC4dProjectMenu(path) {
+  if (/\.max$/i.test(path)) return {id:'c4d-project',label:'转换并保存为 C4D',children:[
+    {id:'c4d-project:direct',label:'直接解析 MAX…'},
+    {id:'c4d-project:application',label:'调用 3ds Max Batch…'},
+  ]};
+  if (/\.blend$/i.test(path)) return {id:'c4d-project',label:'转换并保存为 C4D',children:[
+    {id:'c4d-project:application',label:'调用 Blender…'},
+  ]};
+  return null;
+}
+
 export function initExplorerC4dSend(dialog, {openMaxPreferences} = {}) {
   const form = dialog.querySelector('form');
   const target = form.querySelector('select');

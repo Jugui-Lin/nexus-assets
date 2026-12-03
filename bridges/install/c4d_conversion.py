@@ -22,6 +22,9 @@ _MAX_SAFE_VERIFIED = b"NEXUS_MAX_SAFE_SCENE_VERIFIED"
 _MAX_FINISH_MARKER = b"NEXUS_MAX_STAGE finish"
 _MAX_MISSING = re.compile(rb"NEXUS_MAX_MISSING (\d{1,9}) (\d{1,9}) (\d{1,9})\b")
 _MAX_LOG_ERRORS = re.compile(rb"(?m)^\d{4}/\d{2}/\d{2} [\d:]+ (?:ERR|FTL): [^\r\n]+")
+_MAX_LICENSE_EXIT_CODES = {-8, 0xFFFFFFF8}
+_MAX_LICENSE_EXIT_LOG = re.compile(rb"(?m)^(?:\d{1,2}/\d{1,2}/\d{4} [^;\r\n]+;[ \t]*)?"
+                                   rb"3ds Max Exit Code = (?:-8|4294967288)[ \t]*\r?$")
 _MAX_LOG_VALIDATION_BYTES = 1024 * 1024
 _FBX_TEXTURE_EXTENSIONS = frozenset({
     ".bmp", ".dds", ".exr", ".gif", ".hdr", ".jpeg", ".jpg", ".png", ".psd", ".tga", ".tif", ".tiff", ".webp",
@@ -463,6 +466,7 @@ def _command(ext, executable, source, directory):
     script = directory / "export-scene.ms"
     script.write_text(_MAX_EXPORT, encoding="ascii")
     return [str(executable), str(script), "-safescene", "ON", "-dm", "on",
+            "-v", "5",  # Batch prints the child 3ds Max exit code at debug verbosity.
             "-listenerlog", str(directory / "listener.log"), "-log", str(directory / "max.log")]
 
 
@@ -529,18 +533,24 @@ def _max_export_with_blocked_scripts(returncode, output, logs):
     return bool(errors and all(map(_blocked_scene_error, errors)) and _complete_binary_fbx(output))
 
 
-def _max_failure(logs, reason):
+def _max_failure(logs, reason, executable, *, returncode=None):
     if _MAX_SAFE_MARKER in logs:
         return _MAX_SAFETY_ERROR
-    stage = next((label for marker, label in reversed(_MAX_STAGE_NAMES) if marker in logs), "启动 3ds Max Batch")
+    authorization = ("请使用同一 Windows 账号打开对应版本的 3ds Max 并确认 Autodesk 授权，"
+                     "然后在 Cinema 4D 导入选项的「3ds Max 转换设置」选择同目录下的 3dsmaxbatch.exe 后重试。")
+    if returncode in _MAX_LICENSE_EXIT_CODES or _MAX_LICENSE_EXIT_LOG.search(logs):
+        return f"3ds Max Batch 未能取得许可证（错误 -8）。调用程序 {executable}。{authorization}"
+    stage = next((label for marker, label in reversed(_MAX_STAGE_NAMES) if marker in logs), None)
+    if stage is None:
+        return f"3ds Max Batch 启动阶段{reason}。调用程序 {executable}。如果出现 Autodesk 许可证窗口，{authorization}"
     missing = _missing_max_resources(logs)
     return f"3ds Max Batch 在「{stage}」阶段{reason}" + (f"，缺少{missing}" if missing else "")
 
 
-def _save_max_failure(directory, source, started, timeout, logs, message):
+def _save_max_failure(directory, source, executable, started, timeout, logs, message):
     try:
         summary = directory / "failure.log"
-        details = (f"Source: {source.name}\nElapsed seconds: {time.monotonic() - started:.1f}\n"
+        details = (f"Source: {source.name}\nBatch executable: {executable}\nElapsed seconds: {time.monotonic() - started:.1f}\n"
                    f"Budget seconds: {timeout}\n{message}\n\n")
         summary.write_bytes(details.encode("utf-8") + logs)
         os.replace(summary, directory.parent / "max-batch-last-failure.log")
@@ -1231,8 +1241,8 @@ def convert(path, cache_root, executable_path=None, cancel=None):
             valid = _max_export_with_blocked_scripts(returncode, output, logs)
         if _MAX_SAFE_MARKER in logs or not valid:
             if ext == ".max":
-                message = _max_failure(logs, f"未生成有效 FBX（退出代码 {returncode}）")
-                _save_max_failure(directory, source, started, timeout, logs, message)
+                message = _max_failure(logs, f"未生成有效 FBX（退出代码 {returncode}）", executable, returncode=returncode)
+                _save_max_failure(directory, source, executable, started, timeout, logs, message)
                 raise RuntimeError(message)
             raise RuntimeError(f"{label} 未生成有效 FBX（退出代码 {returncode}），请检查源文件、外部资源和导出组件")
         succeeded = True
@@ -1242,8 +1252,8 @@ def convert(path, cache_root, executable_path=None, cancel=None):
     except subprocess.TimeoutExpired as error:
         if ext == ".max":
             logs = _max_log_tail(directory)
-            message = _max_failure(logs, f"超时（{int(error.timeout)} 秒）")
-            _save_max_failure(directory, source, started, timeout, logs, message)
+            message = _max_failure(logs, f"超时（{int(error.timeout)} 秒）", executable)
+            _save_max_failure(directory, source, executable, started, timeout, logs, message)
             raise RuntimeError(message) from error
         raise RuntimeError(f"{label} 转换超时，请检查场景大小、缺失资源或许可状态") from error
     except OSError as error:

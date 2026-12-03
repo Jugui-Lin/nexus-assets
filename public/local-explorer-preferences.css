@@ -147,7 +147,7 @@ dialog.modal.local-explorer-new-dialog {
 
 .local-explorer-new-error {
   margin: 6px 0;
-  color: #ffb5a7;
+  color: var(--dotin-danger, #ffb5a7);
   overflow-wrap: anywhere;
 }
 
@@ -196,7 +196,7 @@ dialog.modal#file-workspace-preferences-dialog[open] {
   min-block-size: 32px;
   padding-inline: 12px;
   border-block-end: 2px solid transparent;
-  color: #bec3ca;
+  color: var(--workspace-muted, #bec3ca);
 }
 
 .folder-preferences-tabs button[aria-selected="true"] {
@@ -273,7 +273,7 @@ dialog.modal#file-workspace-preferences-dialog[open] {
 
 .folder-preferences-paths p {
   margin: 3px 0 0;
-  color: #bec3ca;
+  color: var(--workspace-muted, #bec3ca);
   font-size: 11px;
 }
 

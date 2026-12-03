@@ -7,6 +7,7 @@ const aliases = {
   'file-workspace-quick-preview': 'Space 空格 快看',
   'folder-system-integration': '默认文件管理器 资源管理器 接管 恢复 打开文件夹',
   'settings': '插件 桥接 Blender Cinema 4D C4D Maya Houdini Max',
+  'thumbnail-settings': '缩略图设置 缩略图缓存 容量上限 文件列表缓存 本机索引',
   'cloud-mounts': 'SMB WebDAV rclone 挂载 网络位置',
   'show-hidden-folders': '恢复 找回 隐藏 恢复文件夹',
 };

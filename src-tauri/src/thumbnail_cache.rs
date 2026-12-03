@@ -295,7 +295,34 @@ pub fn read_indexed(asset: &Asset, dir: &Path, size: u32) -> Result<Option<(Stri
     Ok((!record.is_empty()).then(|| (mime.into(), record)))
 }
 
-pub fn store_indexed(asset: &Asset, dir: &Path, size: u32, mime: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn store_indexed(
+    asset: &Asset,
+    dir: &Path,
+    size: u32,
+    mime: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    write_indexed(asset, dir, size, mime, bytes, true)
+}
+
+pub fn store_indexed_if_missing(
+    asset: &Asset,
+    dir: &Path,
+    size: u32,
+    mime: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    write_indexed(asset, dir, size, mime, bytes, false)
+}
+
+fn write_indexed(
+    asset: &Asset,
+    dir: &Path,
+    size: u32,
+    mime: &str,
+    bytes: &[u8],
+    replace: bool,
+) -> Result<(), String> {
     let tag = match mime {
         "image/png" => 1,
         "image/webp" => 2,
@@ -306,8 +333,8 @@ pub fn store_indexed(asset: &Asset, dir: &Path, size: u32, mime: &str, bytes: &[
     let mut record = Vec::with_capacity(bytes.len() + 1);
     record.extend_from_slice(bytes);
     record.push(tag);
-    if read_cached(&indexed, dir)?.as_deref() != Some(record.as_slice()) {
-        write_cache(&indexed, dir, &record, true)?;
+    if !replace || read_cached(&indexed, dir)?.as_deref() != Some(record.as_slice()) {
+        write_cache(&indexed, dir, &record, replace)?;
     }
     Ok(())
 }
@@ -588,12 +615,24 @@ pub fn read_or_generate_transient(
     dir: Option<&Path>,
     size: u32,
 ) -> Result<Option<(String, Vec<u8>)>, String> {
+    read_or_generate_transient_observed(asset, dir, size, || {})
+}
+
+pub fn read_or_generate_transient_observed(
+    asset: &Asset,
+    dir: Option<&Path>,
+    size: u32,
+    on_cache_hit: impl FnOnce(),
+) -> Result<Option<(String, Vec<u8>)>, String> {
     let size = normalized_size(size);
     let Some(selected) = source(asset, size)? else {
         return Ok(None);
     };
     let bytes = match dir.and_then(|dir| read_cached(&selected, dir).ok().flatten()) {
-        Some(bytes) => Some(bytes),
+        Some(bytes) => {
+            on_cache_hit();
+            Some(bytes)
+        }
         None => generate_source(asset, &selected, size)?,
     };
     Ok(bytes.map(|bytes| (selected.format.mime().into(), bytes)))
@@ -605,11 +644,21 @@ pub fn read_or_generate_preferring(
     size: u32,
     preferred_directory: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<Option<(String, Vec<u8>)>, String> {
+    read_or_generate_preferring_observed(asset, dir, size, preferred_directory, || {})
+}
+
+pub fn read_or_generate_preferring_observed(
+    asset: &Asset,
+    dir: &Path,
+    size: u32,
+    preferred_directory: impl FnOnce() -> Option<PathBuf>,
+    on_cache_hit: impl FnOnce(),
+) -> Result<Option<(String, Vec<u8>)>, String> {
     let size = normalized_size(size);
     let Some(selected) = source(asset, size)? else {
         return Ok(None);
     };
-    read_or_generate_source(asset, &selected, dir, size, preferred_directory)
+    read_or_generate_source(asset, &selected, dir, size, preferred_directory, on_cache_hit)
 }
 
 pub fn read_or_generate_sidecar(
@@ -627,7 +676,7 @@ pub fn read_or_generate_sidecar(
     }) else {
         return Ok(None);
     };
-    read_or_generate_source(asset, &selected, dir, size, preferred_directory)
+    read_or_generate_source(asset, &selected, dir, size, preferred_directory, || {})
 }
 
 fn read_or_generate_source(
@@ -636,8 +685,10 @@ fn read_or_generate_source(
     dir: &Path,
     size: u32,
     preferred_directory: impl FnOnce() -> Option<PathBuf>,
+    on_cache_hit: impl FnOnce(),
 ) -> Result<Option<(String, Vec<u8>)>, String> {
     if let Ok(Some(bytes)) = read_cached(selected, dir) {
+        on_cache_hit();
         return Ok(Some((selected.format.mime().into(), bytes)));
     }
     let Some(bytes) = generate_source(asset, selected, size)? else {

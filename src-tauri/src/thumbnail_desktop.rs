@@ -1,6 +1,9 @@
 use crate::{
     asset_cover, lock_db, team_covers,
-    team_desktop::{Desktop, IndexedTeamPreview},
+    team_desktop::{
+        cache_health::{CacheReadKind, CacheReadReporter, CacheReadSource, LOCAL_TEAM_THUMBNAILS, SHARED_THUMBNAILS},
+        Desktop, IndexedTeamPreview,
+    },
     workspace_data::workspace_data_directory,
     AppState,
 };
@@ -22,10 +25,10 @@ mod file_icon;
 
 const MAX_BATCH: usize = 64;
 const MAX_RENDERED_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+const WEBP_PREFIX: &str = "data:image/webp;base64,";
 const MAX_ORIGINAL_IMAGE_BYTES: u64 = 24 * 1024 * 1024;
 const MAX_ORIGINAL_IMAGE_PIXELS: u64 = 40 * 1024 * 1024;
 const MAX_ORIGINAL_IMAGE_EDGE: u32 = 16_384;
-const TEAM_LOCAL_CACHE_DIRECTORY: &str = "team-thumbnail-cache";
 static IMAGE_PREVIEWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 pub(super) async fn image_slot() -> Result<tokio::sync::SemaphorePermit<'static>, String> {
@@ -42,6 +45,7 @@ pub(super) fn checked_size(size: Option<u32>) -> Result<u32, String> {
 
 #[tauri::command]
 pub(super) async fn local_explorer_thumbnail(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
@@ -49,6 +53,7 @@ pub(super) async fn local_explorer_thumbnail(
     cache_folder: Option<String>,
 ) -> Result<Option<String>, String> {
     explorer::read(
+        app,
         state.inner().clone(),
         path,
         checked_size(Some(size))?,
@@ -60,6 +65,7 @@ pub(super) async fn local_explorer_thumbnail(
 
 #[tauri::command]
 pub(super) async fn local_explorer_mesh_thumbnail_data(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
@@ -67,6 +73,7 @@ pub(super) async fn local_explorer_mesh_thumbnail_data(
     cache_folder: Option<String>,
 ) -> Result<Option<Value>, String> {
     explorer::read_mesh(
+        app,
         state.root.clone(),
         path,
         checked_size(Some(size))?,
@@ -78,6 +85,7 @@ pub(super) async fn local_explorer_mesh_thumbnail_data(
 
 #[tauri::command]
 pub(super) async fn store_local_explorer_mesh_thumbnail(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
@@ -86,30 +94,77 @@ pub(super) async fn store_local_explorer_mesh_thumbnail(
     persist: Option<bool>,
     cache_folder: Option<String>,
 ) -> Result<(), String> {
-    if persist == Some(false) {
-        return Ok(());
-    }
-    const WEBP_PREFIX: &str = "data:image/webp;base64,";
-    if data_url.len() > WEBP_PREFIX.len() + MAX_RENDERED_IMAGE_BYTES.div_ceil(3) * 4 {
-        return Err("缩略图数据超过大小限制".into());
-    }
-    if !data_url.starts_with(WEBP_PREFIX) {
-        return Err("缩略图格式无效".into());
-    }
-    explorer::store_mesh(
+    store_explorer_thumbnail(
+        app,
         state.root.clone(),
-        path,
-        checked_size(Some(size))?,
-        cache_key,
-        data_url,
-        WEBP_PREFIX.len(),
-        cache_folder,
+        explorer::RenderedFrame {
+            path,
+            size,
+            key: cache_key,
+            data_url,
+            persist: persist.unwrap_or(true),
+            cache_folder,
+            video: false,
+        },
     )
     .await
 }
 
 #[tauri::command]
+pub(super) async fn store_local_explorer_video_thumbnail(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+    size: u32,
+    cache_key: String,
+    data_url: String,
+    persist: Option<bool>,
+    cache_folder: Option<String>,
+) -> Result<(), String> {
+    store_explorer_thumbnail(
+        app,
+        state.root.clone(),
+        explorer::RenderedFrame {
+            path,
+            size,
+            key: cache_key,
+            data_url,
+            persist: persist.unwrap_or(true),
+            cache_folder,
+            video: true,
+        },
+    )
+    .await
+}
+
+async fn store_explorer_thumbnail(
+    app: tauri::AppHandle,
+    root: PathBuf,
+    mut frame: explorer::RenderedFrame,
+) -> Result<(), String> {
+    if frame.data_url.len() > WEBP_PREFIX.len() + MAX_RENDERED_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Err("缩略图数据超过大小限制".into());
+    }
+    if !frame.data_url.starts_with(WEBP_PREFIX) {
+        return Err("缩略图格式无效".into());
+    }
+    frame.size = checked_size(Some(frame.size))?;
+    explorer::store_rendered(app, root, frame).await
+}
+
+pub(super) fn explorer_video_cache_key(
+    desktop: &Desktop,
+    requested: &Path,
+    resolved: &Path,
+    size: u32,
+    persist: bool,
+) -> Option<String> {
+    explorer::video_cache_key(desktop, requested, resolved, size, persist)
+}
+
+#[tauri::command]
 pub(super) async fn render_sequence_frame_preview(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
@@ -117,6 +172,7 @@ pub(super) async fn render_sequence_frame_preview(
     cache_folder: Option<String>,
 ) -> Result<Option<String>, String> {
     explorer::read_render_frame(
+        app,
         state.inner().clone(),
         path,
         checked_size(Some(size))?,
@@ -128,6 +184,7 @@ pub(super) async fn render_sequence_frame_preview(
 
 #[tauri::command]
 pub(super) async fn local_explorer_folder_thumbnail(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
     size: u32,
@@ -135,6 +192,7 @@ pub(super) async fn local_explorer_folder_thumbnail(
     cache_folder: Option<String>,
 ) -> Result<Option<String>, String> {
     explorer::read_folder(
+        app,
         state.inner().clone(),
         path,
         checked_size(Some(size))?,
@@ -170,6 +228,7 @@ struct TeamThumbnailCache {
     unified_root_configured: bool,
     namespace: String,
     relative_path: String,
+    cache_reads: Option<CacheReadReporter>,
 }
 
 impl TeamThumbnailCache {
@@ -260,7 +319,7 @@ fn team_shared_cache_directory(
     namespace: &str,
     create: bool,
 ) -> Result<Option<PathBuf>, String> {
-    workspace_data_directory(root, &[".nexus", "thumbnail-cache", namespace], create)
+    workspace_data_directory(root, &[".nexus", SHARED_THUMBNAILS, namespace], create)
 }
 
 fn local_team_cache_directory(
@@ -268,7 +327,7 @@ fn local_team_cache_directory(
     namespace: &str,
     create: bool,
 ) -> Result<Option<PathBuf>, String> {
-    workspace_data_directory(root, &[TEAM_LOCAL_CACHE_DIRECTORY, namespace], create)
+    workspace_data_directory(root, &[LOCAL_TEAM_THUMBNAILS, namespace], create)
 }
 
 #[derive(Debug, Serialize)]
@@ -283,7 +342,7 @@ pub(super) fn local_team_cache_usage(
     namespaces: &HashSet<String>,
 ) -> TeamThumbnailCacheUsage {
     let mut usage = TeamThumbnailCacheUsage {
-        path: nexus_core::clean_path(&root.join(TEAM_LOCAL_CACHE_DIRECTORY)),
+        path: nexus_core::clean_path(&root.join(LOCAL_TEAM_THUMBNAILS)),
         bytes: 0,
         complete: true,
     };
@@ -325,15 +384,33 @@ fn read_team_indexed_thumbnail(
     size: u32,
 ) -> Option<(String, Vec<u8>)> {
     let asset = &preview.asset;
-    if let Ok(Some(image)) = read_thumbnail_index(asset, local_root, size) {
-        return Some(image);
-    }
-    if let Ok(Some(directory)) = local_team_cache_directory(local_root, &preview.namespace, false) {
-        if let Ok(Some(image)) =
+    let local = read_thumbnail_index(asset, local_root, size)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            let directory =
+                local_team_cache_directory(local_root, &preview.namespace, false).ok()??;
             thumbnail_cache::read_team_original_from_index(asset, &directory, size)
-        {
-            return Some(image);
+                .ok()
+                .flatten()
+        });
+    if let Some((mime, bytes)) = local {
+        if let Some(reporter) = &preview.cache_reads {
+            reporter.record(CacheReadKind::CatalogThumbnail, CacheReadSource::Local);
         }
+        if let Some(root) = preview.thumbnail_cache_root.as_ref() {
+            if let Ok(Some(directory)) = team_shared_cache_directory(root, &preview.namespace, true)
+            {
+                if let Ok(Some(index)) =
+                    workspace_data_directory(&directory, &["indexed-thumbnails"], true)
+                {
+                    let _ = thumbnail_cache::store_indexed_if_missing(
+                        asset, &index, size, &mime, &bytes,
+                    );
+                }
+            }
+        }
+        return Some((mime, bytes));
     }
 
     let root = preview.thumbnail_cache_root.as_ref()?;
@@ -346,6 +423,9 @@ fn read_team_indexed_thumbnail(
                 .ok()
                 .flatten()
         })?;
+    if let Some(reporter) = &preview.cache_reads {
+        reporter.record(CacheReadKind::CatalogThumbnail, CacheReadSource::Shared);
+    }
     store_thumbnail_index(asset, local_root, size, &mime, &bytes);
     Some((mime, bytes))
 }
@@ -424,6 +504,7 @@ impl PreviewSource {
                         unified_root_configured: source.unified_thumbnail_cache_configured,
                         namespace,
                         relative_path: source.relative_path,
+                        cache_reads: source.cache_reads,
                     }
                 }
                 Err(_) => TeamThumbnailCache {
@@ -432,6 +513,7 @@ impl PreviewSource {
                     unified_root_configured: source.unified_thumbnail_cache_configured,
                     namespace: team_covers::library_namespace(&source.team_id, &asset.library_id),
                     relative_path: source.relative_path,
+                    cache_reads: source.cache_reads,
                 },
             };
             Ok(Self {
@@ -513,24 +595,32 @@ impl PreviewSource {
         }
     }
 
-    fn cached_thumbnail(&self, directory: &Path, size: u32) -> Option<(String, Vec<u8>)> {
+    fn cached_thumbnail(&self, directory: &Path, size: u32, source: CacheReadSource) -> Option<(String, Vec<u8>)> {
         let image = thumbnail_cache::read_with_video_fallback(&self.asset, directory, size)
             .ok()
             .flatten()?;
         self.cache_indexed_thumbnail(image.size, &image.mime, &image.bytes);
+        self.record_cache_read(source);
         Some((image.mime, image.bytes))
+    }
+
+    fn record_cache_read(&self, source: CacheReadSource) {
+        if let Some(reporter) = self.team.as_ref().and_then(|team| team.cache_reads.as_ref()) {
+            reporter.record(CacheReadKind::CatalogThumbnail, source);
+        }
     }
 
     fn cached_shared_thumbnail(&self, size: u32) -> Option<(String, Vec<u8>)> {
         let team = self.team.as_ref()?;
+        let source = if team.shared_root.is_some() { CacheReadSource::Shared } else { CacheReadSource::Legacy };
         self.shared_directory(false)
             .ok()
             .flatten()
-            .and_then(|directory| self.cached_thumbnail(&directory, size))
+            .and_then(|directory| self.cached_thumbnail(&directory, size, source))
             .or_else(|| {
                 team.shared_root.as_ref()?;
                 let legacy = team.legacy_directory(false).ok()??;
-                self.cached_thumbnail(&legacy, size)
+                self.cached_thumbnail(&legacy, size, CacheReadSource::Legacy)
             })
     }
 
@@ -539,7 +629,7 @@ impl PreviewSource {
             return Ok(Some(image));
         }
         if let Some(directory) = self.local_directory(false).ok().flatten() {
-            if let Some(image) = self.cached_thumbnail(&directory, size) {
+            if let Some(image) = self.cached_thumbnail(&directory, size, CacheReadSource::Local) {
                 return Ok(Some(image));
             }
         }
@@ -560,7 +650,7 @@ impl PreviewSource {
     pub(super) fn thumbnail(&self, size: u32) -> Result<Option<(String, Vec<u8>)>, String> {
         if matches!(self.asset.ext.as_str(), "max" | "ies") {
             if let Some(path) = self.local_directory(false).ok().flatten() {
-                if let Some(image) = self.cached_thumbnail(&path, size) {
+                if let Some(image) = self.cached_thumbnail(&path, size, CacheReadSource::Local) {
                     return Ok(Some(image));
                 }
             }
@@ -570,14 +660,13 @@ impl PreviewSource {
         }
         let local = self.write_directory(false)?;
         if self.asset.kind == "video" {
-            if let Some(image) = self.cached_thumbnail(&local, size) {
+            if let Some(image) = self.cached_thumbnail(&local, size, CacheReadSource::Local) {
                 return Ok(Some(image));
             }
         }
-        let image =
-            thumbnail_cache::read_or_generate_preferring(&self.asset, &local, size, || {
-                self.preferred_browse_cache()
-            })?;
+        let image = thumbnail_cache::read_or_generate_preferring_observed(
+            &self.asset, &local, size, || self.preferred_browse_cache(), || self.record_cache_read(CacheReadSource::Local),
+        )?;
         if let Some((mime, bytes)) = &image {
             self.cache_indexed_thumbnail(size, mime, bytes);
         }
@@ -867,6 +956,7 @@ mod tests {
                 unified_root_configured: false,
                 namespace: "fixture-library".into(),
                 relative_path: path.file_name().unwrap().to_string_lossy().into_owned(),
+                cache_reads: None,
             }),
         }
     }
@@ -1157,6 +1247,7 @@ mod tests {
             .unwrap()
             .as_millis() as u64;
         writer.asset.modified = json!(modified);
+        let cached_before_configuration = writer.thumbnail(192).unwrap();
         let team = writer.team.as_mut().unwrap();
         team.shared_root = Some(shared.clone());
         team.relative_path = "nested/texture.png".into();
@@ -1168,8 +1259,20 @@ mod tests {
             asset: writer.asset.clone(),
             namespace: "fixture-library".into(),
             thumbnail_cache_root: Some(shared),
+            cache_reads: None,
         };
         indexed.asset.path = "nested/texture.png".into();
+        assert!(read_thumbnail_index(&indexed.asset, &directory, 192)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            read_team_indexed_thumbnail(&indexed, &writer.data_dir, 192),
+            cached_before_configuration
+        );
+        assert_eq!(
+            read_team_indexed_thumbnail(&indexed, &viewer, 192),
+            cached_before_configuration
+        );
         assert_eq!(
             read_thumbnail_index(&indexed.asset, &directory, 256).unwrap(),
             thumbnail

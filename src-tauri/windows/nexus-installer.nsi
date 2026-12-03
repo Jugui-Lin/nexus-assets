@@ -503,7 +503,7 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   IntOp $5 $5 / 96
   IntOp $6 $6 / 96
   IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(nexusDeleteLocalData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
@@ -535,6 +535,8 @@ LangString choowHowToInstall 0 ""
 {{/each}}
 LangString nexusFolderRestoreFailed ${LANG_SIMPCHINESE} "无法恢复原来的文件夹打开方式。请在 Nexus 的「默认文件管理器」设置中恢复后重试卸载。"
 LangString nexusFolderRestoreFailed ${LANG_ENGLISH} "The previous folder handler could not be restored. Restore it in the Default File Manager settings in Nexus and try uninstalling again."
+LangString nexusDeleteLocalData ${LANG_SIMPCHINESE} "删除本地数据（保留 Windows 已记住的团队身份）"
+LangString nexusDeleteLocalData ${LANG_ENGLISH} "Remove local data (keep Windows-saved team identity)"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode

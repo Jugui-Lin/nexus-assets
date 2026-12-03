@@ -267,6 +267,7 @@ class ConversionTests(TestCase):
             directory = Path(directory)
             command = CONVERSION._command(".max", "3dsmaxbatch", "input.max", directory)
             self.assertEqual(command[2:6], ["-safescene", "ON", "-dm", "on"])
+            self.assertEqual(command[command.index("-v") + 1], "5")
             script = (directory / "export-scene.ms").read_text()
             guard, load = script.split("loadMaxFile", maxsplit=1)
             for name in ("IsSafeSceneScriptExecutionEnabled", "#Python", "#DotNet",
@@ -313,7 +314,38 @@ class ConversionTests(TestCase):
 
     def test_max_batch_reports_failed_safety_check_even_on_timeout(self):
         logs = b"NEXUS_MAX_STAGE security\r\nNEXUS_MAX_SAFE_SCENE_REQUIRED"
-        self.assertEqual(CONVERSION._max_failure(logs, "超时"), CONVERSION._MAX_SAFETY_ERROR)
+        self.assertEqual(CONVERSION._max_failure(logs, "超时", "3dsmaxbatch"), CONVERSION._MAX_SAFETY_ERROR)
+
+    def test_max_batch_reports_license_error_and_records_selected_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "fixture.max"
+            source.write_bytes(b"fixture")
+            executable = root / "3ds Max 2026" / "3dsmaxbatch.exe"
+            cache = root / "cache"
+            child_exit = b"6/12/2026 15:46:30 PM; 3ds Max Exit Code = -8\r\n"
+
+            for returncode, console in ((-8, b""), (4294967288, b""), (-120, child_exit)):
+                with self.subTest(returncode=returncode):
+                    def stopped(_command, _directory, _environment, log, _cancel, *, timeout):
+                        log.write(console)
+                        return returncode
+
+                    with patch.object(CONVERSION, "_find_executable", return_value=executable), \
+                         patch.object(CONVERSION, "_run_converter", side_effect=stopped):
+                        with self.assertRaisesRegex(RuntimeError, "未能取得许可证.*3ds Max 2026.*同一 Windows 账号"):
+                            CONVERSION.convert(source, cache)
+                    summary = (cache / "max-batch-last-failure.log").read_text(encoding="utf-8")
+                    self.assertIn(f"Batch executable: {executable}", summary)
+                    self.assertEqual(len(list(cache.iterdir())), 1)
+
+    def test_max_batch_startup_timeout_only_suggests_checking_for_a_license_prompt(self):
+        logs = b"6/12/2026 15:46:30 PM; 3ds Max Exit Code = -80\r\n"
+        message = CONVERSION._max_failure(logs, "超时（180 秒）", "3dsmaxbatch.exe")
+        self.assertIn("启动阶段超时", message)
+        self.assertIn("3dsmaxbatch.exe", message)
+        self.assertIn("如果出现 Autodesk 许可证窗口", message)
+        self.assertNotIn("未能取得许可证", message)
 
     def test_successful_max_export_carries_a_missing_resource_warning(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -46,7 +46,7 @@ const statusMessages = {
 };
 
 export function initC4dDropImport({asset, assets, session, isUsable, supports, canUseSmartImport, scope, defaultRenderer,
-  readMaxMaterialRenderer, openMaxPreferences, queue, notify, showJobs, showConnections, openWeb}) {
+  readMaxMaterialRenderer, openMaxPreferences, fileKey, queue, notify, showJobs, showConnections, openWeb}) {
   const get = id => document.getElementById(id);
   const dialog = get('c4d-drop-dialog');
   const form = get('c4d-drop-form');
@@ -89,7 +89,7 @@ export function initC4dDropImport({asset, assets, session, isUsable, supports, c
   }
 
   function renderFields() {
-    const selected = picks().map(id => asset(id));
+    const selected = picks().map(draft.sourceFor);
     const scene = selected.some(isC4dSceneAsset);
     const target = session(draft.sessionId);
     const restrictedSmart = draft.restricted && selected.some(source => canUseSmartImport(target, source));
@@ -157,17 +157,17 @@ export function initC4dDropImport({asset, assets, session, isUsable, supports, c
     } catch {}
   }
 
-  function show(ids, sessionId, {validate,exactSources = false} = {}) {
+  function show(ids, sessionId, {validate,exactSources = false,sourceFor = asset} = {}) {
     if (dialog.open || busy) return;
     const target = session(sessionId);
     if (!target || target.dcc !== 'c4d') throw Error('目标 Cinema 4D 已离线');
-    const list = ids.map(asset).filter(Boolean);
+    const list = ids.map(sourceFor).filter(Boolean);
     const supported = list.filter(item => supports(item, target));
     if (!supported.length) throw Error('所选资产没有可导入 Cinema 4D 的格式');
     const restricted = Array.isArray(target.smartImportFormats);
     const custom = !restricted && target.smartImport === true && target.sceneImportOptions === true;
     const restrictedMax = restricted && target.smartImport === true && target.smartImportFormats.includes('max');
-    draft = {scope:scope(), sessionId, validate, restricted,
+    draft = {scope:scope(), sessionId, validate, sourceFor, restricted,
       custom, maxOptions:custom || restrictedMax,
       maxMaterialPreferences:target.maxMaterialPreferences === true,
       archiveTextures:target.archiveTextures === true, entries:[]};
@@ -191,7 +191,7 @@ export function initC4dDropImport({asset, assets, session, isUsable, supports, c
     }
     for (const input of checks) input.checked = true;
     storeTextures.checked = draft.archiveTextures;
-    mode.value = restrictedMax ? '' : 'direct';
+    mode.value = restrictedMax || supported.some(source => source.filePath && source.ext === 'max') ? '' : 'direct';
     renderer.value = defaultRenderer();
     maxRenderer.value = '';
     get('c4d-drop-target').textContent = target.label || 'Cinema 4D';
@@ -284,20 +284,20 @@ export function initC4dDropImport({asset, assets, session, isUsable, supports, c
     for (const [id, job] of tracked) {
       if (!pendingStatuses.has(job.status)) tracked.delete(id);
     }
-    submitting = selected.length === 1 ? asset(selected[0])?.name || '1 项资产' : selected.length + ' 项资产';
+    submitting = selected.length === 1 ? current.sourceFor(selected[0])?.name || '1 项资产' : selected.length + ' 项资产';
     submitProgress.hidden = false;
     renderActivity();
     const failures = [];
     let submitted = 0;
     try {
       for (const id of selected) {
-        let source = asset(id);
+        let source = current.sourceFor(id);
         try {
           if (current.scope !== scope()) throw Error('工作空间已切换，请重新拖动资产');
           if (current.validate) source = current.validate(id,current.sessionId).asset;
           if (!source || !isUsable(source)) throw Error('资产文件不可用，请检查挂载');
-          const already = [...tracked.values()].find(job =>
-            job.sessionId === current.sessionId && job.assetId === id && pendingStatuses.has(job.status));
+          const already = [...tracked.values()].some(job => job.sessionId === current.sessionId && pendingStatuses.has(job.status) &&
+            (source.filePath ? job.sourceFilePath && fileKey(job.sourceFilePath) === fileKey(source.filePath) : job.assetId === id));
           if (already) continue;
           const options = {};
           const isScene = isC4dSceneAsset(source);
