@@ -52,6 +52,7 @@ import {initVideoHoverPreview} from './video-hover-preview.js';
 import {initVideoControls} from './video-controls.js';
 import {initVideoFraming} from './video-framing.js';
 import {initVideoRangeLoop} from './video-range-loop.js';
+import {initVideoClipExport} from './video-clip-export.js';
 import {initVideoCardDurations} from './video-card-durations.js';
 import {initTeamAssetMessages} from './team-asset-messages.js';
 import {initTeamOrganization} from './team-organization.js';
@@ -152,6 +153,14 @@ const expandedFolders = new Set();
 const appRoot = $('#app');
 const fileWorkspace = $('#file-workspace');
 const fileAssetDock = $('#file-asset-dock');
+const fileCollectionsPanel = $('#file-team-collections');
+const fileCollectionsStatus = fileCollectionsPanel.querySelector('[data-file-collection-status]');
+const fileCollectionsList = fileCollectionsPanel.querySelector('[data-file-collections]');
+const fileCollectionNew = fileCollectionsPanel.querySelector('[data-file-collection-action="new"]');
+const fileCollectionAdd = fileCollectionsPanel.querySelector('[data-file-collection-action="add"]');
+let fileCollectionsView = null;
+let fileCollectionsLoad = 0;
+let fileCollectionsMarkup = '';
 const fileAssetDockDivider = fileWorkspace.querySelector('[data-explorer-dock-divider]');
 const fileAssetWorkspace = $('#file-asset-workspace');
 const fileAssetWorkspaceSwitch = $('#file-asset-workspace-switch');
@@ -888,6 +897,7 @@ function renderJobCount() {
 }
 function renderNav(){
   $('#open-asset-duplicate-review').classList.toggle('hidden',!nativeDragOut || team.active);
+  renderFileCollections();
   if (nativeDragOut) return;
   syncAssetSearchToggle();
   favoriteExpiry.render(state.view === 'favorites',state.assets);
@@ -3919,6 +3929,18 @@ async function collectionRequest(command, args = {}, scope = collectionScope()) 
       }
       item.assetIds = [...ids];
     }
+    if (command === 'replace_collection_member') {
+      if (!item.assetIds.includes(args.previousId)) {
+        if (item.assetIds.includes(args.replacementId)) return item;
+        throw Error('原引用已从合集移除');
+      }
+      if (!assetsById.has(args.replacementId)) throw Error('所选文件未建立索引');
+      if (args.previousId !== args.replacementId) {
+        item.assetIds = item.assetIds
+          .filter(id => id !== args.replacementId)
+          .map(id => id === args.previousId ? args.replacementId : id);
+      }
+    }
     result = command === 'delete_collection' ? null : item;
   }
   localStorage.setItem(key, JSON.stringify(items));
@@ -3952,7 +3974,7 @@ function updateCollectionForm() {
 }
 function showCollectionDialog(mode, ids = [], collection = currentCollection(), files) {
   if (mode === 'edit' && !collection) return;
-  collectionDialog = {mode, ids, scope:collectionScope(), id:collection?.id, files};
+  collectionDialog = {mode, ids, scope:collectionScope(), id:collection?.id, files, fromFiles:!fileWorkspace.hidden};
   $('#collection-dialog-title').textContent = mode === 'add' ? '加入合集' : mode === 'edit' ? '管理合集' : '新建合集';
   $('#collection-dialog-description').textContent = files
     ? `已选 ${files.total} 个文件，${ids.length} 项已入库。${files.pending.length ? team.active
@@ -4031,7 +4053,7 @@ $('#collection-form').addEventListener('submit', async event => {
         toast(`已加入 ${ids.length} 项资产${skipped > 0 ? `，${skipped} 个文件待索引或关联` : ''}`, skipped > 0);
         markedAssets.clear();
       }
-      if (mode === 'new') {
+      if (mode === 'new' && !draft.fromFiles) {
         await loadCollections();
         if (scope === collectionScope()) openCollection(target);
       }
@@ -4190,7 +4212,16 @@ const quickImageBackground = $('#quick-image-background');
 const quickImagePreview = initQuickImagePreview({viewport:$('#quick-preview-image-viewport'), image:$('#quick-preview-image'),
   background:quickImageBackground,toolbar:$('#quick-image-tools')});
 const quickVideoFraming = initVideoFraming({video:quickVideo,player:quickVideoPlayer,dialog:quickDialog});
-initVideoRangeLoop(quickVideoPlayer,quickVideo);
+const quickVideoRange = initVideoRangeLoop(quickVideoPlayer,quickVideo);
+const quickVideoExport = initVideoClipExport({
+  dialog:quickDialog,range:quickVideoRange,invoke,notify:toast,
+  listenProgress:handler => window.__TAURI__.event.listen('video-clip-export-progress',({payload}) => handler(payload)),
+  openFolder:async path => {
+    const folder = assetSourceDirectory(path);
+    if (!folder) throw Error('无法访问导出文件夹');
+    await invoke('open_folder_location',{path:folder});
+  },
+});
 const quickOriginalImageFormats = new Set(['png','jpg','jpeg','jfif','webp','bmp']);
 const hasOriginalImagePreview = asset => asset.kind === 'texture' && quickOriginalImageFormats.has(asset.ext.toLowerCase());
 let quickVideoFallback;
@@ -4204,6 +4235,8 @@ function resetQuickVideo() {
   quickPlayer.classList.add('hidden');
   quickVideoBackground.hidden = true;
   quickVideoFraming.reset();
+  quickVideoExport.setSource(null);
+  quickVideoRange.reset();
   quickVideo.removeAttribute('poster');
   if (quickVideo.hasAttribute('src')) {
     quickVideo.pause();
@@ -4322,6 +4355,7 @@ async function renderQuickPreview(startTime = 0) {
       if (serial !== quickSequence) return;
       const fallback = asset.fileVideoPath ? source.fallbackUrl : window.__TAURI__.core.convertFileSrc(source.path);
       quickVideoFallback = source.url && source.url !== fallback ? fallback : null;
+      quickVideoExport.setSource(source.path);
       playQuickVideo(source.url || fallback);
     } catch (failure) {
       if (serial === quickSequence) message.textContent = String(failure?.message || failure);
@@ -4456,6 +4490,8 @@ quickVideo.addEventListener('error', () => {
     return;
   }
   quickVideoPlayer.classList.add('hidden');
+  quickVideoExport.setSource(null);
+  quickVideoRange.reset();
   quickVideoControls.reset();
   quickMessage.textContent = '无法在这里播放，请用系统播放器打开';
 });
@@ -5546,12 +5582,15 @@ $('#team-disconnect').addEventListener('click', async () => {
   try {
     await api('team_disconnect');
     team.configured = false;
-    team.info = null;
-    resetFileTeamThumbnailCacheSettings();
-    fileTeamOrganizer.reset();
-    fileMaterialFavorites?.reset();
     localStorage.removeItem('nexus-team-name');
-    await openPersonal();
+    try {
+      await openPersonal();
+    } finally {
+      team.info = null;
+      resetFileTeamThumbnailCacheSettings();
+      fileTeamOrganizer.reset();
+      fileMaterialFavorites?.reset();
+    }
     await readConfiguredTeamStatus().catch(() => {});
   } catch (e) { error(e); }
 });
@@ -7450,6 +7489,8 @@ fileTeamOrganizer = initFileTeamOrganizer({
   request:api,
   networkPaths:paths => invoke('search_network_paths',{paths}),
   getDirectory:() => localExplorer.getCurrentDirectory(),
+  loadCollections:loadFileCollections,
+  updateCollectionSelection:renderFileCollectionSelection,
   selectedFile() {
     if (fileMaterialFavorites?.isVisible()) {
       const entry = fileMaterialFavorites.getSelectedEntry();
@@ -7494,7 +7535,6 @@ if (nativeDragOut) {
       return entry ? {thumb,entry} : null;
     },
     isActive:() => !fileWorkspace.hidden && !fileAssetWorkspace.hidden,
-    openPlayer:showFileVideoQuickPreview,
   });
   fileMaterialFavorites = initFileMaterialFavorites({
     host:$('#file-material-favorites-page'),
@@ -7669,10 +7709,14 @@ const teamOrganization = initTeamOrganization({
     const collections = JSON.stringify(snapshot.collections);
     const favoritesChanged = priorTeamOrganization?.key !== key || priorTeamOrganization.favorites !== favorites;
     const collectionsChanged = priorTeamOrganization?.key !== key || priorTeamOrganization.collections !== collections;
+    if (fileCollectionsView?.scope === key) {
+      fileCollectionsView = {scope:key, writable:snapshot.available, message:snapshot.message};
+    }
+    if (collectionsChanged) state.collections = snapshot.collections;
+    renderFileCollections();
     if (!favoritesChanged && !collectionsChanged) return;
     priorTeamOrganization = {key, favorites, collections};
     if (favoritesChanged) teamOrganization.applyFavorites(state.assets);
-    if (collectionsChanged) state.collections = snapshot.collections;
     refreshExplorerCatalog();
     navSummary = null;
     if (state.collection && !currentCollection()) setView('all');
@@ -8711,9 +8755,14 @@ function rememberExplorerDriveAlias(drive,address) {
   const share = matchFolderAddress(address,[])?.path;
   if (drive && share?.startsWith('\\\\') && explorerDriveAliases.get(drive) !== share) {
     explorerDriveAliases.set(drive,share);
-    explorerAssetPathIndexScope = null;
-    fileMaterialFavorites?.aliasesChanged();
+    notifyExplorerDriveAliasChange(drive);
   }
+}
+
+function notifyExplorerDriveAliasChange(drive) {
+  explorerAssetPathIndexScope = null;
+  fileMaterialFavorites?.aliasesChanged();
+  if (localExplorer.materialDriveAliasChanged(drive)) fileMaterialToolbar?.stateChanged();
 }
 
 function explorerCatalogAddress(path) {
@@ -8804,10 +8853,7 @@ async function resolveMaterialFavoritePath(path) {
     const ready = invoke('search_network_paths',{paths:[drive+'\\']}).then(values => {
       if (!Array.isArray(values)) throw Error('无法识别素材所在的磁盘。');
       if (values[0]) rememberExplorerDriveAlias(drive,values[0]);
-      else if (explorerDriveAliases.delete(drive)) {
-        explorerAssetPathIndexScope = null;
-        fileMaterialFavorites?.aliasesChanged();
-      }
+      else if (explorerDriveAliases.delete(drive)) notifyExplorerDriveAliasChange(drive);
     }).catch(error => {
       materialFavoriteDriveChecks.delete(drive);
       throw error;
@@ -9050,30 +9096,207 @@ async function openAssetReference({source,current,sameWorkspace,fromFiles},refer
   else openCollection(reference.id);
 }
 
-function showFileCollectionReference(id) {
-  const collection = state.collections.find(item => item.id === id);
-  if (!collection) return;
-  const dialog = $('#file-collection-reference-dialog');
+function selectedFileCollectionEntries() {
+  if (fileMaterialFavorites?.isVisible()) {
+    const entry = fileMaterialFavorites.getSelectedEntry();
+    return entry?.path ? [entry] : [];
+  }
+  return localExplorer.getSelectedEntries().filter(entry => !entry.isDirectory && entry.path);
+}
+
+function renderFileCollectionSelection() {
+  const writable = fileCollectionsView?.scope === collectionScope() && fileCollectionsView.writable;
+  fileCollectionNew.disabled = !writable;
+  fileCollectionAdd.disabled = !writable || !selectedFileCollectionEntries().length;
+}
+
+function renderFileCollections(message) {
+  if (fileAssetDock.hidden || fileCollectionsPanel.hidden) return;
+  const view = fileCollectionsView?.scope === collectionScope() ? fileCollectionsView : null;
+  const items = view ? state.collections : [];
+  const status = message || view?.message || (view && !items.length ? '暂无合集' : '');
+  if (fileCollectionsStatus.textContent !== status) fileCollectionsStatus.textContent = status;
+  fileCollectionsStatus.hidden = !status;
+  const markup = items.map(collection => {
+    const id = escape(collection.id);
+    const name = escape(collection.name);
+    return '<div class="file-team-file-row">' +
+      '<button type="button" class="button subtle file-team-button" data-open-file-collection="' + id + '" title="' + name + '">' +
+      name + '<small class="file-team-collection-count">' + collection.assetIds.length + '</small></button>' +
+      '<button type="button" class="button subtle file-team-collection-manage" data-edit-file-collection="' + id +
+      '" aria-label="管理合集 ' + name + '"' + (view.writable ? '' : ' disabled') + '>' + icon('more') + '</button></div>';
+  }).join('');
+  if (markup !== fileCollectionsMarkup) {
+    fileCollectionsMarkup = markup;
+    fileCollectionsList.innerHTML = markup;
+  }
+  renderFileCollectionSelection();
+}
+
+async function loadFileCollections() {
+  const request = ++fileCollectionsLoad;
+  fileCollectionsView = null;
+  renderFileCollections('正在读取合集…');
+  try {
+    await ensureAssetCatalog();
+    if (request !== fileCollectionsLoad) return;
+    const scope = collectionScope();
+    const result = await loadCollections();
+    if (request !== fileCollectionsLoad || scope !== collectionScope()) return;
+    fileCollectionsView = {scope, writable:!team.active || result?.available === true, message:result?.message};
+    renderFileCollections();
+  } catch {
+    if (request === fileCollectionsLoad) renderFileCollections('读取合集失败，请重新打开「合集」重试。');
+  }
+}
+
+fileCollectionNew.addEventListener('click',() => showCollectionDialog('new'));
+fileCollectionAdd.addEventListener('click',() => {
+  const entries = selectedFileCollectionEntries();
+  const ids = [...new Set(entries.map(entry => indexedExplorerFile(entry.path,{unique:true})?.id).filter(Boolean))];
+  if (!ids.length) {
+    toast('所选文件尚无可加入当前合集的索引记录。',true);
+    return;
+  }
+  if (ids.length < entries.length) toast('将加入其中 ' + ids.length + ' 个已有索引的文件。',true);
+  showCollectionDialog('add',ids);
+});
+fileCollectionsList.addEventListener('click',event => {
+  if (fileCollectionsView?.scope !== collectionScope()) return;
+  const button = event.target.closest('button');
+  if (button?.dataset.openFileCollection) showFileCollectionReference(button.dataset.openFileCollection);
+  if (button?.dataset.editFileCollection) {
+    const collection = state.collections.find(item => item.id === button.dataset.editFileCollection);
+    if (collection) showCollectionDialog('edit',[],collection);
+  }
+});
+
+const fileCollectionReference = $('#file-collection-reference-dialog');
+const fileCollectionReferenceStatus = $('#file-collection-reference-status');
+let fileCollectionReferenceDraft;
+
+function currentCollectionReference(draft) {
+  return draft === fileCollectionReferenceDraft && fileCollectionReference.open && draft.scope === collectionScope();
+}
+
+function setCollectionReferenceStatus(message = '') {
+  fileCollectionReferenceStatus.textContent = message;
+  fileCollectionReferenceStatus.hidden = !message;
+}
+
+function renderCollectionReference(draft, focusId) {
+  const collection = state.collections.find(item => item.id === draft.id);
+  $('#file-collection-reference-title').textContent = collection?.name || '合集';
   const list = $('#file-collection-reference-files');
-  const scope = collectionScope();
-  $('#file-collection-reference-title').textContent = collection.name;
-  const assets = collection.assetIds.map(id => assetsById.get(id)).filter(Boolean);
-  list.replaceChildren(...assets.map(asset => {
-    const button = document.createElement('button');
+  const rows = (collection?.assetIds || []).map((id,index) => {
+    const row = document.createElement('div');
+    row.className = 'file-collection-reference-row';
+    const asset = assetsById.get(id);
     const file = explorerAssetFile(asset,{retryUnavailable:true});
-    button.type = 'button';
-    button.className = 'nav-item';
-    button.textContent = asset.name;
-    button.title = file?.path || asset.relativePath || asset.name;
-    button.disabled = !file;
-    button.addEventListener('click', () => {
-      if (scope !== collectionScope()) return;
-      dialog.close();
-      browseFolderAssets({path:file.path,selectedPath:file.path}).catch(error);
-    });
-    return button;
-  }));
-  if (!assets.length) list.textContent = '暂无可显示的资产';
+    const unavailable = !file || draft.unavailable.has(id) || fileStates.has(id);
+    const label = asset?.name || '原件 ' + (index + 1);
+    const open = document.createElement('button');
+    open.className = 'nav-item';
+    open.type = 'button';
+    open.dataset.fileCollectionReference = id;
+    open.textContent = label + (unavailable ? ' · 无法访问' : '');
+    open.title = file?.path || asset?.relativePath || label;
+    open.disabled = !file;
+    open.addEventListener('click',() => void openCollectionReferenceFile(draft,id,file));
+    row.append(open);
+    if (native && unavailable) {
+      const relink = document.createElement('button');
+      relink.className = 'text-button';
+      relink.type = 'button';
+      relink.textContent = '重新定位';
+      relink.setAttribute('aria-label','重新定位 ' + label);
+      relink.addEventListener('click',() => void replaceCollectionReferenceFile(draft,id,asset?.path));
+      row.append(relink);
+    }
+    return row;
+  });
+  list.replaceChildren(...rows);
+  if (!rows.length) list.textContent = collection ? '暂无可显示的资产' : '合集已移除';
+  if (focusId !== undefined) {
+    const focus = [...list.querySelectorAll('[data-file-collection-reference]')]
+      .find(button => button.dataset.fileCollectionReference === focusId);
+    (focus?.parentElement.querySelector('.text-button') || focus)?.focus({preventScroll:true});
+  }
+}
+
+async function collectionOriginalAvailable(id) {
+  if (!native) return true;
+  const result = await api('check_workspace_files',{ids:[id]});
+  return !result.missing.includes(id) && !result.unavailable.includes(id);
+}
+
+async function openCollectionReferenceFile(draft,id,file) {
+  if (!currentCollectionReference(draft) || draft.busy || !file) return;
+  draft.busy = true;
+  setCollectionReferenceStatus('正在检查原件…');
+  try {
+    const available = await collectionOriginalAvailable(id);
+    if (!currentCollectionReference(draft)) return;
+    if (!available) {
+      draft.unavailable.add(id);
+      renderCollectionReference(draft,id);
+      setCollectionReferenceStatus('原件无法访问。若已改名或移动，可以重新定位。');
+      return;
+    }
+    fileCollectionReference.close();
+    await browseFolderAssets({path:file.path,selectedPath:file.path});
+  } catch (failure) {
+    if (currentCollectionReference(draft)) setCollectionReferenceStatus(String(failure?.message || failure));
+    else if (draft.scope === collectionScope()) error(failure);
+  } finally { draft.busy = false; }
+}
+
+async function replaceCollectionReferenceFile(draft,id,originalPath) {
+  if (!currentCollectionReference(draft) || draft.busy) return;
+  draft.busy = true;
+  setCollectionReferenceStatus('');
+  try {
+    const path = await api('pick_collection_replacement',originalPath ? {originalPath} : {});
+    if (!path || !currentCollectionReference(draft)) return;
+    setCollectionReferenceStatus('正在更新合集引用…');
+    const network = await workspaceNetworkPath(path,false);
+    if (!currentCollectionReference(draft)) return;
+    const findReplacement = () => {
+      const picked = indexedExplorerFile(path,{unique:true}) || indexedExplorerFile(network,{unique:true});
+      const current = explorerAssetFile(assetsById.get(id),{retryUnavailable:true});
+      return picked || (current && [path,network].some(location => explorerPathKey(location) === explorerPathKey(current.path)) ? current : null);
+    };
+    let replacement = findReplacement();
+    if (!replacement && team.active) {
+      await refreshTeam(true);
+      if (!currentCollectionReference(draft)) return;
+      replacement = findReplacement();
+    }
+    if (!replacement) {
+      if (team.active || !originalPath) throw Error('当前索引中没有所选文件，请更新所在文件夹的索引后重试。');
+      await relinkFile(id,path);
+    } else {
+      if (!await collectionOriginalAvailable(replacement.id)) throw Error('所选原件目前无法访问。');
+      if (!currentCollectionReference(draft)) return;
+      await collectionRequest('replace_collection_member',{id:draft.id,previousId:id,replacementId:replacement.id},draft.scope);
+      if (draft.scope !== collectionScope()) return;
+      await loadCollections();
+    }
+    if (!currentCollectionReference(draft)) return;
+    draft.unavailable.delete(id);
+    fileStates.delete(replacement?.id || id);
+    renderCollectionReference(draft,replacement?.id || id);
+    setCollectionReferenceStatus('已更新合集引用。');
+  } catch (failure) {
+    if (currentCollectionReference(draft)) setCollectionReferenceStatus(String(failure?.message || failure));
+  } finally { draft.busy = false; }
+}
+
+function showFileCollectionReference(id) {
+  if (!state.collections.some(item => item.id === id)) return;
+  const draft = fileCollectionReferenceDraft = {id,scope:collectionScope(),unavailable:new Set(),busy:false};
+  setCollectionReferenceStatus('');
+  renderCollectionReference(draft);
   openDialog('#file-collection-reference-dialog');
 }
 

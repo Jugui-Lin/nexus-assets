@@ -56,8 +56,8 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   const rateValue = query('[data-material-rate-value]');
   const search = query('[data-material-search]');
   const stackSequences = query('[data-material-stack-sequences]');
-  const subfolders = query('[data-material-subfolders]');
-  const subfolderDepth = query('[data-material-subfolder-depth]');
+  const subfolderScope = query('[data-material-subfolder-scope]');
+  const clearFilters = tool('clear-filters');
   const scopeStatus = query('[data-material-subfolders-status]');
   const scopeEmpty = root.parentElement.querySelector('[data-material-scope-empty]');
   const scopeMessage = scopeEmpty.querySelector('[data-material-scope-message]');
@@ -80,7 +80,8 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   let favoritesSearch = '';
   let favoriteCount;
   let recentOnly = false;
-  let previousSort;
+  let favoriteSort;
+  let favoriteDisplay;
   let visible = false;
   let directory;
   let directoryAddress;
@@ -106,6 +107,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       rating:minimumRating, format:facets.format.include.size || facets.format.exclude.size,
       sort:sort !== 'name:asc', search:search.value.trim(), 'more-filters':quick.some(button => button.getAttribute('aria-pressed') === 'true')};
     for (const [name,value] of Object.entries(flags)) tool(name).classList.toggle('is-active',Boolean(value));
+    clearFilters.hidden = !(flags.type || flags.tag || flags.rating || flags.format || flags.search || flags['more-filters'] || recentOnly);
     const chosenType = kind && types.find(([key]) => key === kind)?.[1];
     tool('type').title = chosenType ? '类型 · '+chosenType : '类型';
     pressed(tool('favorites'),favoritesSelected);
@@ -123,13 +125,13 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const state = explorer.getMaterialScopeState?.();
     const pending = browsing && Boolean(state?.pending);
     const canInclude = explorer.canMaterialIncludeSubfolders?.() ?? Boolean(directory);
-    stackSequences.checked = getStackSequences();
+    const includeSubfolders = explorer.getMaterialIncludeSubfolders?.() ?? false;
+    pressed(stackSequences,getStackSequences());
     stackSequences.disabled = !browsing || !directory;
-    subfolders.checked = explorer.getMaterialIncludeSubfolders?.() ?? false;
-    subfolders.disabled = !canInclude || favoritesSelected || pending;
-    subfolderDepth.value = String(explorer.getMaterialSubfolderDepth?.() ?? '');
-    subfolderDepth.hidden = !browsing || !canInclude;
-    subfolderDepth.disabled = subfolders.disabled;
+    subfolderScope.value = includeSubfolders ? String(explorer.getMaterialSubfolderDepth?.() ?? '') : 'current';
+    subfolderScope.toggleAttribute('data-recursive',includeSubfolders);
+    subfolderScope.hidden = !browsing || !canInclude;
+    subfolderScope.disabled = !browsing || !canInclude || pending;
     if (pending !== scopeBusy) {
       scopeBusy = pending;
       clearTimeout(scopeTimer);
@@ -142,7 +144,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
         scopeStatus.textContent = '';
       }
     }
-    const empty = browsing && subfolders.checked && !pending && state?.files === 0;
+    const empty = browsing && includeSubfolders && !pending && state?.files === 0;
     scopeEmpty.hidden = !empty;
     if (!empty) return;
     const hasFilters = kind || minimumRating || recentOnly || checked('tagged') || searchInput.value.trim() ||
@@ -417,6 +419,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   }
   function stateChanged() {
     if (!visible) return;
+    syncSort();
     const next = explorer.getCurrentDirectory();
     if (directory !== next) {
       directory = next;
@@ -424,6 +427,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       directoryTagEntries = [];
       updateAvailable();
       refreshFilter();
+      if (panel('view').matches(':popover-open')) syncDisplay();
       if (panel('tag').matches(':popover-open')) void refreshTagChoices();
     } else renderMaterialScope();
     renderRating();
@@ -432,10 +436,21 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       markFilters();
     }
   }
+  function syncSort() {
+    if (favorites.isVisible()) {
+      sort = favoriteSort;
+      return;
+    }
+    const {sortBy,descending} = explorer.getMaterialSort();
+    sort = (sortBy === 'date' ? 'modified' : sortBy) + ':' + (descending ? 'desc' : 'asc');
+  }
   function applySort() {
     const [field,direction] = sort.split(':');
     markFilters();
-    if (favorites.isVisible()) return updateFavoritesFilter();
+    if (favorites.isVisible()) {
+      favoriteSort = sort;
+      return updateFavoritesFilter();
+    }
     void explorer.applyMaterialSort({sortBy:field === 'modified' ? 'date' : field,descending:direction === 'desc'});
   }
   function setSearch() {
@@ -448,36 +463,41 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   function setRecent(next) {
     if (recentOnly === next) return;
     recentOnly = next;
-    if (next) {
-      previousSort = sort;
-      sort = 'modified:desc';
-      applySort();
-    } else if (previousSort !== undefined && sort === 'modified:desc') {
-      sort = previousSort;
-      applySort();
-    }
+    explorer.setMaterialRecentSort(next);
+    syncSort();
     refreshFilter();
+  }
+  function syncDisplay() {
+    const current = favorites.isVisible() ? favoriteDisplay : explorer.getMaterialDisplay();
+    currentView = current.view;
+    density.value = current.size;
+    fit.value = current.fit;
+    for (const button of views) pressed(button,button.dataset.materialView === currentView);
   }
   function setView(next) {
     currentView = next;
     for (const button of views) pressed(button,button.dataset.materialView === next);
-    void explorer.setMaterialDisplay({view:next,size:density.value,fit:fit.value});
-    favorites.setDisplay({view:next,size:density.value,fit:fit.value});
+    const display = {view:next,size:density.value,fit:fit.value};
+    if (favorites.isVisible()) {
+      favoriteDisplay = display;
+      favorites.setDisplay(display);
+    } else explorer.setMaterialDisplay(display);
   }
   function setFavorites(next) {
     if (favoritesSelected === next) return;
     favoritesSelected = next;
-    if (next) setRecent(false);
+    if (next) {
+      setRecent(false);
+      favoriteSort ??= sort;
+      favoriteDisplay ??= explorer.getMaterialDisplay();
+      favorites.setDisplay(favoriteDisplay);
+    }
     favorites.setVisible(visible && next);
     onFavoritesChange(favorites.isVisible());
     selectedForRating = undefined;
     updateAvailable();
     stateChanged();
-    if (favorites.isVisible()) refreshFilter();
-    else {
-      applySort();
-      refreshFilter();
-    }
+    refreshFilter();
   }
 
   for (const [name,render] of Object.entries({type:renderTypes,rating:renderRatings,sort:renderSort})) {
@@ -518,17 +538,14 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     event.preventDefault();
     if (!facets.format.include.has(extension)) toggleFacet(facets.format,extension,false);
   });
-  stackSequences.addEventListener('change',() => {
-    try { setStackSequences(stackSequences.checked); }
+  stackSequences.addEventListener('click',() => {
+    try { setStackSequences(!getStackSequences()); }
     catch (failure) { notify(failure); }
     renderMaterialScope();
   });
-  subfolders.addEventListener('change',() => {
-    if (explorer.setMaterialIncludeSubfolders?.(subfolders.checked)) refreshFilter();
-    renderMaterialScope();
-  });
-  subfolderDepth.addEventListener('change',() => {
-    if (explorer.setMaterialSubfolderDepth?.(subfolderDepth.value)) refreshFilter();
+  subfolderScope.addEventListener('change',() => {
+    const include = subfolderScope.value !== 'current';
+    if (explorer.setMaterialScope(include,subfolderScope.value)) refreshFilter();
     renderMaterialScope();
   });
   for (const button of quick) button.addEventListener('click',() => {
@@ -545,13 +562,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   tool('jobs').addEventListener('click',showJobs);
   tool('info').addEventListener('click',inspector.toggle);
   tool('connections').addEventListener('click',showConnections);
-  tool('view').addEventListener('click',() => {
-    const current = explorer.getMaterialDisplay();
-    currentView = current.view;
-    density.value = current.size;
-    fit.value = current.fit;
-    for (const button of views) pressed(button,button.dataset.materialView === currentView);
-  });
+  panel('view').addEventListener('beforetoggle',event => { if (event.newState === 'open') syncDisplay(); });
   for (const button of views) button.addEventListener('click',() => setView(button.dataset.materialView));
   for (const select of [density,fit]) select.addEventListener('change',() => setView(currentView));
   action('edit-tags').addEventListener('click',() => { closePanel('tag'); organizer.show('tags'); });
@@ -583,6 +594,10 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     refreshFilter();
     closePanel('more-filters');
   }
+  clearFilters.addEventListener('click',() => {
+    if (doc.activeElement === clearFilters) (tool('type').disabled ? tool('tag') : tool('type')).focus({preventScroll:true});
+    resetFilters();
+  });
   action('reset').addEventListener('click',resetFilters);
   clearScopeFilters.addEventListener('click',resetFilters);
   if (inspector.pane) new MutationObserver(() => pressed(tool('info'),!inspector.pane.hidden))

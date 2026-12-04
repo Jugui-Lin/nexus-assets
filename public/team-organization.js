@@ -1,7 +1,7 @@
 const cacheKey = 'nexus-team-organization-v1';
 const cacheLimit = 400_000;
 const cacheEntries = 4;
-const collectionWrites = new Set(['create_collection', 'rename_collection', 'delete_collection', 'set_collection_membership']);
+const collectionWrites = new Set(['create_collection', 'rename_collection', 'delete_collection', 'set_collection_membership', 'replace_collection_member']);
 
 function emptySnapshot() {
   return {revision:0, favoriteIds:[], favoriteTimes:{}, collections:[]};

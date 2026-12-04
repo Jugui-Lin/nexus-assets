@@ -52,3 +52,10 @@ pub struct CollectionMembership {
     pub asset_ids: Vec<String>,
     pub include: bool,
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionReplacement {
+    pub previous_id: String,
+    pub replacement_id: String,
+}

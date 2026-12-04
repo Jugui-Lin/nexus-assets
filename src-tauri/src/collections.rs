@@ -260,11 +260,109 @@ impl Catalog {
         tx.commit().map_err(db_error)?;
         Ok(updated)
     }
+
+    pub fn replace_collection_member(
+        &mut self,
+        scope: &str,
+        id: &str,
+        previous_id: &str,
+        replacement_id: &str,
+    ) -> Result<AssetCollection, String> {
+        let scope = scope_key(scope)?;
+        if scope != "personal" {
+            return Err("请选择当前个人工作空间的合集".into());
+        }
+        asset_id_for_scope(&scope, previous_id)?;
+        asset_id_for_scope(&scope, replacement_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let current = collection(&tx, &scope, id)?;
+        let replacement_exists = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM assets WHERE id = ?1)",
+                [replacement_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(db_error)?;
+        if !replacement_exists {
+            return Err("所选文件不在当前工作空间的索引中".into());
+        }
+        let already_linked = current.asset_ids.iter().any(|value| value == replacement_id);
+        if !current.asset_ids.iter().any(|value| value == previous_id) {
+            return if already_linked {
+                Ok(current)
+            } else {
+                Err("原引用已从合集移除".into())
+            };
+        }
+        if previous_id == replacement_id {
+            return Ok(current);
+        }
+        if already_linked {
+            tx.execute(
+                "DELETE FROM asset_collection_members WHERE collection_id = ?1 AND asset_id = ?2",
+                params![id, replacement_id],
+            )
+            .map_err(db_error)?;
+        }
+        tx.execute(
+            "UPDATE asset_collection_members SET asset_id = ?3 WHERE collection_id = ?1 AND asset_id = ?2",
+            params![id, previous_id, replacement_id],
+        )
+        .map_err(db_error)?;
+        let updated = collection(&tx, &scope, id)?;
+        tx.commit().map_err(db_error)?;
+        Ok(updated)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_member_keeps_its_position_and_other_collections() {
+        let db = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(db.path()).unwrap();
+        let mut ids = Vec::new();
+        for index in 0..4 {
+            let name = format!("model{index}");
+            let file = db.path().join(format!("{name}.obj"));
+            std::fs::write(&file, format!("v {index} 0 0")).unwrap();
+            assert!(catalog.add_file(&file, "loose").unwrap());
+            let asset = catalog
+                .assets()
+                .unwrap()
+                .into_iter()
+                .find(|asset| asset.name == name)
+                .unwrap();
+            ids.push(asset.id);
+        }
+        let collection = catalog.create_collection("personal", "Selected").unwrap();
+        let other = catalog.create_collection("personal", "Other").unwrap();
+        catalog
+            .set_collection_membership("personal", &collection.id, &ids, true)
+            .unwrap();
+        catalog
+            .set_collection_membership("personal", &other.id, &ids[1..2], true)
+            .unwrap();
+        assert!(catalog
+            .replace_collection_member("personal", &collection.id, &ids[1], "unknown")
+            .is_err());
+        let expected = vec![ids[0].clone(), ids[3].clone(), ids[2].clone()];
+        for _ in 0..2 {
+            let updated = catalog
+                .replace_collection_member("personal", &collection.id, &ids[1], &ids[3])
+                .unwrap();
+            assert_eq!(updated.asset_ids, expected);
+        }
+        assert_eq!(
+            catalog.list_collections("personal").unwrap()[1].asset_ids,
+            ids[1..2]
+        );
+    }
 
     #[test]
     fn workspace_collections_persist_without_moving_or_deleting_assets() {

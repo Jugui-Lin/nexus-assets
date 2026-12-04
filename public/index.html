@@ -556,6 +556,7 @@
         <section id="file-asset-dock" data-file-asset-dock aria-label="素材整理面板" hidden>
           <div class="file-team-tabs" role="tablist" aria-label="素材整理">
             <button type="button" id="file-team-tags-tab" role="tab" aria-controls="file-team-tags" data-file-team-tab="tags">标签</button>
+            <button type="button" id="file-team-collections-tab" role="tab" aria-controls="file-team-collections" data-file-team-tab="collections">合集</button>
             <button type="button" id="file-team-favorites-tab" role="tab" aria-controls="file-team-favorites" data-file-team-tab="favorites">收藏</button>
             <button type="button" id="file-team-shortcuts-tab" role="tab" aria-controls="file-team-shortcuts" data-file-team-tab="shortcuts">快速访问</button>
           </div>
@@ -568,6 +569,14 @@
             <div class="file-team-chips" data-file-team-selection-tags></div>
             <div class="file-team-chips" data-file-team-tags></div>
             <div class="file-team-list" data-file-team-matches></div>
+          </section>
+          <section id="file-team-collections" class="file-team-page" role="tabpanel" aria-labelledby="file-team-collections-tab" hidden>
+            <div class="file-team-collection-actions">
+              <button type="button" class="button subtle" data-file-collection-action="new" disabled><svg aria-hidden="true"><use href="#i-plus"/></svg>新建合集</button>
+              <button type="button" class="button subtle" data-file-collection-action="add" disabled>加入所选</button>
+            </div>
+            <p class="file-team-status" data-file-collection-status role="status" hidden></p>
+            <div class="file-team-list" data-file-collections></div>
           </section>
           <section id="file-team-favorites" class="file-team-page" role="tabpanel" aria-labelledby="file-team-favorites-tab" hidden>
             <button type="button" class="button subtle" data-file-team-favorite>收藏所选文件</button>
@@ -653,16 +662,14 @@
             <button type="button" class="asset-filter-trigger" data-material-tool="format" popovertarget="file-material-panel-format" aria-label="格式" title="格式"><svg aria-hidden="true"><use href="#i-notes"/></svg><span>格式</span></button>
             <button type="button" class="asset-filter-trigger" data-material-tool="sort" popovertarget="file-material-panel-sort" aria-label="排序" title="排序"><svg aria-hidden="true"><use href="#i-list"/></svg><span>排序</span></button>
             <button type="button" class="asset-filter-trigger file-material-icon-tool" data-material-tool="more-filters" popovertarget="file-material-panel-more-filters" aria-label="更多筛选" title="更多筛选"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+            <button type="button" class="asset-filter-trigger file-material-icon-tool" data-material-tool="clear-filters" aria-label="清除筛选" title="清除筛选" hidden><svg aria-hidden="true"><use href="#i-close"/></svg></button>
           </div>
           <div class="file-material-tools file-material-tools-end" role="group" aria-label="素材操作">
             <div class="file-material-scope-controls" role="group" aria-label="素材显示范围">
-              <label class="file-material-stack-sequences"><input type="checkbox" role="switch" data-material-stack-sequences checked><span>堆叠序列帧</span></label>
-              <div class="file-material-subfolder-controls">
-                <label class="file-material-subfolders"><input type="checkbox" role="switch" data-material-subfolders><span>包含子文件夹</span></label>
-                <select class="file-material-subfolder-depth" data-material-subfolder-depth aria-label="子文件夹层级" hidden>
-                  <option value="">全部层级</option><option value="1">一级</option><option value="2">二级</option><option value="3">三级</option>
-                </select>
-              </div>
+              <button type="button" class="file-material-stack-sequences" data-material-stack-sequences aria-label="堆叠序列帧" title="堆叠序列帧" aria-pressed="true"><svg aria-hidden="true"><use href="#i-stack"/></svg>堆叠</button>
+              <select class="file-material-subfolder-scope" data-material-subfolder-scope aria-label="子文件夹范围" title="子文件夹范围" hidden>
+                <option value="current">本层</option><option value="1">含 1 层</option><option value="2">含 2 层</option><option value="3">含 3 层</option><option value="">全部层级</option>
+              </select>
             </div>
             <span class="file-material-subfolders-status" data-material-subfolders-status role="status" hidden></span>
             <button type="button" class="asset-filter-trigger" data-material-tool="favorites" aria-label="收藏" title="收藏" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span>收藏</span><small data-material-favorite-count></small></button>
@@ -751,6 +758,7 @@
 <dialog id="file-collection-reference-dialog" class="modal compact-dialog" aria-labelledby="file-collection-reference-title">
   <div class="modal-header"><h2 id="file-collection-reference-title">合集</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <div id="file-collection-reference-files" class="file-collection-reference-files"></div>
+  <p id="file-collection-reference-status" class="muted" role="status" hidden></p>
 </dialog>
 <dialog id="explorer-c4d-send" class="modal compact-dialog" aria-labelledby="explorer-c4d-send-title">
   <div class="modal-header"><h2 id="explorer-c4d-send-title">发送到 Cinema 4D</h2></div>
@@ -1308,6 +1316,7 @@
   <div class="modal-header"><h2 id="about-title">关于 Nexus</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <p class="about-version"><span>客户端版本</span> <strong id="about-version">正在读取…</strong></p>
   <p class="about-version about-team-version" id="about-team-version-row" hidden><span>团队服务版本</span> <strong id="about-team-version" role="status"></strong></p>
+  <p class="muted">Windows 片段导出使用 FFmpeg，采用 LGPL v2.1 或更高版本许可。对应源码和构建说明随发行版提供。</p>
   <p class="about-version about-repository">
     <span>GitHub 仓库</span>
     <a id="about-github-repository" class="text-button" href="https://github.com/Jugui-Lin/nexus-assets" target="_blank" rel="noopener noreferrer">https://github.com/Jugui-Lin/nexus-assets</a>
@@ -1777,6 +1786,12 @@
   <div class="quick-preview-header">
     <div class="quick-preview-heading"><h2 id="quick-preview-title" tabindex="-1" autofocus></h2><p id="quick-preview-caption"></p></div>
     <div class="quick-preview-header-actions">
+      <button id="quick-video-export" class="button subtle" type="button" popovertarget="quick-video-export-options" title="导出片段至视频目录的「片段」文件夹" hidden>导出片段</button>
+      <div id="quick-video-export-options" popover aria-label="选择片段导出格式">
+        <p id="quick-video-export-range"></p>
+        <button class="button subtle" type="button" data-video-clip-format="mp4">MP4</button>
+        <button class="button subtle" type="button" data-video-clip-format="gif">GIF</button>
+      </div>
       <select id="quick-image-background" aria-label="图像预览背景" title="图像预览背景" hidden>
         <option value="theme">界面背景</option><option value="checker">棋盘格</option><option value="black">纯黑背景</option><option value="gray">中灰背景</option><option value="white">纯白背景</option>
       </select>
@@ -1787,6 +1802,14 @@
       <button id="quick-video-framing" class="button subtle" type="button" aria-pressed="false" hidden>画幅检查</button>
       <button type="button" class="icon-button close-modal" aria-label="关闭预览" title="关闭预览"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
+  </div>
+  <div id="quick-video-export-status" hidden>
+    <p id="quick-video-export-feedback" role="status"></p>
+    <div id="quick-video-export-progress-row" hidden>
+      <progress id="quick-video-export-progress" max="1" aria-label="视频片段导出进度"></progress>
+      <span id="quick-video-export-percentage" aria-hidden="true"></span>
+    </div>
+    <button id="quick-video-export-reveal" class="button subtle" type="button" hidden>打开文件夹</button>
   </div>
   <div class="quick-preview-stage">
     <canvas id="quick-preview-canvas" class="hidden" aria-label="在大图中旋转和缩放三维模型"></canvas>
@@ -1805,28 +1828,25 @@
       </div>
       <div id="quick-video-controls" class="quick-video-controls" role="group" aria-label="视频播放控制">
         <div class="quick-video-timeline">
-          <div class="quick-video-track" aria-hidden="true"><div id="quick-video-buffered" class="quick-video-buffered"></div><div class="quick-video-played"></div><div id="quick-video-loop-band" hidden></div></div>
-          <input id="quick-video-seek" type="range" min="0" max="0" step="any" value="0" aria-label="播放进度" disabled>
+          <div class="quick-video-scrubber" role="group" aria-label="播放进度与循环范围">
+            <div class="quick-video-track" aria-hidden="true"><div id="quick-video-buffered" class="quick-video-buffered"></div><div class="quick-video-played"></div><div id="quick-video-loop-band" hidden></div></div>
+            <input id="quick-video-seek" type="range" min="0" max="0" step="any" value="0" aria-label="播放进度" disabled>
+            <input class="quick-video-range-point" type="range" min="0" max="0" step="any" value="0" data-loop-start aria-label="循环入点" aria-keyshortcuts="I" disabled hidden>
+            <input class="quick-video-range-point" type="range" min="0" max="0" step="any" value="0" data-loop-end aria-label="循环出点" aria-keyshortcuts="O" disabled hidden>
+          </div>
+          <button id="quick-video-loop" class="icon-button" type="button" aria-label="区间循环" title="区间循环" aria-pressed="false" disabled><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          <span id="quick-video-loop-status" role="status"></span>
         </div>
         <div class="quick-video-actions">
           <button id="quick-video-play" class="icon-button quick-video-play" type="button" aria-label="播放" title="播放（空格）" aria-keyshortcuts="Space K ArrowLeft ArrowRight M F" disabled><svg aria-hidden="true"><use href="#i-media-play"/></svg></button>
           <span class="quick-video-time"><span id="quick-video-elapsed">0:00</span><span class="quick-video-time-divider"> / </span><span id="quick-video-duration">--:--</span></span>
           <div class="quick-video-options">
-            <button id="quick-video-loop" class="button subtle" type="button" aria-expanded="false" aria-controls="quick-video-loop-panel" disabled>区间循环</button>
             <button id="quick-video-mute" class="icon-button" type="button" aria-label="静音" title="静音（M）"><svg aria-hidden="true"><use href="#i-media-volume"/></svg></button>
             <input id="quick-video-volume" class="quick-video-volume" type="range" min="0" max="100" value="100" aria-label="音量">
             <select id="quick-video-speed" class="quick-video-speed" aria-label="播放速度" title="播放速度"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
             <button id="quick-video-fullscreen" class="icon-button" type="button" aria-label="全屏" title="全屏（F）"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
           </div>
         </div>
-      </div>
-      <div id="quick-video-loop-panel" role="group" aria-label="视频区间循环" hidden>
-        <label>起点（秒）<input type="number" min="0" step=".001" aria-label="循环起点（秒）" data-loop-start></label>
-        <button class="button subtle" type="button" data-loop-set="start">用当前帧</button>
-        <label>终点（秒）<input type="number" min="0" step=".001" aria-label="循环终点（秒）" data-loop-end></label>
-        <button class="button subtle" type="button" data-loop-set="end">用当前帧</button>
-        <button class="button primary" type="button" aria-pressed="false" data-loop-apply>开始循环</button>
-        <small data-loop-status role="status"></small>
       </div>
     </div>
     <p id="quick-preview-message" role="status"></p>

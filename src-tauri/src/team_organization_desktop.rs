@@ -189,3 +189,39 @@ pub(crate) async fn team_set_collection_membership(
     desktop_ids(&mut result.asset_ids);
     Ok(result)
 }
+
+#[tauri::command]
+pub(crate) async fn team_replace_collection_member(
+    team: tauri::State<'_, Desktop>,
+    team_id: String,
+    id: Uuid,
+    previous_id: String,
+    replacement_id: String,
+) -> Result<AssetCollection, String> {
+    let active = team.connection_for_team(&team_id)?;
+    let request = team.authenticated_request(
+        &active.config,
+        Method::PATCH,
+        &format!("{ROUTE}/collections/{id}/members/relink"),
+        body(&CollectionReplacement {
+            previous_id: team_asset(&previous_id)?.to_string(),
+            replacement_id: team_asset(&replacement_id)?.to_string(),
+        })?,
+    );
+    let response = Desktop::send(request).await?;
+    if team.active_connection()? != active {
+        return Err("团队工作空间已切换".into());
+    }
+    if response.status() == StatusCode::NOT_FOUND
+        && !response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/json"))
+    {
+        return Err("当前 NAS 团队服务需要更新，才能重新定位合集原件".into());
+    }
+    let mut result: AssetCollection = Desktop::decode_response(response).await?;
+    desktop_ids(&mut result.asset_ids);
+    Ok(result)
+}

@@ -1,9 +1,10 @@
-const tabNames = ['tags', 'favorites', 'shortcuts'];
+const tabNames = ['tags', 'collections', 'favorites', 'shortcuts'];
 const pathKey = path => typeof path === 'string' ? path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase() : '';
 const windowsPath = path => path.replaceAll('/', '\\');
 const baseName = path => path.split('/').filter(Boolean).at(-1);
 
-export function initFileTeamOrganizer({root, request, networkPaths, openFolder, revealFile, getDirectory, selectedFile, notify}) {
+export function initFileTeamOrganizer({root, request, networkPaths, openFolder, revealFile, getDirectory, selectedFile,
+  loadCollections, updateCollectionSelection, notify}) {
   const tabs = [...root.querySelectorAll('[data-file-team-tab]')];
   const sections = Object.fromEntries(tabNames.map(name => [name, root.querySelector('#file-team-' + name)]));
   const status = root.querySelector('[data-file-team-status]');
@@ -58,6 +59,7 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
     row.append(name);
     if (remove) {
       const unpin = button('×', remove);
+      unpin.classList.add('file-team-unpin');
       unpin.title = '取消团队固定';
       unpin.setAttribute('aria-label','取消固定 ' + baseName(record.path));
       unpin.disabled = !writable();
@@ -67,7 +69,11 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
   }
   function render() {
     if (!visible) return;
-    status.hidden = Boolean(snapshot?.available && !failed);
+    status.hidden = activeTab === 'collections' || Boolean(snapshot?.available && !failed);
+    if (activeTab === 'collections') {
+      updateCollectionSelection();
+      return;
+    }
     status.textContent = failed ? '团队同步暂时不可用' : !loaded ? '正在连接团队…'
       : snapshot?.configured ? '此功能需要新版团队服务' : '在团队设置中连接团队';
     const entry = byPath.get(pathKey(currentPath));
@@ -164,7 +170,10 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
     activeTag = '';
     render();
     publish();
-    if (visible) return refresh();
+    if (visible) {
+      if (activeTab === 'collections') void loadCollections();
+      return refresh();
+    }
   }
   async function write(kind,path,enabled,tag) {
     if (!path || !writable()) return false;
@@ -211,6 +220,7 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
     }
     for (const name of tabNames) sections[name].hidden = name !== tab;
     render();
+    if (visible && tab === 'collections') void loadCollections();
   }
   for (const item of tabs) item.addEventListener('click', () => show(item.dataset.fileTeamTab));
   tabs[0].parentElement.addEventListener('keydown', event => {
@@ -242,7 +252,11 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
     setVisible(next) {
       if (visible === next) return;
       visible = next;
-      if (visible) { selectionChanged(); void refresh(); }
+      if (visible) {
+        selectionChanged();
+        if (activeTab === 'collections') void loadCollections();
+        void refresh();
+      }
     },
     async pinFolders(entries) {
       for (const {path} of entries) if (!await write('pin',path,true)) break;

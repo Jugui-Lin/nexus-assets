@@ -31,6 +31,7 @@ const sidebarPinKey = 'nexus-file-workspace-sidebar-pins-v1';
 const tabSessionKey = 'nexus-file-workspace-tab-session-v1';
 const pendingShellPathKey = 'nexus-file-shell-pending-v1';
 const subfolderDepthKey = 'nexus-file-workspace-subfolder-depth-v1';
+const materialFolderPreferencesKey = 'nexus-file-material-folder-preferences-v1';
 const networkLocation = 'nexus:network';
 const treeWorkers = 2;
 const treeRetryDelays = [180,450,900];
@@ -40,6 +41,7 @@ const iconSizes = ['small','medium','large','extra-large'];
 const thumbnailSizes = {medium:128,large:192,'extra-large':256};
 const materialThumbnailSizes = {small:192,medium:256,large:384,'extra-large':512};
 const defaultMaterialDisplay = {view:'masonry',iconSize:'medium',fit:'contain'};
+const recentMaterialOrder = {sortBy:'date',descending:true};
 const materialPageDistance = 480;
 const materialPageWindow = 5;
 const cancelledSystemMenu = Symbol('cancelled system menu');
@@ -51,6 +53,15 @@ let tabSequence = 0;
 function subfolderDepth(value) {
   const depth = Number(value);
   return Number.isInteger(depth) && depth >= 1 && depth <= 3 ? depth : undefined;
+}
+
+function readMaterialFolderPreferences(storage) {
+  try {
+    const saved = JSON.parse(storage.getItem(materialFolderPreferencesKey));
+    if (Array.isArray(saved)) return new Map(saved.slice(-historyLimit).filter(entry =>
+      Array.isArray(entry) && typeof entry[0] === 'string' && entry[0] && entry[1] && typeof entry[1] === 'object'));
+  } catch {}
+  return new Map();
 }
 
 function sameSubfolderScope(scope, include, depth) {
@@ -275,7 +286,7 @@ function createTab() {
     history:[],index:-1,snapshot:null,request:null,selected:null,query:'',scrollTop:0,status:'',
     error:false,view:'details',driveView:'grid',iconSize:'medium',driveIconSize:'medium',
     sortBy:'name',descending:false,groupBy:'none',stalePaths:new Map(),collapsedDateGroups:new Set(),
-    expandedSequences:new Set(),
+    expandedSequences:new Set(),materialPositions:new Map(),materialBeforeFolder:null,
     selection:new Map(),selectionAnchor:null,selectionRevision:0,
   };
 }
@@ -403,7 +414,7 @@ function gridThumbnails(scroller,tbody,{root,thumbnail,folderThumbnail,sequenceT
         badge.className = 'local-explorer-file-badge';
         visual.append(badge);
       }
-      button.insertBefore(visual,button.querySelector('.local-explorer-entry-name'));
+      button.insertBefore(visual,button.querySelector('.file-material-card-caption, .local-explorer-entry-name'));
     }
     row.setAttribute('data-has-thumbnail','');
     onPreview();
@@ -601,8 +612,9 @@ export function initLocalExplorer({
       getSelectedEntries:() => [],getVisibleFileEntries:() => [],getTabCount:() => 0,applyPreferences:() => {},clearRecentFolders:() => {},refreshAssetDetails:() => {},refreshPreviewCacheSettings:() => {},
       setMaterialFolderView:(_active,moveContent) => moveContent?.(),setMaterialFormats:() => false,applyMaterialSort:() => false,
       setMaterialSelectionFilter:() => false,setMaterialDisplay:() => false,
-      getMaterialIncludeSubfolders:() => false,canMaterialIncludeSubfolders:() => false,setMaterialIncludeSubfolders:() => false,
-      getMaterialSubfolderDepth:() => undefined,setMaterialSubfolderDepth:() => false,
+      getMaterialIncludeSubfolders:() => false,canMaterialIncludeSubfolders:() => false,setMaterialScope:() => false,
+      getMaterialSubfolderDepth:() => undefined,setMaterialRecentSort:() => false,
+      materialDriveAliasChanged:() => false,
       focusDirectorySearch:() => false,setDirectorySearch:() => false,selectVisibleMaterialRows:() => false,
       getMaterialSort:() => ({sortBy:'name',descending:false}),
       getMaterialDisplay:() => ({view:defaultMaterialDisplay.view,size:defaultMaterialDisplay.iconSize,fit:defaultMaterialDisplay.fit}),
@@ -727,21 +739,21 @@ export function initLocalExplorer({
   let marqueeFrame = 0;
   let suppressMarqueeClick = false;
   let transferRevision = 0;
-  let materialFolderView = null;
-  let materialIncludeSubfolders = false;
-  let materialSubfolderDepth;
-  try { materialSubfolderDepth = subfolderDepth(storage.getItem(subfolderDepthKey)); } catch {}
+  let materialFolderView = false;
+  const materialFolderPreferences = readMaterialFolderPreferences(storage);
+  const materialDefaults = {...defaultMaterialDisplay,sortBy:'name',descending:false,groupBy:'none',includeSubfolders:false,depth:null};
+  try { materialDefaults.depth = subfolderDepth(storage.getItem(subfolderDepthKey)) ?? null; } catch {}
+  let materialDefaultsInitialized = false;
+  let materialRecentSort = false;
   let materialFormats;
   let materialSelectionFilter;
   const materialFacetsChanged = new EventTarget();
   const materialScopeChanged = new EventTarget();
-  let materialDisplay;
   let materialPageFrame;
   let masonryFrame;
   let masonryWidth;
-  let masonryPrependAnchor;
+  let masonryScrollAnchor;
   let entryTabStop;
-  const materialOrder = {sortBy:'name',descending:false};
 
   const isActive = () => !root.hidden && !root.classList.contains('hidden');
   const addressCompletion = initExplorerAddressCompletion({input:address,popup:form.querySelector('[data-address-completions]'),
@@ -760,7 +772,7 @@ export function initLocalExplorer({
   const catalogOnly = () => tab.searchScope === 'library' && Boolean(tab.catalogQuery);
   const searchText = () => tab.searchScope === 'folder' ? tab.query : tab.catalogQuery;
   const isDriveView = snapshot => snapshot && (!snapshot.directory || snapshot.directory === networkLocation);
-  const fileViewSettings = () => materialFolderView ?? tab;
+  const fileViewSettings = () => materialFolderView ? materialPreferencesFor(getCurrentDirectory()) : tab;
   const materialCards = () => Boolean(materialFolderView && ['grid','masonry'].includes(fileViewSettings().view));
   const materialBrowsing = snapshot => Boolean(materialFolderView && snapshot?.directory && !isDriveView(snapshot));
   const getCurrentDirectory = () => !isDriveView(tab.snapshot) && tab.snapshot?.directory || null;
@@ -803,14 +815,42 @@ export function initLocalExplorer({
   };
   const isDownloads = directory => Boolean(directory && (places?.folders || []).some(folder =>
     folder.id === 'downloads' && pathKey(folder.path) === pathKey(directory)));
+  const materialPreferenceKey = directory => directory && directory !== networkLocation
+    ? assetSearchKey?.(directory) || treePathKey(directory) : '';
+  function materialPreferencesFor(directory) {
+    const key = materialPreferenceKey(directory);
+    const saved = key && (materialFolderPreferences.get(key) || materialFolderPreferences.get(treePathKey(directory)));
+    if (!saved) return materialDefaults;
+    return {
+      sortBy:sortFields.includes(saved.sortBy) ? saved.sortBy : materialDefaults.sortBy,
+      descending:saved.descending === true,
+      groupBy:saved.groupBy === 'date' ? 'date' : 'none',
+      view:saved.view === 'masonry' || listViews.includes(saved.view) ? saved.view : materialDefaults.view,
+      iconSize:iconSizes.includes(saved.iconSize) ? saved.iconSize : materialDefaults.iconSize,
+      fit:['contain','cover','scale-down'].includes(saved.fit) ? saved.fit : materialDefaults.fit,
+      includeSubfolders:saved.includeSubfolders === true,
+      depth:Object.hasOwn(saved,'depth') ? subfolderDepth(saved.depth) ?? null : materialDefaults.depth,
+    };
+  }
+  function writeMaterialPreferences(directory,changes) {
+    const key = materialPreferenceKey(directory);
+    if (!key) return;
+    const updated = {...materialPreferencesFor(directory),...changes};
+    materialFolderPreferences.delete(treePathKey(directory));
+    materialFolderPreferences.delete(key);
+    materialFolderPreferences.set(key,updated);
+    if (materialFolderPreferences.size > historyLimit) materialFolderPreferences.delete(materialFolderPreferences.keys().next().value);
+    try { storage.setItem(materialFolderPreferencesKey,JSON.stringify([...materialFolderPreferences])); } catch {}
+  }
   const orderFor = (item,directory) => materialFolderView && directory && directory !== networkLocation
-    ? materialOrder : isDownloads(directory) ? item.downloadsOrder || defaultDownloadsOrder : item;
+    ? materialRecentSort ? recentMaterialOrder : materialPreferencesFor(directory)
+    : isDownloads(directory) ? item.downloadsOrder || defaultDownloadsOrder : item;
   const formatsFor = directory => materialFolderView && directory && directory !== networkLocation ? materialFormats : undefined;
   const materialFilterFor = directory => materialFolderView && directory && directory !== networkLocation ? materialSelectionFilter : undefined;
   const canIncludeSubfolders = directory => Boolean(materialFolderView && directory &&
     directory !== networkLocation && !/^(?:\\\\\?\\UNC\\|\\\\)[^\\/]+[\\/]?$/i.test(directory));
-  const materialSubfoldersFor = directory => materialIncludeSubfolders && canIncludeSubfolders(directory);
-  const materialDepthFor = directory => materialSubfoldersFor(directory) ? materialSubfolderDepth : undefined;
+  const materialSubfoldersFor = directory => canIncludeSubfolders(directory) && materialPreferencesFor(directory).includeSubfolders;
+  const materialDepthFor = directory => materialSubfoldersFor(directory) ? materialPreferencesFor(directory).depth ?? undefined : undefined;
   function getMaterialScopeState() {
     const {snapshot,request} = tab;
     return {
@@ -823,7 +863,10 @@ export function initLocalExplorer({
   function setOrder(changes) {
     tab.emptyFallback = false;
     const directory = getCurrentDirectory();
-    if (materialFolderView && directory) Object.assign(materialOrder,changes);
+    if (materialFolderView && directory) {
+      materialRecentSort = false;
+      writeMaterialPreferences(directory,changes);
+    }
     else if (isDownloads(directory)) tab.downloadsOrder = {...orderFor(tab,directory),...changes};
     else Object.assign(tab,changes);
   }
@@ -1070,6 +1113,12 @@ export function initLocalExplorer({
   function updateControls() {
     const {snapshot,selected,index,history,request,fileAction:activeFileAction} = tab;
     const blocked = request || activeFileAction;
+    if (!blocked && tab.pendingMaterialDrive) {
+      const item = tab;
+      const drive = item.pendingMaterialDrive;
+      item.pendingMaterialDrive = undefined;
+      queueMicrotask(() => { if (item === tab) materialDriveAliasChanged(drive); });
+    }
     const multiple = tab.selection.size > 1;
     const hasSelection = tab.selection.size > 0;
     const driveView = isDriveView(snapshot);
@@ -1805,7 +1854,7 @@ export function initLocalExplorer({
       if (existing && existing.classList.contains('local-explorer-sequence-frame') === inSequence) {
         existing.dataset.entryIndex = index;
         fragment.append(existing);
-      } else fragment.append(entryRow(entry,index,group,collapsed,inSequence));
+      } else fragment.append(entryRow(entry,index,group,collapsed,inSequence,cards));
     };
     sequenceGroups = prefs.stackSequences ? groupExplorerRenderSequences(entries,treePathKey) : new Map();
     const expanded = new Set();
@@ -1855,7 +1904,7 @@ export function initLocalExplorer({
         row.dataset.sequenceCoverIndex = sequence.frames[0].index;
         existing.button.dataset.explorerSequenceToggle = sequence.representativeIndex;
         fragment.append(row);
-      } else fragment.append(sequenceRow(sequence,group,collapsed,open));
+      } else fragment.append(sequenceRow(sequence,group,collapsed,open,cards));
       if (open) {
         expanded.add(sequence.key);
         const frames = [...sequence.frames].sort((a,b) => a.index - b.index);
@@ -1866,7 +1915,19 @@ export function initLocalExplorer({
     return fragment;
   }
 
-  function entryRow(entry,index,group,collapsed,inSequence = false) {
+  function materialCardCaption(label,filename) {
+    const caption = element('span','file-material-card-caption');
+    caption.append(label);
+    const dot = filename.lastIndexOf('.');
+    if (dot > 0 && dot < filename.length - 1) {
+      const format = element('small','file-material-format',filename.slice(dot + 1).toUpperCase());
+      format.setAttribute('aria-hidden','true');
+      caption.append(format);
+    }
+    return caption;
+  }
+
+  function entryRow(entry,index,group,collapsed,inSequence,cards) {
     const row = element('tr',inSequence ? 'local-explorer-sequence-frame' : '');
     row.dataset.entryIndex = index;
     if (group !== null) row.dataset.explorerDateGroup = group;
@@ -1877,26 +1938,19 @@ export function initLocalExplorer({
     const name = displayEntryName(entry);
     button.setAttribute('aria-label',name + (entry.isDirectory ? '，文件夹' : ''));
     button.toggleAttribute('data-directory',entry.isDirectory);
-    if (materialCards()) {
-      row.toggleAttribute('data-material-folder',entry.isDirectory);
-      if (!entry.isDirectory) {
-        const dot = entry.name.lastIndexOf('.');
-        if (dot > 0 && dot < entry.name.length - 1) {
-          button.dataset.materialFormat = entry.name.slice(dot + 1).toUpperCase();
-        }
-      }
-    }
+    if (cards) row.toggleAttribute('data-material-folder',entry.isDirectory);
     button.append(svg(entry.isDirectory ? 'folder' : 'notes'));
     if (entry.isDirectory) {
       const preview = element('span','local-explorer-folder-preview');
       preview.setAttribute('aria-hidden','true');
       button.append(preview);
     }
-    button.append(element('span','local-explorer-entry-name',name));
+    const label = element('span','local-explorer-entry-name',name);
+    button.append(cards ? materialCardCaption(label,entry.isDirectory ? '' : entry.name) : label);
     const nameCell = element('td');
     nameCell.append(button);
-    if (materialCards() && !entry.isDirectory) {
-      if (onOpenMaterialVideo) addMaterialVideoCard(entry,button,nameCell,svg('play'));
+    if (cards && !entry.isDirectory) {
+      if (onOpenMaterialVideo) addMaterialVideoCard(entry,button);
       if (materialFavorite) {
         const star = element('button','file-material-card-favorite');
         star.type = 'button';
@@ -1941,7 +1995,7 @@ export function initLocalExplorer({
     }
   }
 
-  function sequenceRow(sequence,group,collapsed,open) {
+  function sequenceRow(sequence,group,collapsed,open,cards) {
     const row = element('tr','local-explorer-sequence-stack');
     row.dataset.sequenceCoverIndex = sequence.frames[0].index;
     if (group !== null) row.dataset.explorerDateGroup = group;
@@ -1951,17 +2005,14 @@ export function initLocalExplorer({
     const button = element('button','local-explorer-sequence-toggle');
     button.type = 'button';
     button.dataset.explorerSequenceToggle = sequence.representativeIndex;
-    if (materialCards()) {
-      const dot = sequence.frames[0].entry.name.lastIndexOf('.');
-      if (dot > 0) button.dataset.materialFormat = sequence.frames[0].entry.name.slice(dot + 1).toUpperCase();
-    }
     button.setAttribute('aria-expanded',String(open));
     if (contextMenu) button.setAttribute('aria-haspopup','menu');
     const number = frame => String(frame).padStart(sequence.padding,'0');
     button.title = `${sequence.label} · ${number(sequence.first)}–${number(sequence.last)}`;
     const chevron = svg('chevron');
     chevron.setAttribute('data-explorer-sequence-chevron','');
-    button.append(chevron,svg('stack'),element('span','',sequence.label),
+    const label = element('span',cards ? 'local-explorer-entry-name' : '',sequence.label);
+    button.append(chevron,svg('stack'),cards ? materialCardCaption(label,sequence.frames[0].entry.name) : label,
       element('span','local-explorer-sequence-count',displayNumber.format(sequence.frames.length) + ' 帧'));
     cell.append(button);
     return row;
@@ -2071,6 +2122,10 @@ export function initLocalExplorer({
 
   function selectEntry(entry,{toggle = false,range = false} = {}) {
     const {selection} = tab;
+    if (materialBrowsing(tab.snapshot)) {
+      if (!entry?.isDirectory) tab.materialBeforeFolder = null;
+      else if (tab.selected && !tab.selected.isDirectory) tab.materialBeforeFolder = tab.selected;
+    }
     tab.selectionRevision++;
     if (!entry) {
       if (!toggle) {
@@ -2134,13 +2189,13 @@ export function initLocalExplorer({
 
   function updateView() {
     clearEntryHover();
-    const {view,iconSize} = fileViewSettings();
+    const {view,iconSize,fit} = fileViewSettings();
     const iconView = view === 'grid' || view === 'masonry';
     const driveGrid = tab.driveView === 'grid';
-    const cards = materialCards() && Boolean(getCurrentDirectory());
+    const cards = materialFolderView && iconView && Boolean(getCurrentDirectory());
     if (cardPresentationChanged(cards)) drawSelection();
     table.toggleAttribute('data-material-masonry',cards && view === 'masonry');
-    if (cards) table.dataset.materialFit = materialFolderView.fit;
+    if (cards) table.dataset.materialFit = fit;
     else table.removeAttribute('data-material-fit');
     table.classList.toggle('local-explorer-grid',iconView);
     if (iconView || view === 'details') table.removeAttribute('data-explorer-display');
@@ -2222,8 +2277,8 @@ export function initLocalExplorer({
       tbody.removeAttribute('data-masonry-positioned');
       return;
     }
-    const retainedAnchor = masonryPrependAnchor?.snapshot === tab.snapshot &&
-      masonryPrependAnchor.scrollTop === scroller.scrollTop ? masonryPrependAnchor : null;
+    const retainedAnchor = masonryScrollAnchor?.snapshot === tab.snapshot &&
+      masonryScrollAnchor.scrollTop === scroller.scrollTop ? masonryScrollAnchor : null;
     const anchor = retainedAnchor?.anchor ?? visibleRowAnchor(tab.snapshot.entries);
     const style = getComputedStyle(tbody);
     const cssNumber = property => Number.parseFloat(style.getPropertyValue(property)) || 0;
@@ -2271,7 +2326,7 @@ export function initLocalExplorer({
       bottoms[column] += height + gap;
     }
     tbody.style.setProperty('--material-masonry-height',Math.max(...bottoms) + paddingEnd + 'px');
-    if (anchor && restoreRowAnchor(anchor,tab.snapshot.entries) && retainedAnchor)
+    if (anchor && restoreRowAnchor(anchor,tab.snapshot.entries,retainedAnchor?.relativeToViewport) && retainedAnchor)
       retainedAnchor.scrollTop = scroller.scrollTop;
   }
 
@@ -2382,7 +2437,7 @@ export function initLocalExplorer({
     updateView();
     if (extensionAnchor && restoreRowAnchor(extensionAnchor,snapshot.entries) &&
         extendMaterial === 'previous' && table.hasAttribute('data-material-masonry'))
-      masonryPrependAnchor = {snapshot,anchor:extensionAnchor,scrollTop:scroller.scrollTop};
+      masonryScrollAnchor = {snapshot,anchor:extensionAnchor,scrollTop:scroller.scrollTop};
     tab.scrollTop = scroller.scrollTop;
     if (extendMaterial !== 'previous') scheduleMaterialPage();
   }
@@ -2404,18 +2459,20 @@ export function initLocalExplorer({
       displayNumber.format(snapshot.total) + ' 个项目' + (snapshot.truncated ? partialLabel : '') + cacheLabel + cacheUpdateLabel;
   }
 
-  function visibleRowAnchor(entries,includeTop = false) {
+  function visibleRowAnchor(entries,includeTop = false,preferSelected = true) {
     if ((!includeTop && !scroller.scrollTop) || table.hidden) return null;
     const {top,bottom} = marqueeViewport();
-    const selected = pathKey(tab.selected?.path);
+    const selected = preferSelected ? pathKey(tab.selected?.path) : '';
     let first;
     for (const row of tbody.querySelectorAll('[data-entry-index]:not([hidden]), [data-sequence-cover-index]:not([hidden])')) {
       const bounds = row.getBoundingClientRect();
       if (bounds.bottom <= top) continue;
       if (bounds.top >= bottom) break;
-      const key = pathKey(entries[Number(row.dataset.entryIndex ?? row.dataset.sequenceCoverIndex)]?.path);
+      const index = Number(row.dataset.entryIndex ?? row.dataset.sequenceCoverIndex);
+      const key = pathKey(entries[index]?.path);
       if (!key) continue;
-      const anchor = {key,top:bounds.top,offset:bounds.top - top,height:bounds.height};
+      const anchor = {key,index,top:bounds.top,offset:bounds.top - top,height:bounds.height};
+      if (!preferSelected) return anchor;
       if (key === selected) return anchor;
       first ??= anchor;
     }
@@ -2436,15 +2493,22 @@ export function initLocalExplorer({
     return true;
   }
 
-  function rememberDirectoryPosition() {
+  function rememberDirectoryPosition(destination) {
     const key = treePathKey(getCurrentDirectory());
     if (!key || !isActive() || tab.query || catalogOnly() || !scroller.getClientRects().length) return;
-    const {entries,offset,listingOrderKey,projectFilter} = tab.snapshot;
-    directoryPositions.delete(key);
-    directoryPositions.set(key,{offset,listingOrderKey,projectFilter,formats:tab.snapshot.formats,materialFilter:tab.snapshot.materialFilter,
-      materialSubfolders:tab.snapshot.materialSubfolders,materialSubfolderDepth:tab.snapshot.materialSubfolderDepth,
-      scrollTop:scroller.scrollTop,anchor:visibleRowAnchor(entries)});
-    if (directoryPositions.size > historyLimit) directoryPositions.delete(directoryPositions.keys().next().value);
+    const {entries,offset,listingOrderKey,projectFilter,formats,materialFilter,materialSubfolders,materialSubfolderDepth,materialPages,materialFacets} = tab.snapshot;
+    const material = materialBrowsing(tab.snapshot) && materialFacets;
+    const anchor = visibleRowAnchor(entries,false,!material);
+    const absoluteIndex = offset + (anchor?.index ?? 0);
+    const page = material && materialPages?.find(page => absoluteIndex < page.offset + page.length);
+    const selected = material && tab.selected?.isDirectory && treePathKey(tab.selected.path) === treePathKey(destination)
+      ? tab.materialBeforeFolder || tab.selected : tab.selected;
+    const positions = material ? tab.materialPositions : directoryPositions;
+    positions.delete(key);
+    positions.set(key,{offset:page?.offset ?? offset,listingOrderKey,projectFilter,formats,materialFilter,
+      materialSubfolders,materialSubfolderDepth,scrollTop:scroller.scrollTop,anchor,
+      ...(material && {selected,followingPage:page?.nextOffset != null && page.nextOffset < offset + entries.length})});
+    if (positions.size > historyLimit) positions.delete(positions.keys().next().value);
   }
 
   function remember(item,path,index) {
@@ -2536,7 +2600,7 @@ export function initLocalExplorer({
     extendMaterial,
     clearCatalog = false,revealTree = true,projectFilterBypass = tab.projectFilterBypass} = {}) {
     finishMarquee(true);
-    if (treePathKey(destination) !== treePathKey(getCurrentDirectory())) rememberDirectoryPosition();
+    if (treePathKey(destination) !== treePathKey(getCurrentDirectory())) rememberDirectoryPosition(destination);
     if (syncAssetFolder && isActive()) onFolderNavigation?.(destination);
     clearTimeout(searchTimer);
     startupPending = false;
@@ -2555,8 +2619,8 @@ export function initLocalExplorer({
     const formats = formatsFor(destination);
     const materialFilter = materialFilterFor(destination);
     const materialFacets = Boolean(materialFolderView && destination && destination !== networkLocation);
-    const materialSubfolders = materialSubfoldersFor(destination);
-    const depth = materialDepthFor(destination);
+    let materialSubfolders = materialSubfoldersFor(destination);
+    let depth = materialDepthFor(destination);
     materialCacheOnly ||= materialFacets && !materialSubfolders && !force && !staleRevision && !locate &&
       !item.snapshot?.materialSubfolders && item.snapshot?.materialFromTeamIndex &&
       destinationKey === pathKey(item.snapshot?.directory);
@@ -2564,7 +2628,8 @@ export function initLocalExplorer({
     const canRemember = path => !restored && !locate && !query && offset == null &&
       treePathKey(path) !== treePathKey(item.snapshot?.directory);
     const positionFor = (path,order) => {
-      const saved = canRemember(path) && directoryPositions.get(treePathKey(path));
+      const positions = materialFacets ? item.materialPositions : directoryPositions;
+      const saved = canRemember(path) && positions.get(treePathKey(path));
       return saved && saved.listingOrderKey === order && saved.projectFilter === projectFilter && saved.formats === formats &&
         saved.materialFilter === materialFilter && sameSubfolderScope(saved,materialSubfolders,depth) ? saved : null;
     };
@@ -2590,17 +2655,23 @@ export function initLocalExplorer({
       let dateGroups;
       let result;
       let appliedOrder;
+      let materialPosition;
       if (!destination || destination === networkLocation) result = await browseDrives(destination,query,force,isCurrent);
       else {
-        const listDirectory = ({sortBy,descending,groupBy},directory = destination) => {
+        const listDirectory = ({sortBy,descending,groupBy},directory = destination,continuation) => {
           appliedOrder = listingOrderKey({sortBy,descending,groupBy});
           dateGroups = groupBy === 'date' ? dateGroupBoundaries() : undefined;
           const order = sortBy !== 'name' || descending || dateGroups ? {sortBy,descending,dateGroups} : undefined;
-          const pageOffset = offset ?? (!rememberedPath ? positionFor(directory,appliedOrder)?.offset : undefined);
+          const position = positionFor(directory,appliedOrder);
+          if (!continuation) materialPosition = materialFacets ? position : null;
+          const selected = continuation ? null : materialPosition ? materialPosition.selected?.path : rememberedPath;
+          const pageOffset = continuation?.nextOffset ?? offset ?? ((materialPosition || !rememberedPath) ? position?.offset : undefined);
+          const cacheOnly = materialCacheOnly || continuation && Boolean(continuation.materialFromSharedCache ||
+            continuation.materialFromDisk || continuation.materialFromTeamIndex);
           return browse({address:destination,...(pageOffset != null && {offset:pageOffset}),
-            ...(materialCacheOnly ? {materialCacheOnly:true} : force ? {refresh:true} : {}),
+            ...(cacheOnly ? {materialCacheOnly:true} : force && !continuation ? {refresh:true} : {}),
             ...(order && {order}),...(query && {query}),...(prefs.showHidden && {showHidden:true}),
-            ...(projectFilter && {projectFilter}),...(rememberedPath && {rememberedPath}),
+            ...(projectFilter && {projectFilter}),...(selected && {rememberedPath:selected}),
             ...(formats && {formats}),
             ...(materialFilter && {materialFilter}),
             ...(materialFacets && {materialFacets}),
@@ -2613,13 +2684,31 @@ export function initLocalExplorer({
         if (!isCurrent()) return false;
         const actualOrder = orderFor(item,result?.directory);
         const resolvedFilter = activeProjectFilter(result?.directory,projectFilterBypass);
-        const actualRemembered = !result?.selectedPath && canRemember(result?.directory) &&
+        const resolvedSubfolders = materialSubfoldersFor(result?.directory);
+        const resolvedDepth = materialDepthFor(result?.directory);
+        const actualRemembered = !materialPosition && !result?.selectedPath && canRemember(result?.directory) &&
           directorySelections.get(result?.directory);
         if (listingOrderKey(actualOrder) !== appliedOrder || projectFilter !== resolvedFilter ||
+            materialSubfolders !== resolvedSubfolders || depth !== resolvedDepth ||
             actualRemembered && actualRemembered !== rememberedPath) {
           projectFilter = resolvedFilter;
+          materialSubfolders = resolvedSubfolders;
+          depth = resolvedDepth;
+          Object.assign(request,{sortBy:actualOrder.sortBy,descending:actualOrder.descending,groupBy:actualOrder.groupBy,
+            projectFilter,materialSubfolders,materialSubfolderDepth:depth});
           rememberedPath = actualRemembered || rememberedPath;
           result = await listDirectory(actualOrder,result?.directory);
+        }
+        if (isCurrent() && materialPosition?.followingPage && result?.offset === materialPosition.offset &&
+            result.nextOffset != null) {
+          // A viewport near the end of a loaded page may need the following page in order to scroll back to its anchor.
+          try {
+            const next = await listDirectory(actualOrder,result.directory,result);
+            if (!isCurrent()) return false;
+            if (pathKey(next.directory) === pathKey(result.directory)) {
+              result = {...extendMaterialPage(result,next,'next',result.nextOffset),selectedPath:result.selectedPath};
+            }
+          } catch { /* The first page can still open when the adjacent cache page became unavailable. */ }
         }
       }
       if (!isCurrent()) return false;
@@ -2641,8 +2730,9 @@ export function initLocalExplorer({
       else if (item.stalePaths.get(destinationKey) === staleRevision) item.stalePaths.delete(destinationKey);
       const previous = item.snapshot;
       const newDirectory = pathKey(result.directory) !== pathKey(previous?.directory);
-      const savedPosition = newDirectory && (!result.selectedPath || treePathKey(result.selectedPath) === treePathKey(rememberedPath))
-        ? positionFor(result.directory,appliedOrder) : null;
+      const savedPath = materialPosition ? materialPosition.selected?.path : rememberedPath;
+      const savedPosition = newDirectory && (!result.selectedPath || treePathKey(result.selectedPath) === treePathKey(savedPath))
+        ? materialPosition || positionFor(result.directory,appliedOrder) : null;
       const position = savedPosition?.offset === result.offset ? savedPosition : null;
       if (newDirectory && item.selected && !isDriveView(previous))
         directorySelections.remember(previous?.directory,item.selected.path);
@@ -2664,6 +2754,7 @@ export function initLocalExplorer({
         item.selection.clear();
         item.selected = item.selectionAnchor = null;
       }
+      if (newScope || filterChanged) item.materialBeforeFolder = null;
       const entriesOnPage = new Map(result.entries.map(entry => [pathKey(entry.path),entry]));
       if (locate && !preserveSelection) {
         item.selectionRevision++;
@@ -2689,10 +2780,13 @@ export function initLocalExplorer({
         item.selectionAnchor = item.selected ? pathKey(item.selected.path) : null;
       } else if (result.selectedPath && !preserveSelection) {
         const key = pathKey(result.selectedPath);
-        const selected = entriesOnPage.get(key);
+        const selected = entriesOnPage.get(key) ||
+          (materialPosition?.selected && treePathKey(materialPosition.selected.path) === treePathKey(result.selectedPath)
+            ? materialPosition.selected : null);
         if (selected) {
-          item.selection.set(key,selected);
-          item.selectionAnchor = key;
+          const selectionKey = pathKey(selected.path);
+          item.selection.set(selectionKey,selected);
+          item.selectionAnchor = selectionKey;
           item.selected = selected;
         }
       } else if (item.selection.size) {
@@ -2725,7 +2819,10 @@ export function initLocalExplorer({
         render(previous,{revealTree});
         if (restored) scroller.scrollTop = item.scrollTop;
         else if (position && scroller.getClientRects().length) {
-          if (!position.anchor || !restoreRowAnchor(position.anchor,result.entries,true)) scroller.scrollTop = position.scrollTop;
+          if (position.anchor && restoreRowAnchor(position.anchor,result.entries,true)) {
+            if (table.hasAttribute('data-material-masonry'))
+              masonryScrollAnchor = {snapshot:item.snapshot,anchor:position.anchor,scrollTop:scroller.scrollTop,relativeToViewport:true};
+          } else scroller.scrollTop = position.scrollTop;
           item.scrollTop = scroller.scrollTop;
         }
         if (focusList && isActive() && scroller.getClientRects().length) {
@@ -2740,8 +2837,9 @@ export function initLocalExplorer({
         locate?.onFailure?.();
         if (item === tab && materialFolderView && destinationKey === pathKey(item.snapshot?.directory) &&
             !sameSubfolderScope(item.snapshot,materialSubfolders,depth)) {
-          materialIncludeSubfolders = Boolean(item.snapshot?.materialSubfolders);
-          if (materialIncludeSubfolders) saveMaterialSubfolderDepth(item.snapshot.materialSubfolderDepth);
+          const includeSubfolders = Boolean(item.snapshot?.materialSubfolders);
+          writeMaterialPreferences(item.snapshot.directory,{includeSubfolders,
+            ...(includeSubfolders && {depth:item.snapshot.materialSubfolderDepth ?? null})});
         }
         const message = String(failure?.message || failure || '无法读取这个位置。');
         report(item,message,true);
@@ -2811,6 +2909,7 @@ export function initLocalExplorer({
   function copyTabPresentation(source,keepSelection = false) {
     return Object.assign(createTab(),{
       history:[...source.history],index:source.index,sessionPath:source.sessionPath,initialPath:source.initialPath,
+      materialPositions:new Map(source.materialPositions),
       snapshot:source.snapshot && {...source.snapshot,selectedPath:null},
       searchScope:source.searchScope,catalogQuery:source.catalogQuery,query:source.query,
       view:source.view,driveView:source.driveView,iconSize:source.iconSize,driveIconSize:source.driveIconSize,
@@ -3426,8 +3525,13 @@ export function initLocalExplorer({
     const anchor = keepAnchor && !drives && entries &&
       (settings.view !== view || view === 'grid' && iconSizes.includes(size) && settings.iconSize !== size)
       ? visibleRowAnchor(entries) : null;
-    settings[drives ? 'driveView' : 'view'] = view;
-    if (view === 'grid' && iconSizes.includes(size)) settings[drives ? 'driveIconSize' : 'iconSize'] = size;
+    const iconSize = view === 'grid' && iconSizes.includes(size);
+    if (materialFolderView && !drives && getCurrentDirectory()) {
+      writeMaterialPreferences(getCurrentDirectory(),{view,...(iconSize && {iconSize:size})});
+    } else {
+      settings[drives ? 'driveView' : 'view'] = view;
+      if (iconSize) settings[drives ? 'driveIconSize' : 'iconSize'] = size;
+    }
     updateView();
     if (anchor) restoreRowAnchor(anchor,entries,true);
     scheduleMaterialPage();
@@ -3441,8 +3545,11 @@ export function initLocalExplorer({
     const focusedEntry = owner.activeElement?.closest('tr[data-entry-index]');
     const focusedPath = entries && tbody.contains(focusedEntry) && entries[Number(focusedEntry.dataset.entryIndex)]?.path;
     moveContent?.();
-    materialFolderView = active ? materialDisplay ??= {...defaultMaterialDisplay,
-      ...(thumbnailSizes[tab.iconSize] && {iconSize:tab.iconSize})} : null;
+    materialFolderView = Boolean(active);
+    if (active && !materialDefaultsInitialized) {
+      materialDefaultsInitialized = true;
+      if (thumbnailSizes[tab.iconSize]) materialDefaults.iconSize = tab.iconSize;
+    }
     if (entries) {
       updateView();
       scroller.scrollLeft = scrollLeft;
@@ -3478,24 +3585,34 @@ export function initLocalExplorer({
     return navigate(directory,{query:tab.request?.query ?? tab.query,offset:0});
   }
 
-  function setMaterialIncludeSubfolders(value) {
-    if (!canIncludeSubfolders(getCurrentDirectory()) || materialIncludeSubfolders === Boolean(value)) return false;
-    materialIncludeSubfolders = Boolean(value);
+  function materialDriveAliasChanged(drive) {
+    const directory = getCurrentDirectory();
+    if (!materialFolderView || !isActive() || catalogOnly() || treePathKey(directory).slice(0,2) !== drive) return false;
+    if (tab.request || tab.fileAction) {
+      tab.pendingMaterialDrive = drive;
+      return false;
+    }
+    if (refreshMaterialListing()) return true;
+    const {view,iconSize,fit} = materialPreferencesFor(directory);
+    const renderedView = table.hasAttribute('data-material-masonry') ? 'masonry'
+      : table.classList.contains('local-explorer-grid') ? 'grid' : table.dataset.explorerDisplay || 'details';
+    const renderedSize = table.dataset.explorerZoom;
+    const renderedFit = table.dataset.materialFit;
+    if (view === renderedView && (!renderedSize || renderedSize === iconSize) && (!renderedFit || renderedFit === fit)) return false;
+    const entries = tab.snapshot.entries;
+    const anchor = visibleRowAnchor(entries);
+    updateView();
+    if (anchor) restoreRowAnchor(anchor,entries,true);
     return true;
   }
 
-  function saveMaterialSubfolderDepth(depth) {
-    materialSubfolderDepth = depth;
-    try {
-      if (depth == null) storage.removeItem(subfolderDepthKey);
-      else storage.setItem(subfolderDepthKey,String(depth));
-    } catch {}
-  }
-
-  function setMaterialSubfolderDepth(value) {
-    const depth = subfolderDepth(value);
-    if (!canIncludeSubfolders(getCurrentDirectory()) || depth === materialSubfolderDepth) return false;
-    saveMaterialSubfolderDepth(depth);
+  function setMaterialScope(includeSubfolders,value) {
+    const directory = getCurrentDirectory();
+    if (!canIncludeSubfolders(directory)) return false;
+    const current = materialPreferencesFor(directory);
+    const depth = includeSubfolders && value !== undefined ? subfolderDepth(value) ?? null : current.depth;
+    if (includeSubfolders === current.includeSubfolders && depth === current.depth) return false;
+    writeMaterialPreferences(directory,{includeSubfolders,depth});
     return true;
   }
 
@@ -3510,8 +3627,14 @@ export function initLocalExplorer({
   }
 
   function applyMaterialSort({sortBy,descending} = {}) {
-    if (!sortFields.includes(sortBy)) return false;
-    Object.assign(materialOrder,{sortBy,descending:Boolean(descending),groupBy:undefined});
+    const directory = getCurrentDirectory();
+    if (!directory || !sortFields.includes(sortBy)) return false;
+    const temporary = materialRecentSort;
+    materialRecentSort = false;
+    const current = materialPreferencesFor(directory);
+    const next = {sortBy,descending:Boolean(descending),groupBy:'none'};
+    if (listingOrderKey(current) !== listingOrderKey(next)) writeMaterialPreferences(directory,next);
+    else if (!temporary) return false;
     return refreshMaterialListing();
   }
 
@@ -3529,13 +3652,16 @@ export function initLocalExplorer({
   }
 
   function setMaterialDisplay({view,size,fit} = {}) {
-    const settings = materialDisplay ??= {...defaultMaterialDisplay};
-    const entries = materialFolderView && getCurrentDirectory() ? tab.snapshot.entries : null;
-    const anchor = entries && visibleRowAnchor(entries);
-    if (['grid','masonry','details'].includes(view)) settings.view = view;
-    if (iconSizes.includes(size)) settings.iconSize = size;
-    if (['contain','cover','scale-down'].includes(fit)) settings.fit = fit;
-    if (materialFolderView) updateView();
+    const directory = getCurrentDirectory();
+    if (!materialFolderView || !directory) return;
+    const entries = tab.snapshot.entries;
+    const anchor = visibleRowAnchor(entries);
+    writeMaterialPreferences(directory,{
+      ...(['grid','masonry','details'].includes(view) && {view}),
+      ...(iconSizes.includes(size) && {iconSize:size}),
+      ...(['contain','cover','scale-down'].includes(fit) && {fit}),
+    });
+    updateView();
     if (anchor) restoreRowAnchor(anchor,entries,true);
     scheduleMaterialPage();
   }
@@ -4684,7 +4810,7 @@ export function initLocalExplorer({
     tab.scrollTop = top;
     if (marqueeGesture?.active) queueMarqueeFrame();
     if (top !== previous) {
-      masonryPrependAnchor = undefined;
+      masonryScrollAnchor = undefined;
       scheduleMaterialPage(top > previous ? 'next' : 'previous');
     }
   },{passive:true});
@@ -4967,7 +5093,7 @@ export function initLocalExplorer({
       return {path,label:name,element:location,isDirectory:true,entries:[{path,name,isDirectory:true}],paths:[path],assetPinsOnly:true};
     }
     if (table.hidden || !tbody.contains(hit) ||
-        hit.closest('[data-explorer-row-asset],[data-material-video-open],[data-material-card-favorite]')) return null;
+        hit.closest('[data-explorer-row-asset],[data-material-card-favorite]')) return null;
     const entry = clickedEntry(hit);
     if (!entry) return null;
     const entries = (tab.selection.has(pathKey(entry.path)) ? [...tab.selection.values()] : [entry])
@@ -5023,7 +5149,7 @@ export function initLocalExplorer({
   });
   scroller.addEventListener('dblclick',event => {
     if (catalogOnly() || catalogPane?.contains(event.target) ||
-        event.target.closest('[data-explorer-row-asset],[data-material-video-open],[data-material-card-favorite]')) return;
+        event.target.closest('[data-explorer-row-asset],[data-material-card-favorite]')) return;
     if (suppressMarqueeClick || event.altKey || event.metaKey || event.shiftKey || tab.request || tab.fileAction) return;
     const sequence = event.target.closest('[data-explorer-sequence-toggle]');
     if (sequence) {
@@ -5147,7 +5273,7 @@ export function initLocalExplorer({
     const physical = current && !isDriveView(current) && current.directory;
     const assetSearchResult = catalogOnly() || catalogPane?.contains(event.target);
     const space = key === ' ' || key === 'spacebar';
-    if ((space || key === 'enter') && event.target.closest?.('[data-material-video-open],[data-material-card-favorite]')) return;
+    if ((space || key === 'enter') && event.target.closest?.('[data-material-card-favorite]')) return;
     if (sequence && !assetSearchResult && !event.altKey && !modified && !event.shiftKey && (space || key === 'enter')) {
       event.preventDefault();
       event.stopPropagation();
@@ -5246,15 +5372,18 @@ export function initLocalExplorer({
     getMaterialScopeState,subscribeMaterialScope:listener => materialScopeChanged.addEventListener('change',listener),
     getMaterialIncludeSubfolders:() => materialSubfoldersFor(getCurrentDirectory()),
     canMaterialIncludeSubfolders:() => canIncludeSubfolders(getCurrentDirectory()),
-    setMaterialIncludeSubfolders,
-    getMaterialSubfolderDepth:() => materialSubfolderDepth,
-    setMaterialSubfolderDepth,
+    getMaterialSubfolderDepth:() => materialPreferencesFor(getCurrentDirectory()).depth ?? undefined,
+    setMaterialScope,materialDriveAliasChanged,
     getTabIdentity,showTabIdentity,hasTabIdentity:(identity,path) => Boolean(tabWithIdentity(identity,path)),
     canDuplicateActive,duplicateActive,refreshAssetDetails,refreshPreviewCacheSettings,refreshMaterialFavorites,setMaterialFolderView,setMaterialFormats,applyMaterialSort,
     setMaterialSelectionFilter,setMaterialDisplay,focusDirectorySearch,setDirectorySearch,selectVisibleMaterialRows,
-    getMaterialSort:() => ({sortBy:materialOrder.sortBy,descending:materialOrder.descending}),
+    getMaterialSort() {
+      const {sortBy,descending} = orderFor(tab,getCurrentDirectory());
+      return {sortBy,descending};
+    },
+    setMaterialRecentSort(value) { materialRecentSort = Boolean(value); },
     getMaterialDisplay:() => {
-      const {view,iconSize:size,fit} = materialDisplay ?? defaultMaterialDisplay;
+      const {view,iconSize:size,fit} = materialPreferencesFor(getCurrentDirectory());
       return {view,size,fit};
     },
     findManagedTab,setTabPinned,canCloseOtherTabs,closeOtherTabs,closeManagedTab,restoreClosedTab,hasClosedTabs,

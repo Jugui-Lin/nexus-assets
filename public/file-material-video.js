@@ -9,7 +9,7 @@ export function isFileMaterialVideo(entry) {
   return Boolean(entry?.path && !entry.isDirectory && videoExtension.test(entry.path));
 }
 
-export function addMaterialVideoCard(entry,button,cell,playIcon) {
+export function addMaterialVideoCard(entry,button) {
   if (!isFileMaterialVideo(entry)) return;
   const owner = button.ownerDocument;
   const surface = owner.createElement('span');
@@ -23,15 +23,6 @@ export function addMaterialVideoCard(entry,button,cell,playIcon) {
   duration.dataset.videoDuration = entry.path;
   surface.append(duration);
   button.append(surface);
-
-  const play = owner.createElement('button');
-  play.type = 'button';
-  play.className = 'file-material-video-open';
-  play.setAttribute('data-material-video-open','');
-  play.setAttribute('aria-label','播放视频 ' + entry.name);
-  play.title = '播放视频';
-  play.append(playIcon);
-  cell.append(play);
 }
 
 function mediaUrls(source) {
@@ -68,7 +59,7 @@ async function videoDuration(owner,media,signal) {
   });
 }
 
-export function initFileMaterialVideo({root,getSource,getMetadataSource = getSource,getSurface,isActive,openPlayer}) {
+export function initFileMaterialVideo({root,getSource,getMetadataSource = getSource,getSurface,isActive}) {
   const owner = root.ownerDocument;
   const scroller = root.querySelector('.local-explorer-table-scroll');
   const favorites = root.querySelector('#file-material-favorites-page');
@@ -125,18 +116,6 @@ export function initFileMaterialVideo({root,getSource,getMetadataSource = getSou
     favoriteObserver.observe(favorites,{attributes:true,attributeFilter:['hidden'],childList:true,subtree:true});
     favorites.addEventListener('scroll',hover.stop,{passive:true});
   }
-  scroller.addEventListener('click',event => {
-    const action = event.target.closest('[data-material-video-open]');
-    const surface = action?.parentElement.querySelector('[data-material-video-surface]');
-    const entry = videoEntries.get(surface);
-    if (!entry || !isActive()) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const startTime = hover.positionFor(surface) ?? positions.get(surface) ?? 0;
-    hover.stop();
-    openPlayer(entry,{startTime});
-  },{capture:true});
-
   refresh();
   return {
     stop:hover.stop,

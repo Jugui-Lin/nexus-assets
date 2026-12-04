@@ -56,101 +56,53 @@
 
 .file-material-toolbar [data-material-tool] > small:empty { display: none; }
 
-.file-material-scope-controls,
-.file-material-subfolder-controls {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  max-inline-size: 100%;
-}
+.file-material-toolbar [data-material-tool="clear-filters"][hidden] { display: none; }
 
 .file-material-scope-controls {
-  gap: 2px 4px;
+  display: inline-flex;
+  align-items: center;
   padding: 2px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--card);
 }
 
-.file-material-subfolder-controls {
-  padding-inline-start: 4px;
-  border-inline-start: 1px solid var(--line);
-}
-
-.file-material-subfolder-controls:has(> .file-material-subfolders input:checked:not(:disabled)) {
-  background: var(--accent-dark);
-  background-clip: content-box;
-}
-
-:is(.file-material-subfolders,.file-material-stack-sequences) {
+.file-material-stack-sequences {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding-inline: 7px;
+  gap: 4px;
+  padding-inline: 6px;
   min-block-size: 26px;
+  border: 1px solid transparent;
   border-radius: 4px;
+  background: transparent;
+  color: var(--text);
   white-space: nowrap;
   font-size: 13px;
-  cursor: pointer;
 }
 
-.file-material-stack-sequences:has(> input:checked:not(:disabled)) { background: var(--accent-dark); }
-
-:is(.file-material-subfolders,.file-material-stack-sequences):hover:has(> input:not(:disabled)),
-.file-material-subfolder-depth:hover:not(:disabled) { background: var(--explorer-hover, var(--panel)); }
-
-:is(.file-material-subfolders,.file-material-stack-sequences) > input {
-  appearance: none;
-  display: grid;
-  flex: none;
-  align-items: center;
-  justify-items: start;
-  inline-size: 22px;
-  block-size: 13px;
-  margin: 0;
-  padding: 1px 2px;
-  border: 1px solid var(--muted);
-  border-radius: 7px;
-  background: var(--panel);
-  color: var(--muted);
-  cursor: inherit;
+.file-material-stack-sequences > svg {
+  inline-size: 15px;
+  block-size: 15px;
 }
 
-:is(.file-material-subfolders,.file-material-stack-sequences) > input::before {
-  content: "";
-  inline-size: 7px;
-  block-size: 7px;
-  border-radius: 50%;
-  background: currentColor;
+.file-material-stack-sequences[aria-pressed="true"]:enabled {
+  border-color: var(--line);
+  background: var(--accent-dark);
+  color: var(--accent);
 }
 
-:is(.file-material-subfolders,.file-material-stack-sequences) > input:checked {
-  justify-items: end;
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--bg);
-}
+.file-material-subfolder-scope:hover:enabled { background: var(--explorer-hover, var(--panel)); }
 
-:is(.file-material-subfolders,.file-material-stack-sequences):has(> input:disabled) {
-  color: var(--muted);
-  cursor: default;
-}
-
-:is(.file-material-subfolders,.file-material-stack-sequences) > input:disabled { opacity: .5; }
-
-:is(.file-material-subfolders,.file-material-stack-sequences):has(> input:focus-visible),
-.file-material-subfolder-depth:focus-visible {
+:is(.file-material-stack-sequences,.file-material-subfolder-scope):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-:is(.file-material-subfolders,.file-material-stack-sequences) > input:focus-visible { outline: none; }
-
-.file-material-subfolder-depth {
-  inline-size: 6.5em;
-  max-inline-size: 100%;
+.file-material-subfolder-scope {
+  margin-inline-start: 3px;
   min-block-size: 26px;
-  padding: 0 4px 0 7px;
+  padding-inline: 5px 3px;
   border: 0;
   border-inline-start: 1px solid var(--line);
   border-radius: 0 4px 4px 0;
@@ -161,8 +113,9 @@
   cursor: pointer;
 }
 
-.file-material-subfolder-depth option { background: var(--card); color: var(--text); }
-.file-material-subfolder-depth:disabled { color: var(--muted); cursor: default; }
+.file-material-subfolder-scope[data-recursive]:enabled { color: var(--accent); }
+.file-material-subfolder-scope option { background: var(--card); color: var(--text); }
+.file-material-subfolder-scope:disabled { color: var(--muted); cursor: default; }
 
 .file-material-subfolders-status:not([hidden]) {
   color: var(--muted);
@@ -288,12 +241,7 @@
 }
 
 @media (forced-colors: active) {
-  :is(.file-material-subfolders,.file-material-stack-sequences) > input {
-    appearance: auto;
-    display: inline-block;
-    inline-size: 13px;
-    padding: 0;
+  .file-material-stack-sequences[aria-pressed="true"]:enabled {
+    border-color: Highlight;
   }
-
-  :is(.file-material-subfolders,.file-material-stack-sequences) > input::before { content: none; }
 }

@@ -375,9 +375,13 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
       open.title = entry.path || entry.name;
       const preview = create('span','file-material-favorite-preview');
       preview.append(svg('stack'));
-      if (entry.ext) preview.append(create('small','file-material-favorite-format',entry.ext.toUpperCase()));
       const caption = create('span','file-material-favorite-caption');
       const name = create('span','file-material-favorite-name',entry.name);
+      if (entry.ext) {
+        const format = create('small','file-material-format',entry.ext.toUpperCase());
+        format.setAttribute('aria-hidden','true');
+        preview.append(format);
+      }
       const directory = entry.path?.replace(/[\\/][^\\/]+$/,'') || '文件位置未挂载';
       const location = create('small','file-material-favorite-location',directory);
       location.title = directory;
@@ -531,7 +535,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
       return visible ? cardEntries.get(element?.closest?.('[data-favorite-key]')) || null : null;
     },
     getDragSource(hit) {
-      if (!visible || hit.closest('[data-material-video-open]')) return null;
+      if (!visible) return null;
       const trigger = hit.closest('.file-material-favorite-trigger');
       const card = trigger?.closest('[data-favorite-key]');
       const entry = cardEntries.get(card);

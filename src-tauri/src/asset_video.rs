@@ -16,6 +16,7 @@ use std::{
 };
 use tauri::Manager;
 
+pub(crate) mod clip_export;
 #[cfg(windows)]
 mod shell_thumbnail;
 pub(crate) mod stream;

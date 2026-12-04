@@ -88,18 +88,6 @@
 .file-material-favorites[data-favorite-view="masonry"] .file-material-favorite-preview[data-has-thumbnail] { aspect-ratio: auto; }
 .file-material-favorites[data-favorite-view="masonry"] .file-material-favorite-preview > img { position: relative; block-size: auto; max-block-size: 420px; }
 
-.file-material-favorite-format {
-  position: absolute;
-  z-index: 1;
-  inset: 5px 35px auto auto;
-  padding: 2px 4px;
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font-size: 10px;
-}
-
 .file-material-favorite-caption {
   display: grid;
   gap: 2px;

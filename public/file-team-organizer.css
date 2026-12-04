@@ -8,11 +8,13 @@
 }
 .file-team-tabs > button {
   flex: 1;
-  padding: 5px;
+  padding: 5px 3px;
   color: var(--text);
   background: transparent;
   border: 0;
   border-radius: 5px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .file-team-tabs > button:hover, .file-team-tabs > [aria-selected="true"] { background: var(--hover); }
 .file-team-tabs > [aria-selected="true"] { color: var(--accent); }
@@ -38,6 +40,62 @@
 .file-team-file-row { display: flex; gap: 4px; min-inline-size: 0; }
 .file-team-file-row > button:first-child { flex: 1; text-align: start; }
 .file-team-button { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.file-team-collection-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.file-team-collection-actions > .button { padding: 4px 6px; }
+.file-team-collection-manage { flex: none; }
+.file-team-collection-count { color: var(--muted); margin-inline-start: 7px; }
+
+.file-team-list[data-file-team-pin-drop] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: flex-start;
+  margin-block: 4px 8px;
+}
+
+[data-file-team-pin-drop] .file-team-file-row {
+  position: relative;
+  max-inline-size: 100%;
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--card);
+}
+
+[data-file-team-pin-drop] .file-team-file-row > .file-team-button {
+  min-block-size: 25px;
+  padding: 2px 24px 2px 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 12px;
+}
+
+[data-file-team-pin-drop] .file-team-file-row > .file-team-unpin {
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  inline-size: 22px;
+  min-block-size: 0;
+  padding: 0;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-file-team-pin-drop] .file-team-file-row:is(:hover,:focus-within) > .file-team-unpin:enabled {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  [data-file-team-pin-drop] .file-team-unpin:enabled {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .file-team-tag-form { display: flex; gap: 4px; }
 .file-team-tag-form input {
   min-inline-size: 0;

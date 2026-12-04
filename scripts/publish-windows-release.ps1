@@ -6,6 +6,7 @@ param(
     [string] $SigningDirectory = (Join-Path $env:LOCALAPPDATA 'Nexus Release Signing'),
     [string] $TauriCli,
     [string] $GitHubCli = 'gh',
+    [string] $FfmpegCacheDirectory,
     [switch] $PrepareOnly,
     [switch] $Publish
 )
@@ -57,6 +58,12 @@ try {
     $bundles = Join-Path $targetDirectory "$target/release/bundle/nsis"
     $bundle = Join-Path $bundles "$($config.productName)_${version}_x64-setup.exe"
     if (!(Test-Path -LiteralPath $privateKey -PathType Leaf)) { throw 'The local Tauri signing key is missing.' }
+    $preparedFfmpeg = @{ OutputDirectory = $output; GitHubCli = $GitHubCli }
+    if ($FfmpegCacheDirectory) { $preparedFfmpeg.CacheDirectory = $FfmpegCacheDirectory }
+    $ffmpeg = & (Join-Path $PSScriptRoot 'prepare-ffmpeg.ps1') @preparedFfmpeg `
+        -SourceUrl "https://github.com/$Repository/releases/tag/$Tag"
+    & node $helper config $overlay $ffmpeg.Directory
+    if ($LASTEXITCODE -ne 0) { throw 'Could not include the verified FFmpeg component in the installer.' }
 
     try {
         $env:TAURI_SIGNING_PRIVATE_KEY = [System.IO.Path]::GetFullPath($privateKey)
@@ -88,7 +95,7 @@ try {
     [System.IO.File]::WriteAllText($latest, (ConvertTo-Json -InputObject $manifest -Depth 4) + "`n")
     & node $helper verify $latest
     if ($LASTEXITCODE -ne 0) { throw 'The local update manifest did not pass verification.' }
-    $releaseFiles = @($installer, "$installer.sig", $latest)
+    $releaseFiles = @($installer, "$installer.sig", $latest, $ffmpeg.SourceArchive)
     $releaseFiles | Write-Output
     if (!$Publish) { return }
 
@@ -101,7 +108,8 @@ try {
     if ($LASTEXITCODE -eq 0) {
         if (!(($draftJson | ConvertFrom-Json).isDraft)) { throw 'This tag already has a published release.' }
     } else {
-        & $gh release create $Tag --repo $Repository --verify-tag --draft --title "Nexus Assets $Tag" --generate-notes
+        $attribution = "The Windows installer includes FFmpeg under LGPL v2.1 or later. [Corresponding source and build instructions](https://github.com/$Repository/releases/download/$Tag/$($ffmpeg.SourceAssetName))."
+        & $gh release create $Tag --repo $Repository --verify-tag --draft --title "Nexus Assets $Tag" --notes $attribution --generate-notes
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the GitHub release draft. Push the release tag first.' }
     }
     & $gh release upload $Tag @releaseFiles --repo $Repository --clobber

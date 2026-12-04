@@ -5,7 +5,7 @@ const sourceRoot = new URL('../', import.meta.url);
 const tag = process.env.GITHUB_REF_NAME || '';
 const version = tag.match(/^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/)?.[1];
 const repo = process.env.GITHUB_REPOSITORY || '';
-const [command,filename] = process.argv.slice(2);
+const [command,filename,ffmpegDirectory] = process.argv.slice(2);
 
 async function verifySourceVersion() {
   if (!version) throw Error('The release tag must be a stable version such as v0.10.44.');
@@ -44,6 +44,7 @@ async function writeConfig() {
     requireSignedVersion:true,
   };
   const config = {bundle:{createUpdaterArtifacts:true},plugins:{updater}};
+  if (ffmpegDirectory) config.bundle.resources = {[resolve(ffmpegDirectory)]:'ffmpeg/'};
   const output = resolve(filename);
   await mkdir(dirname(output), {recursive:true});
   await writeFile(output, JSON.stringify(config, null, 2) + '\n');
@@ -69,7 +70,7 @@ async function verifyManifest() {
 }
 
 if (!filename || !['config','verify'].includes(command)) {
-  throw Error('Usage: node scripts/prepare-release.mjs <config|verify> <file>.');
+  throw Error('Usage: node scripts/prepare-release.mjs <config|verify> <file> [ffmpeg-directory].');
 }
 await verifySourceVersion();
 if (command === 'config') await writeConfig();

@@ -3,6 +3,23 @@
   overflow: auto;
 }
 
+.file-collection-reference-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.file-collection-reference-row > .nav-item {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-collection-reference-row > .text-button { flex: none; white-space: nowrap; }
+#file-collection-reference-status { margin: 8px 0 0; overflow-wrap: anywhere; }
+
 #file-asset-workspace {
   grid-column: 3 / -1;
   grid-row: 1;

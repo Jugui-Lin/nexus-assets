@@ -72,6 +72,10 @@ pub(super) fn routes() -> Router<Store> {
             "/v1/organization/collections/{id}/members",
             patch(set_membership).layer(DefaultBodyLimit::max(5 * 1024 * 1024)),
         )
+        .route(
+            "/v1/organization/collections/{id}/members/relink",
+            patch(replace_member).layer(DefaultBodyLimit::max(2048)),
+        )
 }
 
 #[cfg(test)]
@@ -412,4 +416,96 @@ async fn set_membership(
         commit(tx, changed)?;
         Ok(updated)
     }).await
+}
+
+async fn replace_member(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(input): Json<CollectionReplacement>,
+) -> ApiResult<AssetCollection> {
+    with_member(store, headers, move |conn, _| {
+        let collection_id = id(&key)?;
+        let previous = id(&input.previous_id)?;
+        let replacement = id(&input.replacement_id)?;
+        replace_collection_member(conn, &collection_id, &previous, &replacement)
+    })
+    .await
+}
+
+fn replace_collection_member(
+    conn: &mut Connection,
+    collection_id: &str,
+    previous: &str,
+    replacement: &str,
+) -> Result<AssetCollection, ApiError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    let current = collection(&tx, collection_id)?;
+    let visible = tx
+        .query_row(&asset_scope_query(), [replacement], |row| {
+            row.get::<_, bool>(0)
+        })
+        .map_err(db_error)?;
+    if !visible {
+        return Err(missing_asset());
+    }
+    let already_linked = current.asset_ids.iter().any(|value| value == replacement);
+    if !current.asset_ids.iter().any(|value| value == previous) {
+        return if already_linked {
+            Ok(current)
+        } else {
+            Err(error(StatusCode::CONFLICT, "原引用已从合集移除"))
+        };
+    }
+    if previous == replacement {
+        return Ok(current);
+    }
+    if already_linked {
+        tx.execute(
+            "DELETE FROM shared_collection_members WHERE collection=?1 AND asset=?2",
+            params![collection_id, replacement],
+        )
+        .map_err(db_error)?;
+    }
+    tx.execute(
+        "UPDATE shared_collection_members SET asset=?3 WHERE collection=?1 AND asset=?2",
+        params![collection_id, previous, replacement],
+    )
+    .map_err(db_error)?;
+    let updated = collection(&tx, collection_id)?;
+    commit(tx, true)?;
+    Ok(updated)
+}
+
+#[cfg(test)]
+#[test]
+fn relinking_a_shared_member_preserves_its_row_order() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE assets (id TEXT PRIMARY KEY, library TEXT, relative TEXT, available INTEGER);
+         CREATE TABLE hidden_folders (library TEXT, folder TEXT);
+         CREATE TABLE recycled_assets (asset TEXT);",
+    )
+    .unwrap();
+    init_schema(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO assets VALUES
+            ('first','lib','first.obj',1),('old','lib','old.obj',0),
+            ('third','lib','third.obj',1),('replacement','lib','replacement.obj',1),
+            ('hidden','lib','archive/hidden.obj',1);
+         INSERT INTO hidden_folders VALUES ('lib','archive');
+         INSERT INTO shared_collections VALUES ('project','Project');
+         INSERT INTO shared_collection_members VALUES
+            ('project','first'),('project','old'),('project','third'),('project','replacement');",
+    )
+    .unwrap();
+    assert!(replace_collection_member(&mut conn, "project", "old", "hidden").is_err());
+    assert_eq!(revision(&conn).unwrap(), 0);
+    for _ in 0..2 {
+        let updated = replace_collection_member(&mut conn, "project", "old", "replacement").unwrap();
+        assert_eq!(updated.asset_ids, ["first", "replacement", "third"]);
+    }
+    assert_eq!(revision(&conn).unwrap(), 1);
 }
