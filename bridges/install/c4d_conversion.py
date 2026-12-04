@@ -1,5 +1,7 @@
 """Export native Blender and 3ds Max scenes as FBX for Cinema 4D."""
 
+import json
+import math
 import os
 import re
 import shutil
@@ -26,6 +28,10 @@ _MAX_LICENSE_EXIT_CODES = {-8, 0xFFFFFFF8}
 _MAX_LICENSE_EXIT_LOG = re.compile(rb"(?m)^(?:\d{1,2}/\d{1,2}/\d{4} [^;\r\n]+;[ \t]*)?"
                                    rb"3ds Max Exit Code = (?:-8|4294967288)[ \t]*\r?$")
 _MAX_LOG_VALIDATION_BYTES = 1024 * 1024
+_MAX_NATIVE_ACCESS_VIOLATION = re.compile(rb"nCode: 0x0*C0000005\b.*EXCEPTION_ACCESS_VIOLATION", re.IGNORECASE)
+_MAX_MODIFIER_CAPTURE_FINISH = b"NEXUS_MAX_MODIFIER_CAPTURE_FINISH"
+_MAX_MODIFIER_EXPORT_FINISH = b"NEXUS_MAX_MODIFIER_EXPORT_FINISH"
+_MAX_MODIFIER_UNIT_TYPES = {"inches", "feet", "miles", "millimeters", "centimeters", "meters", "kilometers"}
 _FBX_TEXTURE_EXTENSIONS = frozenset({
     ".bmp", ".dds", ".exr", ".gif", ".hdr", ".jpeg", ".jpg", ".png", ".psd", ".tga", ".tif", ".tiff", ".webp",
 })
@@ -113,6 +119,10 @@ _MAX_STAGE_NAMES = (
     (b"NEXUS_MAX_STAGE export-fbx", "写入 FBX 和贴图"),
     (_MAX_FINISH_MARKER, "结束 3ds Max Batch"),
 )
+
+class MaxSceneLoadCrash(RuntimeError):
+    """3ds Max exited with a native exception while loading a secured scene."""
+
 
 _BLENDER_EXPORT = """
 import os
@@ -364,8 +374,7 @@ _MAX_MATERIAL_CAPTURE = r"""
     )
 """
 
-_MAX_EXPORT = r"""
-(
+_MAX_REQUIRE_SAFE_SCENE = r"""
     fn requireSafeScene = (
         local security = SceneScriptSecurityManager
         if not ((security.IsSafeSceneScriptExecutionEnabled #Current) and
@@ -375,7 +384,10 @@ _MAX_EXPORT = r"""
                 security.IsSafeScriptAssetExecutionEnabled()) do
             throw "NEXUS_MAX_SAFE_SCENE_REQUIRED"
     )
-""" + _MAX_MATERIAL_CAPTURE + r"""
+"""
+
+
+_MAX_EXPORT = "(\n" + _MAX_REQUIRE_SAFE_SCENE + _MAX_MATERIAL_CAPTURE + r"""
     logsystem.logEntry "NEXUS_MAX_STAGE security" broadcast:true
     requireSafeScene()
 
@@ -414,6 +426,114 @@ _MAX_EXPORT = r"""
         throw "Unable to export the 3ds Max scene to FBX"
     logsystem.logEntry "NEXUS_MAX_STAGE finish" broadcast:true
 )
+"""
+
+
+_MAX_MODIFIER_MERGE = r"""
+    fn readNexusNames filename = (
+        local stream = openFile filename mode:"r" encoding:#utf8
+        if stream == undefined do throw "NEXUS_MAX_MODIFIER_NAMES_UNAVAILABLE"
+        local names = #()
+        while not eof stream do (
+            local name = readLine stream
+            if name != undefined and name != "" do append names name
+        )
+        close stream
+        names
+    )
+
+    fn exactNexusNode name = (
+        local matches = getNodeByName name exact:true ignoreCase:false all:true
+        if matches.count != 1 or matches[1].name != name do throw "NEXUS_MAX_MODIFIER_NODE_NOT_UNIQUE"
+        matches[1]
+    )
+
+    logsystem.logEntry "NEXUS_MAX_STAGE security" broadcast:true
+    requireSafeScene()
+    if objects.count != 0 do throw "NEXUS_MAX_MODIFIER_EXPECTS_EMPTY_SCENE"
+    local source = systemTools.getEnvVariable "NEXUS_C4D_CONVERSION_SOURCE"
+    local output = systemTools.getEnvVariable "NEXUS_C4D_CONVERSION_OUTPUT"
+    local names = readNexusNames (systemTools.getEnvVariable "NEXUS_MAX_MODIFIER_MERGE_NAMES")
+    local targets = readNexusNames (systemTools.getEnvVariable "NEXUS_MAX_MODIFIER_TARGET_NAMES")
+    if names.count == 0 or targets.count == 0 do throw "NEXUS_MAX_MODIFIER_NAMES_UNAVAILABLE"
+    local missingFiles = #()
+    local missingPlugins = #()
+    local missingReferences = #()
+    logsystem.logEntry "NEXUS_MAX_STAGE load" broadcast:true
+    local loaded = mergeMAXFile source names #noRedraw #mergeDups #useMergedMtlDups #alwaysReparent quiet:true \
+        missingExtFilesAction:#logmsg missingExtFilesList:&missingFiles \
+        missingDLLsAction:#logmsg missingDLLsList:&missingPlugins \
+        missingXRefsAction:#logmsg missingXRefsList:&missingReferences includeFullGroup:false
+    if not loaded do throw "NEXUS_MAX_MODIFIER_MERGE_FAILED"
+    requireSafeScene()
+    logsystem.logEntry "NEXUS_MAX_SAFE_SCENE_VERIFIED" broadcast:true
+    format "NEXUS_MAX_MISSING % % %\n" missingFiles.count missingPlugins.count missingReferences.count
+"""
+
+
+_MAX_MODIFIER_CAPTURE = r"""
+    fn nexusVector p = (
+        "["+(formattedPrint p.x format:".9g")+","+(formattedPrint p.y format:".9g")+","+(formattedPrint p.z format:".9g")+"]"
+    )
+
+    local temporary = output + ".tmp"
+    local stream = createFile temporary encoding:#utf8 writeBOM:false
+    if stream == undefined do throw "NEXUS_MAX_MODIFIER_MANIFEST_UNAVAILABLE"
+    format "NEXUS_MAX_MODIFIER_V1\t%\t%\n" units.SystemType (formattedPrint units.SystemScale format:".9g") to:stream
+    for name in targets do (
+        local node = exactNexusNode name
+        local parents = #()
+        local ancestor = node.parent
+        while ancestor != undefined and parents.count < 128 do (
+            append parents ancestor.name
+            ancestor = ancestor.parent
+        )
+        if ancestor != undefined do throw "NEXUS_MAX_MODIFIER_INVALID_HIERARCHY"
+        local geo = snapshotAsMesh node
+        if geo == undefined or geo.numverts < 3 or geo.numfaces < 1 do throw "NEXUS_MAX_MODIFIER_NO_MESH"
+        local world = node.transform
+        format "%\t%\t%\t%\t%\t%\t%\t%" name (nexusVector world.row1) (nexusVector world.row2) \
+            (nexusVector world.row3) (nexusVector world.row4) geo.numverts geo.numfaces parents.count to:stream
+        for parentName in parents do format "\t%" parentName to:stream
+        format "\n" to:stream
+    )
+    close stream
+    requireSafeScene()
+    if not (renameFile temporary output) do throw "NEXUS_MAX_MODIFIER_MANIFEST_UNAVAILABLE"
+    logsystem.logEntry "NEXUS_MAX_MODIFIER_CAPTURE_FINISH" broadcast:true
+"""
+
+
+_MAX_MODIFIER_EXPORT = r"""
+    if units.SystemType != __UNIT_TYPE__ or abs(units.SystemScale - __UNIT_SCALE__) > 0.000001 do
+        throw "NEXUS_MAX_MODIFIER_UNIT_MISMATCH"
+    local transforms = #(__TRANSFORMS__)
+    if transforms.count != targets.count do throw "NEXUS_MAX_MODIFIER_MANIFEST_UNAVAILABLE"
+    local selected = #()
+    for index = 1 to targets.count do (
+        local target = transforms[index]
+        local node = exactNexusNode targets[index]
+        local world = target[1]
+        node.transform = world
+        local placed = node.transform
+        local linearError = amax #(distance placed.row1 world.row1, distance placed.row2 world.row2, distance placed.row3 world.row3)
+        if distance placed.row4 world.row4 > 0.05 or linearError > 0.0001 do throw "NEXUS_MAX_MODIFIER_TRANSFORM_MISMATCH"
+        local geo = snapshotAsMesh node
+        if geo == undefined or geo.numverts != target[2] or geo.numfaces != target[3] do throw "NEXUS_MAX_MODIFIER_MESH_MISMATCH"
+        append selected node
+    )
+    select selected
+    logsystem.logEntry "NEXUS_MAX_STAGE configure-fbx" broadcast:true
+    pluginManager.loadClass FbxExporter
+    FBXExporterSetParam "ASCII" false
+    FBXExporterSetParam "EmbedTextures" false
+    FBXExporterSetParam "Cameras" false
+    FBXExporterSetParam "Lights" false
+    requireSafeScene()
+    logsystem.logEntry "NEXUS_MAX_STAGE export-fbx" broadcast:true
+    if not (exportFile output #noPrompt selectedOnly:true using:FBXEXP) do throw "NEXUS_MAX_MODIFIER_EXPORT_FAILED"
+    requireSafeScene()
+    logsystem.logEntry "NEXUS_MAX_MODIFIER_EXPORT_FINISH" broadcast:true
 """
 
 
@@ -465,6 +585,10 @@ def _command(ext, executable, source, directory):
 
     script = directory / "export-scene.ms"
     script.write_text(_MAX_EXPORT, encoding="ascii")
+    return _max_batch_command(executable, script, directory)
+
+
+def _max_batch_command(executable, script, directory):
     return [str(executable), str(script), "-safescene", "ON", "-dm", "on",
             "-v", "5",  # Batch prints the child 3ds Max exit code at debug verbosity.
             "-listenerlog", str(directory / "listener.log"), "-log", str(directory / "max.log")]
@@ -545,6 +669,18 @@ def _max_failure(logs, reason, executable, *, returncode=None):
         return f"3ds Max Batch 启动阶段{reason}。调用程序 {executable}。如果出现 Autodesk 许可证窗口，{authorization}"
     missing = _missing_max_resources(logs)
     return f"3ds Max Batch 在「{stage}」阶段{reason}" + (f"，缺少{missing}" if missing else "")
+
+
+def _max_scene_load_crashed(logs, returncode):
+    if returncode not in {-1, 0xFFFFFFFF, -1073741819, 0xC0000005}:
+        return False
+    if _MAX_SAFE_MARKER in logs or _MAX_SAFE_VERIFIED in logs or _MAX_LICENSE_EXIT_LOG.search(logs):
+        return False
+    _, security, after_security = logs.partition(_MAX_STAGE_NAMES[0][0])
+    _, load, after_load = after_security.partition(_MAX_STAGE_NAMES[1][0])
+    return bool(b"Safe Scene Mode: 'ON'" in logs and security and load
+                and not any(marker in after_load for marker, _ in _MAX_STAGE_NAMES[2:])
+                and _MAX_NATIVE_ACCESS_VIOLATION.search(after_load))
 
 
 def _save_max_failure(directory, source, executable, started, timeout, logs, message):
@@ -1185,7 +1321,7 @@ def _check_cancelled(cancel):
         raise RuntimeError("模型转换已取消。")
 
 
-def _run_converter(command, directory, environment, log, cancel=None, *, timeout=None):
+def _run_converter(command, directory, environment, log, cancel=None, *, timeout=None, on_poll=None):
     _check_cancelled(cancel)
     timeout = _TIMEOUT_SECONDS if timeout is None else timeout
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
@@ -1194,10 +1330,12 @@ def _run_converter(command, directory, environment, log, cancel=None, *, timeout
                           stdout=log, stderr=subprocess.STDOUT, creationflags=flags) as process:
         deadline = time.monotonic() + timeout
         try:
-            if cancel is None:
+            if cancel is None and on_poll is None:
                 return process.wait(timeout=timeout)
             while True:
                 _check_cancelled(cancel)
+                if on_poll is not None:
+                    on_poll()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(command, timeout)
@@ -1205,9 +1343,195 @@ def _run_converter(command, directory, environment, log, cancel=None, *, timeout
                     return process.wait(timeout=min(remaining, 0.25))
                 except subprocess.TimeoutExpired:
                     continue
-        except (RuntimeError, subprocess.TimeoutExpired):
+        except Exception:
             _terminate_converter(process)
             raise
+
+
+def _max_modifier_capture_completed(max_log, exit_code, executable):
+    before, marker, after = max_log.partition(_MAX_MODIFIER_CAPTURE_FINISH)
+    if not marker or _MAX_MODIFIER_CAPTURE_FINISH in after or _MAX_SAFE_MARKER in max_log:
+        return False
+    load = before.find(_MAX_STAGE_NAMES[1][0])
+    verified = before.find(_MAX_SAFE_VERIFIED)
+    if not 0 <= load < verified or _MAX_LOG_ERRORS.search(after):
+        return False
+    errors = _MAX_LOG_ERRORS.findall(before)
+    if exit_code == 0:
+        return not errors
+    # Some legacy group helpers trigger the installed Max 2026 MassFX watcher
+    # during merge and the Batch child faults at shutdown. Only accept the
+    # finished capture if this exact callback accounts for all logged errors.
+    if exit_code not in {-1, 0xFFFFFFFF} or "3ds max 2026" != executable.parent.name.lower():
+        return False
+    watcher = executable.parent / "stdplugs/stdscripts/(MassFX)/px_watcher.ms"
+    origin = os.fsencode("filename: " + str(watcher) + "; position: 7269; line: 288").lower()
+    merge_errors = _MAX_LOG_ERRORS.findall(before[load:verified])
+    return (bool(errors) and merge_errors == errors and b"Minidump file written to location" in after
+            and all(b"MAXScript Callback script Exception:" in line
+                    and _MAX_NATIVE_ACCESS_VIOLATION.search(line)
+                    and origin in line.lower() for line in errors))
+
+
+def _max_modifier_manifest(path, shapes):
+    invalid = "3ds Max Batch 未能完整记录修改器模型的原始变换"
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(_MAX_LOG_VALIDATION_BYTES + 1)
+        if len(data) > _MAX_LOG_VALIDATION_BYTES:
+            raise ValueError
+        lines = data.decode("utf-8").splitlines()
+        header, unit_type, scale = lines[0].split("\t")
+        unit_type, scale = unit_type.lower().lstrip("#"), float(scale)
+        if header != "NEXUS_MAX_MODIFIER_V1" or unit_type not in _MAX_MODIFIER_UNIT_TYPES:
+            raise ValueError
+        if not math.isfinite(scale) or not 0 < scale <= 1e8:
+            raise ValueError
+        result = {}
+        for line in lines[1:]:
+            name, *fields = line.split("\t")
+            if name not in shapes or name in result:
+                raise ValueError
+            parents = tuple(fields[7:])
+            if len(parents) != int(fields[6]) or parents != shapes[name]:
+                raise ValueError
+            rows = [json.loads(field) for field in fields[:4]]
+            if any(not isinstance(row, list) or len(row) != 3 or
+                   any(type(n) not in (int, float) or not math.isfinite(n) or abs(n) > 1e30 for n in row)
+                   for row in rows):
+                raise ValueError
+            vertices, faces = int(fields[4]), int(fields[5])
+            if not 3 <= vertices <= 0x7FFFFFFF or not 1 <= faces <= 0x7FFFFFFF:
+                raise ValueError
+            vectors = " ".join("[" + ",".join(repr(float(n)) for n in row) + "]" for row in rows)
+            result[name] = f"#((matrix3 {vectors}),{vertices},{faces})"
+        if result.keys() != shapes.keys():
+            raise ValueError
+        return unit_type, scale, ",".join(result[name] for name in shapes)
+    except (IndexError, OSError, OverflowError, ValueError) as error:
+        raise RuntimeError(invalid) from error
+
+
+def _max_modifier_fbx_matches(output, expected):
+    if not _complete_binary_fbx(output):
+        return False
+    try:
+        with output.open("rb") as stream:
+            reader = _FbxTextureReader(stream)
+            models = {}
+            geometry = set()
+            links = []
+            for section, _, first, end in reader.nodes(reader.end):
+                if section not in {b"Objects", b"Connections"}:
+                    continue
+                stream.seek(first)
+                for kind, count, prop_end, _ in reader.nodes(end):
+                    if section == b"Objects" and kind in {b"Model", b"Geometry"}:
+                        fields = reader.properties(count, prop_end)
+                        if len(fields) != 3 or type(fields[0]) is not int or fields[2] != "Mesh":
+                            return False
+                        if kind == b"Geometry":
+                            geometry.add(fields[0])
+                        elif fields[0] in models or not isinstance(fields[1], str):
+                            return False
+                        else:
+                            models[fields[0]] = fields[1].split("\x00\x01", 1)[0]
+                    elif section == b"Connections" and kind == b"C":
+                        fields = reader.properties(count, prop_end)
+                        if len(fields) == 3 and fields[0] == "OO":
+                            links.append(tuple(fields[1:]))
+        return (Counter(models.values()) == Counter(expected.keys())
+                and {model for mesh, model in links if mesh in geometry and model in models} == models.keys())
+    except (OSError, TypeError, ValueError, struct.error):
+        return False
+
+
+def _run_max_modifier_stage(executable, root, source, targets, names, output, body, cancel, timeout):
+    if timeout <= 0:
+        raise RuntimeError("3ds Max Batch 处理 MAX 修改器网格超时")
+    temp = root / "temp"
+    temp.mkdir()
+    merge_names = root / "merge-names.txt"
+    merge_names.write_text("\n".join(names) + "\n", encoding="utf-8-sig")
+    script = root / "merge-scene.ms"
+    script.write_text("(\n" + _MAX_REQUIRE_SAFE_SCENE + _MAX_MODIFIER_MERGE + body + ")\n", encoding="ascii")
+    env = {**os.environ, _SOURCE: str(source), _OUTPUT: str(output), "TEMP": str(temp), "TMP": str(temp),
+           "NEXUS_MAX_MODIFIER_MERGE_NAMES": str(merge_names), "NEXUS_MAX_MODIFIER_TARGET_NAMES": str(targets)}
+    command = _max_batch_command(executable, script, root)
+    with (root / "converter.log").open("wb") as log:
+        exit_code = _run_converter(command, root, env, log, cancel, timeout=timeout)
+    with (root / "max.log").open("rb") as log:
+        max_log = log.read(_MAX_LOG_VALIDATION_BYTES + 1)
+    if len(max_log) > _MAX_LOG_VALIDATION_BYTES:
+        raise RuntimeError("3ds Max Batch 的修改器处理日志过长，无法验证")
+    max_log = max_log.replace(b"\0", b"")
+    if _MAX_SAFE_MARKER in max_log or _MAX_SAFE_MARKER in _max_log_tail(root):
+        raise RuntimeError(_MAX_SAFETY_ERROR)
+    return exit_code, max_log
+
+
+def convert_max_modifier_meshes(path, cache_root, shapes, *, executable_path=None, cancel=None):
+    """Evaluate named MAX meshes, placing them at their original native world transforms."""
+    def valid_name(name):
+        return isinstance(name, str) and 0 < len(name) <= 1024 and not any(ord(c) < 32 for c in name)
+
+    if (not isinstance(shapes, dict) or not 0 < len(shapes) <= 2048 or
+            any(not valid_name(name) or not isinstance(parents, (list, tuple)) or len(parents) > 128 or
+                any(not valid_name(parent) for parent in parents) or name in parents or len(set(parents)) != len(parents)
+                for name, parents in shapes.items())):
+        raise RuntimeError("MAX 修改器对象名称或父级无效")
+    shapes = {name: tuple(parents) for name, parents in shapes.items()}
+    names = sorted({*shapes, *(parent for parents in shapes.values() for parent in parents)})
+    if len(names) > 8192:
+        raise RuntimeError("MAX 修改器对象的父级过多")
+    executable = Path(_find_executable(".max", executable_path))
+    work = None
+    succeeded = False
+    try:
+        source = Path(path).resolve(strict=True)
+        if source.suffix.lower() != ".max" or not source.is_file():
+            raise RuntimeError("无法读取 MAX 源文件")
+        stamp = source.stat()
+        if stamp.st_size <= 0:
+            raise RuntimeError("MAX 源文件为空")
+        deadline = time.monotonic() + _max_timeout(stamp.st_size)
+        cache = Path(cache_root).expanduser().resolve()
+        cache.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="max-modifiers-", dir=cache))
+        targets = work / "targets.txt"
+        targets.write_text("\n".join(shapes) + "\n", encoding="utf-8-sig")
+        capture = work / "capture"
+        capture.mkdir()
+        manifest = capture / "transforms.tsv"
+        rc, log = _run_max_modifier_stage(executable, capture, source, targets, names, manifest,
+                                          _MAX_MODIFIER_CAPTURE, cancel, deadline - time.monotonic())
+        if not _max_modifier_capture_completed(log, rc, executable):
+            raise RuntimeError("3ds Max Batch 未能完成 MAX 修改器世界变换记录")
+        unit, scale, transforms = _max_modifier_manifest(manifest, shapes)
+        current = source.stat()
+        if (current.st_size, current.st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
+            raise RuntimeError("MAX 源文件在转换过程中已修改")
+        export = work / "export"
+        export.mkdir()
+        output = export / "scene.fbx"
+        script = (_MAX_MODIFIER_EXPORT.replace("__UNIT_TYPE__", "#" + unit)
+                  .replace("__UNIT_SCALE__", repr(scale)).replace("__TRANSFORMS__", transforms))
+        rc, log = _run_max_modifier_stage(executable, export, source, targets, shapes, output,
+                                          script, cancel, deadline - time.monotonic())
+        if rc or _MAX_MODIFIER_EXPORT_FINISH not in log or _MAX_LOG_ERRORS.search(log) or not _max_modifier_fbx_matches(output, shapes):
+            raise RuntimeError("3ds Max Batch 未能导出全部 MAX 修改器网格")
+        current = source.stat()
+        if (current.st_size, current.st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
+            raise RuntimeError("MAX 源文件在转换过程中已修改")
+        succeeded = True
+        return str(output)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("3ds Max Batch 处理 MAX 修改器网格超时") from error
+    except (OSError, UnicodeError) as error:
+        raise RuntimeError("无法运行 3ds Max Batch 修改器处理或写入转换缓存") from error
+    finally:
+        if work is not None and not succeeded and work.resolve().parent == cache:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def convert(path, cache_root, executable_path=None, cancel=None):
@@ -1243,6 +1567,8 @@ def convert(path, cache_root, executable_path=None, cancel=None):
             if ext == ".max":
                 message = _max_failure(logs, f"未生成有效 FBX（退出代码 {returncode}）", executable, returncode=returncode)
                 _save_max_failure(directory, source, executable, started, timeout, logs, message)
+                if _max_scene_load_crashed(logs, returncode) and not _complete_binary_fbx(output):
+                    raise MaxSceneLoadCrash(message)
                 raise RuntimeError(message)
             raise RuntimeError(f"{label} 未生成有效 FBX（退出代码 {returncode}），请检查源文件、外部资源和导出组件")
         succeeded = True

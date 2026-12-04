@@ -675,20 +675,24 @@ def _approved_texture_directories(candidates):
     return directories
 
 
-def _texture_resolver(fbx, source, project_directory="", *, allow_basename=True):
+def _texture_resolver(fbx, source, project_directory="", *, allow_basename=True, prefer_source=False):
     embedded_names = (fbx.with_suffix(".fbm").name, fbx.stem + "_fbm")
     embedded_keys = {name.casefold() for name in embedded_names}
     local = {fbx.parent: False, fbx.parent / "tex": True}
     local.update({fbx.parent / name: True for name in embedded_names})
-    if project_directory and Path(project_directory).is_absolute():
-        project = Path(project_directory)
+    project = Path(project_directory) if project_directory else None
+    if project is not None and project.is_absolute():
         local.update({project / name: True for name in embedded_names})
+    else:
+        project = None
     external = {}
     if source:
         original = Path(source).parent
         external = {original: False}
         external.update({original / part: True for part in _TEXTURE_FOLDERS})
     tiers = (_approved_texture_directories(local), _approved_texture_directories(external))
+    source_directory = next((root for root, nested in tiers[1].items() if not nested), None)
+    converter_media = tuple(root for root in tiers[0] if root.name.casefold() in embedded_keys)
     indexes = {}
 
     def exact_matches(reference, directories):
@@ -702,34 +706,88 @@ def _texture_resolver(fbx, source, project_directory="", *, allow_basename=True)
                     matches.add(match)
         return matches
 
+    def basename_matches(name, index):
+        if index not in indexes:
+            indexes[index] = _texture_name_index(tiers[index])
+        names = indexes[index]
+        return None if names is None else {
+            match for root, item in names.get(name.casefold(), ())
+            if (match := _existing_texture(item, root))
+        }
+
+    def original_texture(reference, actual):
+        # A valid authored path outside the converter's media stays authoritative.
+        if actual:
+            converter_directories = [root for root, nested in tiers[0].items()
+                                     if actual.parent == root or nested and actual.is_relative_to(root)]
+            if not converter_directories:
+                return None
+            relative = actual.relative_to(max(converter_directories, key=lambda root: len(root.parts)))
+        elif reference.is_absolute():
+            relative = Path(reference.name)
+        else:
+            relative = reference
+            if len(reference.parts) > 1 and reference.parts[0].casefold() in embedded_keys:
+                relative = Path(*reference.parts[1:])
+        if source_directory is not None:
+            exact_source = _existing_texture(source_directory / relative, source_directory)
+            if exact_source:
+                return exact_source
+        matches = exact_matches(relative, tiers[1])
+        if not matches and allow_basename:
+            matches = basename_matches(reference.name, 1)
+        return next(iter(matches)) if matches and len(matches) == 1 else None
+
     @lru_cache(maxsize=_MAX_TEXTURE_SCAN_ENTRIES)
     def resolve(filename):
         reference = Path(filename.replace("\\", "/"))
-        if reference.suffix.lower() not in _IMAGE_TYPES or "://" in filename or ".." in reference.parts:
+        if reference.suffix.lower() not in _IMAGE_TYPES or "://" in filename:
             return None
-        if reference.is_absolute():
-            actual = _existing_texture(reference)
-            if actual:
-                return str(actual)
-        elif len(reference.parts) > 1 or not allow_basename:
+        if ".." in reference.parts:
+            # Cinema 4D may store extracted assets relative to its saved
+            # document, including parent components. Accept only this FBX's media.
+            if not prefer_source or project is None or reference.is_absolute():
+                return None
+            actual = _existing_texture(project / reference)
+            if actual is None or not any(actual.is_relative_to(root) for root in converter_media):
+                return None
+        else:
+            actual = _existing_texture(reference) if reference.is_absolute() else None
+        if prefer_source and tiers[1] and (original := original_texture(reference, actual)):
+            return str(original)
+        if actual:
+            return str(actual)
+        if not reference.is_absolute() and (len(reference.parts) > 1 or not allow_basename):
             for directories in tiers:
                 exact = exact_matches(reference, directories)
                 if exact:
                     return str(next(iter(exact))) if len(exact) == 1 else None
         if not allow_basename:
             return None
-        for index, directories in enumerate(tiers):
-            if index not in indexes:
-                indexes[index] = _texture_name_index(directories)
-            if indexes[index] is None:
+        for index in range(len(tiers)):
+            matches = basename_matches(reference.name, index)
+            if matches is None:
                 return None
-            matches = {match for root, item in indexes[index].get(reference.name.casefold(), ())
-                       if (match := _existing_texture(item, root))}
             if matches:
                 return str(next(iter(matches))) if len(matches) == 1 else None
         return None
 
     return resolve
+
+
+def _scene_texture_resolver(plan, project_directory, *, include_source=True):
+    return _texture_resolver(Path(plan["path"]), plan.get("source_path") if include_source else None,
+                             project_directory, prefer_source=bool(plan.get("max_material_import")))
+
+
+def _resolve_texture_graph(graph, resolve):
+    kind, *inputs = graph
+    if kind == "image":
+        path, strength = inputs
+        return kind, resolve(path) or path, strength
+    if kind in {"side", "mix"}:
+        return (kind, *(_resolve_texture_graph(child, resolve) for child in inputs[:2]), *inputs[2:])
+    return graph
 
 
 def _bitmap_references(c4d, shader):
@@ -811,7 +869,7 @@ def _fill_standard_map_channels(c4d, material, channels, resolve, *, opacity_alp
 
 def link_standard_scene_textures(c4d, doc, imported_materials, plan, family_key=None):
     """Relink imported classic materials and fill missing maps with unambiguous matches."""
-    resolve = _texture_resolver(Path(plan["path"]), plan.get("source_path"), doc.GetDocumentPath())
+    resolve = _scene_texture_resolver(plan, doc.GetDocumentPath())
     named_maps = plan.get("named_material_maps", {})
     source_maps = plan.get("scene_material_maps", {})
     source_settings = plan.get("max_batch_material_settings", {})
@@ -833,12 +891,14 @@ def link_standard_scene_textures(c4d, doc, imported_materials, plan, family_key=
                 if candidate.is_absolute() and candidate.suffix.lower() in _IMAGE_TYPES:
                     existing = _existing_texture(candidate)
                     if existing is not None:
-                        maps[channel] = str(existing)
+                        maps[channel] = resolve(str(existing)) or str(existing)
         channels = {key: path for key, path in maps.items() if Path(path).suffix.lower() in _IMAGE_TYPES}
         if channels:
             source = source_settings.get(name, {}) if names[name] == 1 else {}
-            repaired += _fill_standard_map_channels(c4d, material, channels, resolve,
-                                                    opacity_alpha_map=source.get("opacity_alpha_map"))
+            alpha_reference = source.get("opacity_alpha_map")
+            if alpha_reference and Path(alpha_reference).is_absolute():
+                alpha_reference = resolve(alpha_reference) or alpha_reference
+            repaired += _fill_standard_map_channels(c4d, material, channels, resolve, opacity_alpha_map=alpha_reference)
         if repaired:
             material.Message(c4d.MSG_UPDATE)
             linked += repaired
@@ -1082,8 +1142,7 @@ def convert_octane(c4d, doc, imported_materials, imported_objects, plan):
         return ""
     _renderer(c4d, doc, requested, "pbr")
     include_source = (plan.get("scene_import") or {}).get("textures", True)
-    resolve_texture = _texture_resolver(Path(plan["path"]), plan.get("source_path") if include_source else None,
-                                        doc.GetDocumentPath())
+    resolve_texture = _scene_texture_resolver(plan, doc.GetDocumentPath(), include_source=include_source)
 
     @lru_cache(maxsize=_MAX_TEXTURE_SCAN_ENTRIES)
     def bitmap_has_alpha(path):
@@ -1122,7 +1181,14 @@ def convert_octane(c4d, doc, imported_materials, imported_objects, plan):
                 kept += 1
                 continue
             source = source_settings.get(name) if names[name] == 1 else None
+            if include_source and isinstance(source, dict):
+                source = dict(source)
+                for key in ("normal_map", "bump_map", "opacity_alpha_map"):
+                    path = source.get(key)
+                    if isinstance(path, str) and Path(path).is_absolute():
+                        source[key] = resolve_texture(path) or path
             authored = source_maps.get(name, {}) if names[name] == 1 else {}
+            authored = {key: resolve_texture(path) or path for key, path in authored.items()}
             normal_path = authored.get("normal")
             bump_path = channels.get("bump")
             same_bitmap = normal_path and bump_path and os.path.normcase(normal_path) == os.path.normcase(bump_path)
@@ -1131,7 +1197,7 @@ def convert_octane(c4d, doc, imported_materials, imported_objects, plan):
             source_supplements = {key: path for key, path in authored.items() if key not in channels}
             graphs = source.get("texture_graphs") if include_source and isinstance(source, dict) else None
             if isinstance(graphs, dict):
-                source_supplements.update({key: graph for key, graph in graphs.items()
+                source_supplements.update({key: _resolve_texture_graph(graph, resolve_texture) for key, graph in graphs.items()
                                            if key in _OCT_GRAPH_CHANNELS and isinstance(graph, (tuple, list)) and graph})
                 if "glossiness" in graphs and "roughness" not in graphs and "roughness" not in authored:
                     channels.pop("roughness", None)
@@ -1201,7 +1267,9 @@ _OCT_LIGHT_FIELDS = {
     "OCT_LIGHTTAG_TYPE_SELECT": 1159,
     "LIGHTTAG_USELIGHT_PARAMS": 1160,
     "LIGHTTAG_ENABLE": 1161,
+    "LIGHTTAG_VIS_CAM": 1163,
     "LIGHTTAG_SURFACE_BRIGHTNESS": 1166,
+    "LIGHTTAG_DOUBLE_SIDED": 1172,
     "LIGHTTAG_KEEP_INSTANCE_POWER": 1175,
     "DAYLIGHTTAG_SUNCOLOR": 1235,
     "DAYLIGHTTAG_SUNSIZE": 1236,
@@ -1241,7 +1309,7 @@ def _scene_light_source_scale(info):
 
 
 def _scene_area_light_dimensions(info):
-    if info.get("source") != "corona_light":
+    if info.get("source") not in ("corona_light", "vray_light"):
         return ()
     shape = info.get("shape")
     if not isinstance(shape, str) or shape not in _OCT_AREA_SHAPES:
@@ -1290,6 +1358,57 @@ def _scene_area_light_values(c4d, doc, light, info, dimensions):
     return parameters
 
 
+def restore_vray_scene_lights(c4d, doc, imported_objects, plan):
+    settings = {name: info for name, info in (plan.get("max_light_settings") or {}).items()
+                if isinstance(info, dict) and info.get("source") == "vray_light"}
+    if not settings:
+        return ""
+    lights = [obj for obj in imported_objects if obj.CheckType(c4d.Olight)]
+    names = Counter(light.GetName() for light in lights)
+    pending = set(settings)
+    for light in lights:
+        name = light.GetName()
+        if name not in pending or names[name] != 1:
+            continue
+        info = settings[name]
+        changed = {}
+        try:
+            dimensions = _scene_area_light_dimensions(info)
+            if not dimensions:
+                continue
+            parameters = _scene_area_light_values(c4d, doc, light, info, dimensions)
+            for symbol, source, invert in (
+                ("LIGHT_AREADETAILS_SHOWINRENDER", "invisible", True),
+                ("LIGHT_AREADETAILS_SHOWINREFLECTION", "affect_reflections", False),
+                ("LIGHT_AREADETAILS_SHOWINSPECULAR", "affect_specular", False),
+                ("LIGHT_DETAILS_SPECULAR", "affect_specular", False),
+                ("LIGHT_DETAILS_DIFFUSE", "affect_diffuse", False),
+            ):
+                parameter = getattr(c4d, symbol, None)
+                value = info.get(source)
+                if parameter is not None and isinstance(value, bool):
+                    parameters[parameter] = not value if invert else value
+            for parameter, value in parameters.items():
+                changed[parameter] = light[parameter]
+                light[parameter] = value
+                actual = light[parameter]
+                if isinstance(value, float) and _valid_light_number(actual):
+                    if math.isclose(actual, value, rel_tol=1e-5, abs_tol=1e-7):
+                        continue
+                if actual != value:
+                    raise RuntimeError("Cinema 4D 未接受 V-Ray 灯光参数")
+            pending.remove(name)
+        except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError, OverflowError):
+            for parameter, previous in reversed(list(changed.items())):
+                if previous is not None:
+                    light[parameter] = previous
+    restored = len(settings) - len(pending)
+    messages = [f"已还原 {restored} 盏 V-Ray 灯的形状、尺寸及可见性"] if restored else []
+    if pending:
+        messages.append(f"{len(pending)} 盏 V-Ray 灯的形状或尺寸未能还原（{min(pending)}）")
+    return " · ".join(messages)
+
+
 def _scene_emitting_area(shape, dimensions):
     if not dimensions:
         return 0.0
@@ -1324,9 +1443,11 @@ def _oct_scene_power(base, brightness, info, dimensions):
         return scalar * solid_angle / 683.0, False, True
     area = _scene_emitting_area(shape, dimensions)
     if area > 0:
-        if units == 0:
-            # Integrate Corona's radiance over the emitting area and hemisphere.
+        if units in (0, "radiance"):
+            # Integrate radiance over the emitting area and hemisphere.
             return scalar * math.pi * area, False, True
+        if units == "luminance":
+            return scalar * math.pi * area / 683.0, False, True
         if units in (3, "lx", "lux"):
             # Corona's lux mode converts to radiance by dividing by 683*pi.
             return scalar * area / 683.0, False, True
@@ -1380,6 +1501,13 @@ def _oct_scene_regular_light(c4d, light, info, dimensions, brightness, enabled):
     _set_oct_light_tag_value(c4d, tag, "LIGHTTAG_USELIGHT_PARAMS", not use_temperature)
     if use_temperature:
         _set_oct_light_tag_value(c4d, tag, "LIGHTTAG_BB_TEMPERATURE", float(kelvin))
+    if info.get("source") == "vray_light":
+        for symbol, key, invert in (("LIGHTTAG_VIS_CAM", "invisible", True),
+                                    ("LIGHTTAG_DOUBLE_SIDED", "double_sided", False)):
+            value = info.get(key)
+            parameter = getattr(c4d, symbol, _OCT_LIGHT_FIELDS[symbol])
+            if isinstance(value, bool) and isinstance(tag[parameter], bool):
+                _set_oct_light_tag_value(c4d, tag, symbol, not value if invert else value)
     if total_watts:
         # Power was already integrated across the physical source. Do not apply area again.
         _set_oct_light_tag_value(c4d, tag, "LIGHTTAG_SURFACE_BRIGHTNESS", False)

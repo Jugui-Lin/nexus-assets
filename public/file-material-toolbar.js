@@ -51,6 +51,8 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   const panels = controls('data-material-panel');
   const actions = controls('data-material-action');
   const tool = name => tools.get(name);
+  const typeTool = tool('type');
+  const typeLabel = typeTool.querySelector('span');
   const panel = name => panels.get(name);
   const action = name => actions.get(name);
   const rateValue = query('[data-material-rate-value]');
@@ -65,6 +67,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   const density = query('[data-material-density]');
   const fit = query('[data-material-fit]');
   const favoriteBadge = query('[data-material-favorite-count]');
+  const jobBadge = query('[data-material-job-count]');
   const views = [...root.querySelectorAll('[data-material-view]')];
   const quick = [...root.querySelectorAll('[data-material-quick-filter]')];
   const ratings = initFileMaterialRatings();
@@ -109,7 +112,12 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     for (const [name,value] of Object.entries(flags)) tool(name).classList.toggle('is-active',Boolean(value));
     clearFilters.hidden = !(flags.type || flags.tag || flags.rating || flags.format || flags.search || flags['more-filters'] || recentOnly);
     const chosenType = kind && types.find(([key]) => key === kind)?.[1];
-    tool('type').title = chosenType ? '类型 · '+chosenType : '类型';
+    const label = chosenType ? '类型 · '+chosenType : '类型';
+    if (typeTool.title !== label) {
+      typeLabel.textContent = chosenType || '类型';
+      typeTool.title = label;
+      typeTool.setAttribute('aria-label', label);
+    }
     pressed(tool('favorites'),favoritesSelected);
     pressed(tool('recent'),recentOnly);
   }
@@ -613,6 +621,14 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     setFavoriteCount(count) {
       favoriteCount = count;
       favoriteBadge.textContent = count == null ? '' : String(count);
+    },
+    setJobCount(count) {
+      const button = tool('jobs');
+      const label = count ? `导入任务 · ${count} 个进行中` : '导入任务';
+      if (button.title === label) return;
+      jobBadge.textContent = count ? String(count) : '';
+      button.title = label;
+      button.setAttribute('aria-label',label);
     },
     setVisible(value) {
       if (value === visible) return;

@@ -19,6 +19,7 @@
 <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
 <symbol id="i-link" viewBox="0 0 24 24"><path d="m9 15 6-6m-8 4-2 2a4 4 0 0 0 6 6l4-4a4 4 0 0 0 0-6m2 0 2-2a4 4 0 0 0-6-6L9 7a4 4 0 0 0 0 6"/></symbol>
 <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/></symbol>
+<symbol id="i-organizer-pane" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M3 12h7"/></symbol>
 <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
 <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></symbol>
 <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -98,7 +99,7 @@
       <div class="local-explorer-workspace-actions">
         <button type="button" id="workspace-tab-overview-open" class="explorer-icon-button" aria-label="搜索标签页" title="搜索标签页 (Ctrl+Shift+A)" aria-haspopup="dialog" aria-controls="workspace-tab-overview" aria-keyshortcuts="Control+Shift+A" hidden><svg aria-hidden="true"><use href="#i-search"/></svg></button>
         <details id="file-workspace-menu" class="top-tools" hidden>
-          <summary class="button subtle workspace-personal-settings-trigger" id="file-workspace-settings" title="个人设置" aria-label="个人设置"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>个人设置</span></summary>
+          <summary class="button subtle workspace-personal-settings-trigger" id="file-workspace-settings" title="设置" aria-label="设置"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></summary>
         </details>
       </div>
       <div class="nexus-window-controls" data-window-controls role="group" aria-label="窗口操作" hidden></div>
@@ -112,7 +113,7 @@
     <div class="top-actions">
       <button id="workspace-settings" type="button" class="button subtle" data-workspace-team-settings title="团队设置" aria-label="团队设置" aria-haspopup="dialog" aria-controls="team-dialog"><svg aria-hidden="true"><use href="#i-person"/></svg><span id="workspace-badge">团队设置</span></button>
       <details id="top-tools" class="top-tools">
-        <summary class="button subtle workspace-personal-settings-trigger" title="个人设置" aria-label="个人设置"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>个人设置</span></summary>
+        <summary class="button subtle workspace-personal-settings-trigger" title="设置" aria-label="设置"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></summary>
         <div class="top-tools-panel workspace-tools-panel">
           <label class="workspace-settings-search">
             <svg aria-hidden="true"><use href="#i-search"/></svg>
@@ -511,8 +512,9 @@
       <button type="button" id="file-explorer-transfer-jobs" class="explorer-icon-button explorer-transfer-trigger" title="传输任务" aria-label="传输任务" aria-haspopup="dialog" aria-controls="explorer-transfer-dialog" hidden><svg aria-hidden="true"><use href="#i-clock"/></svg><span data-transfer-active-count aria-hidden="true" hidden></span></button>
       <button type="button" class="explorer-icon-button" data-explorer-command-search title="文件夹命令搜索（Ctrl+Shift+P）" aria-label="文件夹命令搜索" aria-haspopup="dialog" aria-controls="explorer-command-search" aria-keyshortcuts="Control+Shift+P"><svg aria-hidden="true"><use href="#i-sparkles"/></svg></button>
       <div class="file-material-mode-controls" role="group" aria-label="文件夹显示方式" hidden>
+        <button type="button" id="file-organizer-toggle" aria-controls="file-asset-dock" aria-expanded="false" aria-label="整理面板" title="显示整理面板"><svg aria-hidden="true"><use href="#i-organizer-pane"/></svg><span>整理面板</span></button>
         <button type="button" id="file-asset-workspace-switch" aria-controls="explorer-file-content" aria-pressed="true"><svg aria-hidden="true"><use href="#i-list"/></svg><span>文件列表</span></button>
-        <button type="button" id="file-material-view-switch" aria-controls="file-asset-workspace file-asset-dock" aria-pressed="false" aria-keyshortcuts="Control+Shift+L" title="素材视图（Ctrl+Shift+L）"><svg aria-hidden="true"><use href="#i-stack"/></svg><span>素材视图</span></button>
+        <button type="button" id="file-material-view-switch" aria-controls="file-asset-workspace" aria-pressed="false" aria-keyshortcuts="Control+Shift+L" title="素材视图（Ctrl+Shift+L）"><svg aria-hidden="true"><use href="#i-stack"/></svg><span>素材视图</span></button>
       </div>
     </div>
     <div class="local-explorer-bar">
@@ -552,7 +554,7 @@
         <nav id="file-explorer-places-tree" class="local-explorer-sidebar" aria-label="常用位置">
           <div class="local-explorer-places" data-explorer-places></div>
         </nav>
-        <button type="button" class="local-explorer-asset-dock-divider" data-explorer-dock-divider role="separator" aria-orientation="horizontal" aria-controls="file-explorer-places-tree file-asset-dock" aria-label="调整素材整理面板高度" title="上下拖动调整高度，双击恢复默认"></button>
+        <button type="button" class="local-explorer-asset-dock-divider" data-explorer-dock-divider role="separator" aria-orientation="horizontal" aria-controls="file-explorer-places-tree file-asset-dock" aria-label="调整素材整理面板高度" title="上下拖动调整高度，双击恢复默认" hidden></button>
         <section id="file-asset-dock" data-file-asset-dock aria-label="素材整理面板" hidden>
           <div class="file-team-tabs" role="tablist" aria-label="素材整理">
             <button type="button" id="file-team-tags-tab" role="tab" aria-controls="file-team-tags" data-file-team-tab="tags">标签</button>
@@ -655,7 +657,7 @@
       </aside>
       <section id="file-asset-workspace" aria-label="素材工作区" hidden>
         <div class="file-material-toolbar" id="file-material-toolbar" role="group" aria-label="素材筛选与视图">
-          <div class="file-material-tools" role="group" aria-label="筛选条件">
+          <div class="file-material-tools file-material-filters" role="group" aria-label="筛选条件">
             <button type="button" class="asset-filter-trigger" data-material-tool="type" popovertarget="file-material-panel-type" aria-label="类型" title="类型"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>类型</span></button>
             <button type="button" class="asset-filter-trigger" data-material-tool="tag" popovertarget="file-material-panel-tag" aria-label="标签" title="标签"><svg aria-hidden="true"><use href="#i-tag"/></svg><span>标签</span></button>
             <button type="button" class="asset-filter-trigger" data-material-tool="rating" popovertarget="file-material-panel-rating" aria-label="评分" title="评分"><svg aria-hidden="true"><use href="#i-star"/></svg><span>评分</span></button>
@@ -665,16 +667,18 @@
             <button type="button" class="asset-filter-trigger file-material-icon-tool" data-material-tool="clear-filters" aria-label="清除筛选" title="清除筛选" hidden><svg aria-hidden="true"><use href="#i-close"/></svg></button>
           </div>
           <div class="file-material-tools file-material-tools-end" role="group" aria-label="素材操作">
-            <div class="file-material-scope-controls" role="group" aria-label="素材显示范围">
-              <button type="button" class="file-material-stack-sequences" data-material-stack-sequences aria-label="堆叠序列帧" title="堆叠序列帧" aria-pressed="true"><svg aria-hidden="true"><use href="#i-stack"/></svg>堆叠</button>
-              <select class="file-material-subfolder-scope" data-material-subfolder-scope aria-label="子文件夹范围" title="子文件夹范围" hidden>
-                <option value="current">本层</option><option value="1">含 1 层</option><option value="2">含 2 层</option><option value="3">含 3 层</option><option value="">全部层级</option>
-              </select>
-            </div>
+            <button type="button" class="file-material-stack-sequences" data-material-stack-sequences aria-label="堆叠序列帧" title="堆叠序列帧" aria-pressed="true"><svg aria-hidden="true"><use href="#i-stack"/></svg>堆叠</button>
+            <select class="file-material-subfolder-scope" data-material-subfolder-scope aria-label="子文件夹范围" title="子文件夹范围" hidden>
+              <option value="current">本层</option><option value="1">含 1 层</option><option value="2">含 2 层</option><option value="3">含 3 层</option><option value="">全部层级</option>
+            </select>
             <span class="file-material-subfolders-status" data-material-subfolders-status role="status" hidden></span>
             <button type="button" class="asset-filter-trigger" data-material-tool="favorites" aria-label="收藏" title="收藏" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span>收藏</span><small data-material-favorite-count></small></button>
-            <button type="button" class="asset-filter-trigger" data-material-tool="recent" aria-label="最近文件" title="最近修改的文件" aria-pressed="false"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近文件</span></button>
-            <button type="button" class="asset-filter-trigger" data-material-tool="jobs" aria-label="导入任务" title="导入任务" aria-haspopup="dialog" aria-controls="file-material-jobs-dialog"><svg aria-hidden="true"><use href="#i-download"/></svg><span>导入任务</span></button>
+            <button type="button" class="asset-filter-trigger file-material-compact-tool" data-material-tool="recent" aria-label="最近文件" title="最近文件 · 按修改时间筛选" aria-pressed="false">
+              <svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span>
+            </button>
+            <button type="button" class="asset-filter-trigger file-material-compact-tool" data-material-tool="jobs" aria-label="导入任务" title="导入任务" aria-haspopup="dialog" aria-controls="file-material-jobs-dialog">
+              <svg aria-hidden="true"><use href="#i-download"/></svg><span>任务</span><small data-material-job-count aria-hidden="true"></small>
+            </button>
             <button type="button" class="asset-filter-trigger file-material-icon-tool file-material-outlined-tool" data-material-tool="search" popovertarget="file-material-panel-search" aria-label="搜索素材" title="搜索素材"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
             <button type="button" class="asset-filter-trigger" data-material-tool="view" popovertarget="file-material-panel-view" aria-label="视图" title="视图"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>视图</span></button>
             <button type="button" class="asset-filter-trigger file-material-icon-tool file-material-outlined-tool" data-material-tool="info" aria-label="预览窗格" title="预览窗格" aria-pressed="false" aria-controls="file-explorer-inspector"><svg aria-hidden="true"><use href="#i-info"/></svg></button>

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -24,6 +25,9 @@ _VERSION_MARKER = b"NEXUS_MAX_DECODE_BLENDER_VERSION"
 _GEOMETRY_MARKER = b"NEXUS_MAX_DECODE_NO_GEOMETRY"
 _UNITS_MARKER = b"NEXUS_MAX_DECODE_UNKNOWN_UNITS"
 _LOG_TAIL_BYTES = 64 * 1024
+_SPLINE_MANIFEST = "max-splines.json"
+_SPLINE_MANIFEST_BYTES = 16 * 1024 * 1024
+_SPLINE_POINTS_LIMIT = 65536
 _TEXTURE_MANIFEST_FILE = "texture-bindings.json"
 _TEXTURE_MANIFEST_BYTES = 2 * 1024 * 1024
 _TEXTURE_MANIFEST_MATERIALS = 8192
@@ -48,6 +52,9 @@ _PHASES = {
 }
 
 _IMPORTER = (f"TEXTURE_SLOTS = {_TEXTURE_SLOTS!r}\n"
+           f"SPLINE_MANIFEST = {_SPLINE_MANIFEST!r}\n"
+           f"SPLINE_MANIFEST_BYTES = {_SPLINE_MANIFEST_BYTES}\n"
+           f"SPLINE_POINTS_LIMIT = {_SPLINE_POINTS_LIMIT}\n"
            f"TEXTURE_TYPES = {tuple(sorted(_TEXTURE_TYPES))!r}\n"
            f"TEXTURE_MANIFEST_FILE = {_TEXTURE_MANIFEST_FILE!r}\n"
            f"TEXTURE_MANIFEST_BYTES = {_TEXTURE_MANIFEST_BYTES}\n"
@@ -59,6 +66,10 @@ import os
 import stat
 import struct
 import sys
+from array import array
+from collections import Counter
+from functools import partial
+from itertools import chain
 from pathlib import Path, PureWindowsPath
 
 import bpy
@@ -312,6 +323,234 @@ def preserve_legacy_corona_images(reader, material, references):
             continue
 
 
+_POINT_HEADER = struct.Struct("<I")
+_INDEXED_POINT = struct.Struct("<4x3f")
+_MESH_TRIANGLE = struct.Struct("<3I6xH")
+_UV_TRIANGLE = struct.Struct("<3I")
+_POINT_COORDINATES = struct.Struct("<3f")
+_POLY_FLAGS = struct.Struct("<H")
+_MN_DEAD = 1 << 1
+
+
+def unpack_float_points(data, fallback, *, counted=False):
+    # Editable-mesh vertices use the count. Editable-poly UVs consume the
+    # entire stream after the header, regardless of its stored count.
+    offset = _POINT_HEADER.size
+    if len(data) < offset:
+        return fallback(data)
+    if counted:
+        count, = _POINT_HEADER.unpack_from(data)
+        end = offset + count * 12
+        if end > len(data):
+            return fallback(data)
+    else:
+        end = len(data)
+        if (end - offset) % 12:
+            return fallback(data)
+    coordinates = []
+    packed = memoryview(data)
+    block_size = 12 * 65536
+    for position in range(offset, end, block_size):
+        block = array("f")
+        block.frombytes(packed[position:min(position + block_size, end)])
+        if sys.byteorder != "little":
+            block.byteswap()
+        coordinates.extend(block.tolist())
+    return coordinates
+
+
+def unpack_indexed_points(data, fallback):
+    offset = _POINT_HEADER.size
+    if len(data) < offset or (len(data) - offset) % _INDEXED_POINT.size:
+        return fallback(data)
+    coordinates = []
+    for point in _INDEXED_POINT.iter_unpack(memoryview(data)[offset:]):
+        coordinates.extend(point)
+    return coordinates
+
+
+def sparse_poly_vertices(data):
+    if not isinstance(data, bytes) or len(data) < _POINT_HEADER.size:
+        return None
+    count, = _POINT_HEADER.unpack_from(data)
+    offset = _POINT_HEADER.size
+    if not offset + count * _POINT_HEADER.size <= len(data) < offset + count * _INDEXED_POINT.size:
+        return None
+
+    coordinates, remap = [], []
+    try:
+        for _ in range(count):
+            flags, = _POINT_HEADER.unpack_from(data, offset)
+            offset += _POINT_HEADER.size
+            if flags & _MN_DEAD:
+                # Deleted MNMesh slots have a flag word and no position.
+                remap.append(None)
+                continue
+            position = _POINT_COORDINATES.unpack_from(data, offset)
+            if not all(map(math.isfinite, position)):
+                return None
+            offset += _POINT_COORDINATES.size
+            remap.append(len(coordinates) // 3)
+            coordinates.extend(position)
+    except struct.error:
+        return None
+    if offset != len(data) or not coordinates:
+        return None
+    return coordinates, remap
+
+
+def sparse_poly_faces(data, remap):
+    offset = _POINT_HEADER.size
+    if not isinstance(data, bytes) or len(data) < offset:
+        return None
+    count, = _POINT_HEADER.unpack_from(data)
+    if count > (len(data) - offset) // (_POINT_HEADER.size + _POLY_FLAGS.size):
+        return None
+
+    faces, materials, slots = [], [], []
+    try:
+        for slot in range(count):
+            degree, = _POINT_HEADER.unpack_from(data, offset)
+            offset += _POINT_HEADER.size
+            if degree > (len(data) - offset - _POLY_FLAGS.size) // _POINT_HEADER.size:
+                return None
+            indices = struct.unpack_from(f"<{degree}I", data, offset)
+            offset += degree * _POINT_HEADER.size
+            flags, = _POLY_FLAGS.unpack_from(data, offset)
+            offset += _POLY_FLAGS.size
+            if flags & ~0x39:
+                return None
+            # Match the optional fields recognized by the pinned reader.
+            if flags & 0x01:
+                offset += 4
+            material = 0
+            if flags & 0x08:
+                material, = _POLY_FLAGS.unpack_from(data, offset)
+                offset += _POLY_FLAGS.size
+            if flags & 0x10:
+                offset += 4
+            if flags & 0x20:
+                if degree < 3:
+                    return None
+                offset += 8 * (degree - 3)
+            if offset > len(data):
+                return None
+            if not degree:
+                continue
+            mapped = tuple(remap[index] for index in indices)
+            if degree < 3 or None in mapped:
+                return None
+            faces.append(mapped)
+            materials.append(material)
+            slots.append(slot)
+    except (IndexError, struct.error):
+        return None
+    if offset != len(data) or not faces:
+        return None
+    return faces, materials, slots, count
+
+
+def create_sparse_editable_poly(context, settings, node, source, material, fallback):
+    data = source.get_first(0x08FE)
+    vertices = data.get_first(0x0100) if data is not None else None
+    sparse = sparse_poly_vertices(vertices.data) if vertices is not None else None
+    if sparse is None:
+        return fallback(context, settings, node, source, material)
+    coordinates, remap = sparse
+    faces = data.get_first(0x011A)
+    topology = sparse_poly_faces(faces.data, remap) if faces is not None else None
+    if topology is None:
+        return fallback(context, settings, node, source, material)
+
+    mesh = reader.Mesh3d()
+    mesh.verts = coordinates
+    mesh.faces, mesh.mats, slots, face_count = topology
+    if "UV" in settings[1]:
+        try:
+            for child in data.children:
+                if child.types == 0x0124:
+                    mesh.maps.append(reader.get_long(child.data, 0)[0])
+                elif child.types == 0x0128:
+                    mesh.cords.append(reader.calc_point_float(child.data))
+                elif child.types == 0x012B:
+                    tex_faces = reader.get_poly_data(child)
+                    if len(tex_faces) == face_count:
+                        tex_faces = [tex_faces[slot] for slot in slots]
+                    if len(tex_faces) != len(mesh.faces) or any(
+                        len(face) != len(tex_face) for face, tex_face in zip(mesh.faces, tex_faces)
+                    ):
+                        return fallback(context, settings, node, source, material)
+                    mesh.uvids.append(tex_faces)
+            if not len(mesh.maps) == len(mesh.cords) == len(mesh.uvids):
+                return fallback(context, settings, node, source, material)
+            for coords, tex_faces in zip(mesh.cords, mesh.uvids):
+                if any(index >= len(coords) // 3 for face in tex_faces for index in face):
+                    return fallback(context, settings, node, source, material)
+        except (IndexError, struct.error):
+            return fallback(context, settings, node, source, material)
+    return reader.create_shape(context, settings, node, mesh, material)
+
+
+def unpack_mesh_triangles(data, fallback):
+    offset = _POINT_HEADER.size
+    if len(data) < offset:
+        return fallback(data)
+    count, = _POINT_HEADER.unpack_from(data)
+    end = offset + count * _MESH_TRIANGLE.size
+    if end > len(data):
+        return fallback(data)
+    polygons, materials = [], []
+    for first, second, third, material in _MESH_TRIANGLE.iter_unpack(memoryview(data)[offset:end]):
+        polygons.append((first, second, third))
+        materials.append(material)
+    return polygons, materials
+
+
+def unpack_uv_triangles(chunk, fallback):
+    data = chunk.data
+    offset = _POINT_HEADER.size
+    if len(data) < offset or (len(data) - offset) % _POINT_HEADER.size:
+        return fallback(chunk)
+    # The pinned reader drops up to two trailing indices without a face.
+    end = len(data) - (len(data) - offset) % _UV_TRIANGLE.size
+    return list(_UV_TRIANGLE.iter_unpack(memoryview(data)[offset:end]))
+
+
+def draw_packed_uv_map(shape, uvmap, uvcoords, uvwids, fallback):
+    corners = len(shape.loops)
+    layer_type = getattr(bpy.types, "MeshUVLoopLayer", None)
+    if (corners < 4096 or len(uvcoords) % 3 or layer_type is None
+            or layer_type.bl_rna.properties.get("uv") is None):
+        return fallback(shape, uvmap, uvcoords, uvwids)
+
+    try:
+        import numpy as np
+
+        indices = np.fromiter(chain.from_iterable(uvwids), dtype=np.intp)
+        triples = np.asarray(uvcoords, dtype=np.float32).reshape(-1, 3)
+        coordinates = triples[indices, :2].ravel() if len(indices) == corners else None
+    except (ImportError, IndexError, OverflowError, TypeError, ValueError):
+        coordinates = None
+    if coordinates is None:
+        return fallback(shape, uvmap, uvcoords, uvwids)
+
+    layer = shape.uv_layers.new(do_init=True)
+    if layer:
+        if uvmap > 0:
+            layer.name = f"UVMap_{uvmap}"
+        # The pinned reader writes the active layer, even if Blender kept
+        # another layer active when adding this one.
+        active = shape.uv_layers.active
+        try:
+            active.uv.foreach_set("vector", coordinates)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            try:
+                active.data.foreach_set("uv", coordinates)
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                print(f"ArrayLengthMismatchError: {error}")
+    return shape
+
+
 def configure_reader(module):
     global reader, make_scene, set_metadata, get_metadata, get_bitmap, build_corona
     reader = module
@@ -325,7 +564,16 @@ def configure_reader(module):
     reader.get_metadata = find_asset_path
     reader.get_bitmap = find_bitmap_path
     reader.get_corona_material = build_corona_material
+    reader.get_point_array = partial(unpack_float_points, fallback=reader.get_point_array, counted=True)
+    reader.calc_point_float = partial(unpack_float_points, fallback=reader.calc_point_float)
+    reader.calc_point = partial(unpack_indexed_points, fallback=reader.calc_point)
+    reader.create_editable_poly = partial(create_sparse_editable_poly, fallback=reader.create_editable_poly)
+    reader.get_mesh_polys = partial(unpack_mesh_triangles, fallback=reader.get_mesh_polys)
+    reader.get_uvw_coords = partial(unpack_uv_triangles, fallback=reader.get_uvw_coords)
+    reader.draw_map = partial(draw_packed_uv_map, fallback=reader.draw_map)
     reader.nexus_source_materials = {}
+    if phase_file is not None:
+        reader.create_box = partial(build_box, fallback=reader.create_box)
 
 
 def set_asset_metadata(chunk, data):
@@ -549,14 +797,82 @@ def set_light_color(data, value):
         data.color = rgb
 
 
+VRAY_LIGHT_CLASS = 0x5FD602DF3C5575A1
+VRAY_LIGHT_SHAPES = {0: "rectangle", 2: "sphere", 4: "disc"}
+VRAY_LIGHT_UNITS = {0: "relative", 1: "lm", 2: "luminance", 3: "watts", 4: "radiance"}
+
+
+def configure_vray_light(data, source):
+    fields = corona_parameters(source)
+
+    def read(key, encoding="<f"):
+        values = numeric_parameter(fields.get(key), encoding)
+        return values[0] if len(values) == 1 else None
+
+    # VRayLight's MAX ParamBlock2 stores size0 and size1 as half-extents.
+    # Keep the diameter/width in source units until the scene scale is known.
+    shape = VRAY_LIGHT_SHAPES.get(read(0x01, "<i"))
+    units = VRAY_LIGHT_UNITS.get(read(0x0C, "<i"))
+    enabled = read(0x00, "<i")
+    multiplier = read(0x08)
+    half_width = read(0x02)
+    half_height = read(0x03) if shape == "rectangle" else half_width
+    if (shape is None or units is None or enabled not in (0, 1) or multiplier is None or multiplier < 0
+            or half_width is None or half_width <= 0 or half_height is None or half_height <= 0):
+        raise ValueError("Unsupported or incomplete V-Ray area light")
+
+    width, height = 2 * half_width, 2 * half_height
+    data.energy = multiplier if enabled else 0.0
+    if shape == "sphere":
+        data.type = "POINT"
+        data.shadow_soft_size = half_width
+    else:
+        data.shape = "RECTANGLE" if shape == "rectangle" else "DISK"
+        data.size = width
+        if shape == "rectangle":
+            data.size_y = height
+    metadata = {"source": "vray_light", "shape": shape, "width": width, "height": height,
+                "enabled": bool(enabled), "intensity": multiplier, "units": units}
+    for key, name in ((0x09, "double_sided"), (0x0A, "invisible"), (0x19, "affect_diffuse"),
+                      (0x1A, "affect_specular"), (0x1E, "affect_reflections")):
+        value = read(key, "<i")
+        if value in (0, 1):
+            metadata[name] = bool(value)
+
+    color_mode = read(0x27, "<i")
+    approximate = False
+    if color_mode == 0:
+        color = numeric_parameter(fields.get(0x07), "<3f")
+        if len(color) != 3 or any(not 0.0 <= channel <= 1.0 for channel in color):
+            raise ValueError("Unreadable V-Ray light color")
+        data.color = color
+        metadata["color"] = color
+    elif color_mode == 1:
+        kelvin = read(0x26)
+        if kelvin is None or not 1000 <= kelvin <= 40000:
+            raise ValueError("Unreadable V-Ray light temperature")
+        metadata["kelvin"] = kelvin
+        if hasattr(data, "use_temperature"):
+            data.use_temperature = True
+            data.temperature = kelvin
+        else:
+            approximate = True
+    else:
+        raise ValueError("Unsupported V-Ray light color mode")
+    return approximate, metadata
+
+
 MAX_LIGHT_TYPES = {
     0x1011: "POINT", 0x1012: "SPOT", 0x1013: "SUN", 0x1014: "SPOT", 0x1015: "SUN",
     0x09CF576F7C3A3C80: "SUN", 0x294C5879423045E5: "POINT",  # Corona Sun and Corona Light.
+    VRAY_LIGHT_CLASS: "AREA",
 }
 
 
 def configure_max_light(data, source):
     kind = reader.get_guid(source)
+    if kind == VRAY_LIGHT_CLASS:
+        return configure_vray_light(data, source)
     if kind in (0x1011, 0x1012, 0x1013, 0x1014, 0x1015):
         set_light_color(data, legacy_parameters(source, 0x0102).get(0))
         scalars = legacy_parameters(source, 0x0100)
@@ -657,7 +973,7 @@ def build_render_objects(context, collection, scene, mscale, previous_objects):
                     obj.parent = parent
             obj.matrix_world = world
             if metadata is not None:
-                if metadata["source"] == "corona_light":
+                if metadata["source"] in ("corona_light", "vray_light"):
                     # Keep the source node scale separate from the FBX unit conversion.
                     axes = [axis.length for axis in source_world.to_3x3().col]
                     if all(math.isfinite(scale) and scale > 0 for scale in axes):
@@ -746,11 +1062,179 @@ def save_render_settings(output, meters_per_unit):
         os.replace(temporary, target)
 
 
+def build_box(context, settings, node, box, material, transform, *, fallback):
+    import bmesh
+
+    blocks = reader.get_references(box)
+    if not blocks:
+        return fallback(context, settings, node, box, material, transform)
+    values = blocks[0].children
+    if len(values[1].data) > 11:
+        length, width, depth = (reader.get_float(value.data, len(value.data) - 4)[0] for value in values[1:4])
+    else:
+        try:
+            length, width, depth = (reader.get_float(value.get_first(0x100).data)[0] for value in values[2:5])
+        except (AttributeError, IndexError, TypeError, ValueError, struct.error):
+            length, width, depth = (reader.UNPACK_BOX_DATA(value.data)[6] for value in values[1:4])
+    if not all(map(math.isfinite, (width, length, depth))):
+        return fallback(context, settings, node, box, material, transform)
+
+    # The cube operator updates the dependency graph for the growing scene on
+    # each box. Use the same BMesh primitive and its UVs without the operator.
+    dimensions = reader.mathutils.Matrix.Diagonal((width, length, abs(depth), 1.0))
+    mesh = bpy.data.meshes.new("Cube")
+    obj = None
+    try:
+        bm = bmesh.new()
+        try:
+            bm.loops.layers.uv.new("UVMap")
+            bmesh.ops.create_cube(bm, size=1.0, matrix=dimensions, calc_uvs=True)
+            bm.to_mesh(mesh)
+        finally:
+            bm.free()
+        obj = bpy.data.objects.new("Cube", mesh)
+        context.view_layer.active_layer_collection.collection.objects.link(obj)
+    except Exception:
+        if obj is not None:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.meshes.remove(mesh)
+        raise
+    name = node.get_first(0x0962)
+    if name is not None:
+        obj.name = name.data
+    filename, object_types, search = settings
+    if "MATERIAL" in object_types:
+        reader.adjust_material(filename, search, obj, material)
+    reader.adjust_matrix(obj, transform)
+    return [obj]
+
+
+_SPLINE_KNOT = struct.Struct("<iif9fI")
+_SPLINE_CLASS_IDS = {0xA, 0x1040}  # Editable Spline and Line.
+spline_anchors = []
+spline_source_names = {}
+
+
+def read_spline_segments(shape):
+    # Each BezierShape curve owns its count, packed knot array and loop flag.
+    # Validate the complete stream before creating geometry from it.
+    remaining = SPLINE_POINTS_LIMIT
+    segments = []
+    pending = [shape]
+    while pending:
+        chunk = pending.pop()
+        count = chunk.get_first(0x2900)
+        if count is None:
+            pending.extend(reversed(getattr(chunk, "children", ())))
+            continue
+        knot_data = getattr(chunk.get_first(0x290A), "data", None)
+        closed_data = getattr(chunk.get_first(0x290D), "data", None)
+        if (not isinstance(count.data, bytes) or len(count.data) != 4
+                or not isinstance(knot_data, bytes) or not isinstance(closed_data, bytes)
+                or len(closed_data) != 4):
+            raise ValueError("Incomplete MAX spline data")
+        point_count, = struct.unpack("<I", count.data)
+        closed, = struct.unpack("<I", closed_data)
+        if not 2 <= point_count <= remaining or closed not in (0, 1) or len(knot_data) != point_count * _SPLINE_KNOT.size:
+            raise ValueError("Invalid MAX spline size or closing flag")
+        knots = []
+        for kind, line_type, parameter, *xyz, _flags in _SPLINE_KNOT.iter_unpack(knot_data):
+            if kind not in range(5) or line_type not in (0, 1) or not all(math.isfinite(v) for v in (parameter, *xyz)):
+                raise ValueError("Invalid MAX spline knot")
+            knots.append((xyz[:3], xyz[3:6], xyz[6:9], line_type == 1))
+        remaining -= point_count
+        segments.append((bool(closed), knots))
+    return segments
+
+
+def native_spline_selection(node):
+    lineage = []
+    seen = set()
+    while reader.get_guid(node) == 1 and reader.get_super_id(node) == 1:
+        name = reader.get_node_name(node)
+        if (not name or spline_source_names.get(name.casefold()) != 1
+                or name.casefold() in seen or any(character in name for character in "\\t\\r\\n")):
+            return None
+        lineage.append(name)
+        seen.add(name.casefold())
+        node = reader.get_node_parent(node)
+    return {"name": lineage[0], "ancestors": lineage[1:]} if lineage else None
+
+
+def build_spline_anchor(context, settings, node, mesh, material, matrix, *, fallback, transform):
+    kind = reader.get_guid(mesh)
+    if kind not in _SPLINE_CLASS_IDS or mesh is None:
+        return fallback(context, settings, node, mesh, material, matrix)
+
+    segments = read_spline_segments(mesh)
+    if not segments:
+        raise ValueError("Missing MAX BezierShape curves")
+    mathutils = reader.mathutils
+    pivot = mathutils.Matrix.Identity(4)
+    if transform:
+        translation, rotation, scale = (node.get_first(key) for key in (0x96A, 0x96B, 0x96C))
+        qx, qy, qz, qw = rotation.data if rotation else (0.0, 0.0, 0.0, 1.0)
+        pivot = mathutils.Matrix.LocRotScale(
+            mathutils.Vector(translation.data if translation else (0.0, 0.0, 0.0)),
+            mathutils.Quaternion((qw, qx, qy, qz)),
+            mathutils.Vector(scale.data[:3] if scale else (1.0, 1.0, 1.0)),
+        )
+    result = []
+    for closed, knots in segments:
+        data = [[list(pivot @ mathutils.Vector(xyz)) for xyz in knot[:3]] + [knot[3]] for knot in knots]
+        result.append({"closed": closed, "knots": data})
+    anchor = bpy.data.objects.new(reader.get_node_name(node), None)
+    context.view_layer.active_layer_collection.collection.objects.link(anchor)
+    _, source_shape, _, _ = reader.get_matrix_mesh_material(node)
+    has_modifiers = False
+    while source_shape is not mesh and reader.get_guid(source_shape) in (0x2032, 0x2033):
+        references = reader.get_references(source_shape)
+        if len(references) != 1 or references[0] is source_shape:
+            has_modifiers = len(references) > 1
+            break
+        source_shape = references[0]
+    selection = native_spline_selection(node) if has_modifiers else None
+    spline_anchors.append((anchor, result, has_modifiers, selection))
+    return [anchor], kind
+
+
+def prepare_spline_manifest(output):
+    if not spline_anchors:
+        return
+    manifest = {}
+    for index, (anchor, segments, has_modifiers, selection) in enumerate(spline_anchors):
+        name = anchor.name
+        anchor.name = f"NexusMaxSpline{index:06d}"
+        manifest[anchor.name] = {"name": name, "segments": segments, "hasModifiers": has_modifiers}
+        if selection:
+            manifest[anchor.name]["nativeSelection"] = selection
+    data = json.dumps(manifest, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > SPLINE_MANIFEST_BYTES:
+        raise RuntimeError("MAX spline export exceeds the supported size")
+    target = output.with_name(SPLINE_MANIFEST)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_bytes(data)
+    os.replace(temporary, target)
+
+
 def build_scene(context, settings, mscale, transform, parent):
     mark_phase("building")
     collection = context.view_layer.active_layer_collection.collection
     previous_objects = {obj.as_pointer() for obj in collection.objects}
-    make_scene(context, settings, mscale, transform, parent)
+    # The C4D worker sends native spline controls separately because the FBX
+    # exporter does not preserve editable Bezier splines.
+    create_mesh = reader.create_mesh
+    if phase_file is not None:
+        spline_source_names.update(Counter(
+            name.casefold() for chunk in parent.children
+            if reader.get_guid(chunk) == 1 and reader.get_super_id(chunk) == 1
+            if (name := reader.get_node_name(chunk))
+        ))
+        reader.create_mesh = partial(build_spline_anchor, fallback=create_mesh, transform=transform)
+    try:
+        make_scene(context, settings, mscale, transform, parent)
+    finally:
+        reader.create_mesh = create_mesh
     build_render_objects(context, collection, parent, mscale, previous_objects)
 
 
@@ -800,7 +1284,7 @@ try:
     result = bpy.ops.import_scene.max(
         filepath=str(source), directory=str(source.parent), use_image_search=True,
     )
-    if "FINISHED" not in result or not has_renderable_objects(bpy.context.scene.objects):
+    if "FINISHED" not in result or not (spline_anchors or has_renderable_objects(bpy.context.scene.objects)):
         raise RuntimeError("NEXUS_MAX_DECODE_NO_GEOMETRY")
     meters_per_unit = scene_meters_per_unit(reader)
     if meters_per_unit is None:
@@ -813,6 +1297,7 @@ try:
     if not math.isclose(units.scale_length, meters_per_unit, rel_tol=1e-6):
         raise RuntimeError("NEXUS_MAX_DECODE_UNKNOWN_UNITS")
     mark_phase("exporting")
+    prepare_spline_manifest(output)
     set_mesh_shading(bpy.data.meshes)
     result = bpy.ops.export_scene.fbx(
         filepath=str(output), path_mode="COPY",
@@ -1034,6 +1519,53 @@ def render_settings(output):
     return {}
 
 
+def spline_shapes(output):
+    path = Path(output).with_name(_SPLINE_MANIFEST)
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(_SPLINE_MANIFEST_BYTES + 1)
+    except FileNotFoundError:
+        return {}
+    if len(data) > _SPLINE_MANIFEST_BYTES:
+        raise RuntimeError("MAX 样条数据超过支持大小")
+    try:
+        shapes = json.loads(data)
+        if not isinstance(shapes, dict):
+            raise ValueError
+        for marker, shape in shapes.items():
+            if (not re.fullmatch(r"NexusMaxSpline[0-9]{6,}(?:\.[0-9]+)?", marker)
+                    or not isinstance(shape["name"], str) or not shape["name"]
+                    or type(shape.get("hasModifiers", False)) is not bool):
+                raise ValueError
+            selection = shape.get("nativeSelection")
+            if selection is not None:
+                ancestors = selection["ancestors"]
+                if (not shape.get("hasModifiers") or not isinstance(ancestors, list) or len(ancestors) > 128
+                        or any(not isinstance(name, str) or not name or len(name) > 4096
+                               or any(character in name for character in "\t\r\n\0")
+                               for name in (selection["name"], *ancestors))):
+                    raise ValueError
+            segments = shape["segments"]
+            if not isinstance(segments, list) or not segments:
+                raise ValueError
+            point_count = 0
+            for segment in segments:
+                knots = segment["knots"]
+                if type(segment["closed"]) is not bool or not isinstance(knots, list) or len(knots) < 2:
+                    raise ValueError
+                point_count += len(knots)
+                if point_count > _SPLINE_POINTS_LIMIT:
+                    raise ValueError
+                for point, left, right, linear in knots:
+                    if type(linear) is not bool or any(
+                            len(vector) != 3 or not all(type(value) in (int, float) and math.isfinite(value) for value in vector)
+                            for vector in (point, left, right)):
+                        raise ValueError
+    except (KeyError, OSError, OverflowError, TypeError, ValueError) as error:
+        raise RuntimeError("MAX 样条数据无效") from error
+    return shapes
+
+
 def scene_object_warning(output, options):
     try:
         matches = re.findall(rb"(?m)^NEXUS_MAX_SCENE_OBJECTS (\d{1,8}) (\d{1,8}) (\d{1,8}) (\d{1,8})\r?$",
@@ -1055,6 +1587,16 @@ def scene_object_warning(output, options):
         if skipped_light:
             details.append(f"{skipped_light} 盏灯未能读取")
     return "MAX 直接解析：" + "、".join(details) if details else ""
+
+
+def check_modifier_recovery_source(output):
+    path = Path(output).with_name("converter.log")
+    with path.open("rb") as stream:
+        log = stream.read(8 * 1024 * 1024 + 1)
+    if len(log) > 8 * 1024 * 1024 or re.search(rb"(?m)^\s*ImportError:", log):
+        raise RuntimeError("MAX 原始几何仍有读取错误，无法完整恢复场景")
+    if details := scene_object_warning(output, None):
+        raise RuntimeError("MAX 场景仍有无法精确读取的相机或灯光 · " + details)
 
 
 def _failure(output):
@@ -1090,7 +1632,7 @@ def _save_failure(directory, source, size, elapsed, budget, outcome):
     return phase
 
 
-def convert(path, cache_root, blender_executable=None, cancel=None):
+def convert(path, cache_root, blender_executable=None, cancel=None, *, on_phase=None):
     """Return a Blender-generated FBX with the supported linked image textures embedded."""
     source = Path(path)
     if source.suffix.lower() != ".max":
@@ -1115,6 +1657,15 @@ def convert(path, cache_root, blender_executable=None, cancel=None):
         directory = Path(tempfile.mkdtemp(prefix="max-decode-", dir=cache))
         output = directory / "scene.fbx"
         log = directory / "converter.log"
+        last_phase = "starting"
+
+        def report_phase():
+            nonlocal last_phase
+            phase = _last_phase(directory)
+            if phase != "starting" and phase != last_phase:
+                last_phase = phase
+                on_phase(phase)
+
         with tempfile.TemporaryDirectory(prefix="worker-", dir=directory) as work:
             work = Path(work)
             extension = _unpack_extension(work)
@@ -1126,11 +1677,15 @@ def convert(path, cache_root, blender_executable=None, cancel=None):
                            _EXTENSION: str(extension), _STATUS: str(directory / "phase")}
             started = time.monotonic()
             try:
+                monitor = {"on_poll": report_phase} if on_phase is not None else {}
                 with log.open("wb") as stream:
-                    returncode = helpers._run_converter(command, directory, environment, stream, cancel, timeout=budget)
+                    returncode = helpers._run_converter(command, directory, environment, stream, cancel,
+                                                        timeout=budget, **monitor)
             except subprocess.TimeoutExpired as error:
                 phase = _save_failure(directory, source, size, time.monotonic() - started, budget, "timeout")
                 raise RuntimeError(f"MAX 直接解析在{_PHASES[phase]}阶段超时（已等待 {budget // 60} 分钟）") from error
+        if on_phase is not None:
+            report_phase()
         if returncode or not helpers._is_fbx(output):
             _save_failure(directory, source, size, time.monotonic() - started, budget, f"exit {returncode}")
             raise RuntimeError(_failure(_log_tail(log)))

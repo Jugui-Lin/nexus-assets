@@ -10,6 +10,10 @@ from pathlib import Path
 _STATUS = {
     "preparing": "检查模型与贴图",
     "direct-max": "正在使用 Blender 直接解析 MAX",
+    "direct-max-reading": "正在读取 MAX 场景",
+    "direct-max-building": "正在构建网格和材质",
+    "direct-max-exporting": "正在导出 FBX 和贴图",
+    "direct-max-verifying": "正在检查 FBX",
     "application-max": "正在调用 3ds Max Batch 转换 MAX",
     "blender": "正在转换 Blender 工程",
     "waiting-document": "素材已准备，请切回目标 Cinema 4D 工程继续导入",
@@ -258,7 +262,15 @@ class SmartImporter:
                 elif extension == ".blend":
                     self._stage(job["id"], "blender")
                 if self.scene_formats is None or extension == ".max":
-                    plan["path"] = self._convert(source, mode, preferences, cache, cancel)
+                    try:
+                        plan["path"] = self._convert(source, mode, preferences, cache, cancel, job_id=job["id"])
+                    except RuntimeError as error:
+                        if (extension != ".max" or mode == "direct"
+                                or scene_import is not None and not scene_import["objects"]
+                                or not isinstance(error, getattr(self.conversion, "MaxSceneLoadCrash", ()))):
+                            raise
+                        plan.update(self._recover_max_modifier_scene(source, preferences, cache, cancel, job["id"]))
+                        mode = "direct"
                 if extension == ".max":
                     warning = (self.max_decode.texture_warning(plan["path"]) if mode == "direct"
                                else self.conversion.max_export_warning(plan["path"]))
@@ -273,6 +285,13 @@ class SmartImporter:
                             plan["max_material_settings"] = scene_settings["materials"]
                         if scene_settings.get("lights"):
                             plan["max_light_settings"] = scene_settings["lights"]
+                        if scene_import is None or scene_import["objects"]:
+                            splines = self.max_decode.spline_shapes(plan["path"])
+                            plan["max_splines"] = splines
+                            modified = sum(shape.get("hasModifiers", False) for shape in splines.values())
+                            if modified and not plan.get("max_modifier_fbx"):
+                                plan["warnings"] = [*plan.get("warnings", []),
+                                                    f"{modified} 个样条已恢复基础曲线，修改器未求值"]
                     restore = scene_import is None or scene_import["materials"] and scene_import["textures"]
                     renderer = options.get("max_material_renderer") or preferences.get("maxMaterialRenderer", "octane")
                     if renderer not in ("octane", "standard", "auto"):
@@ -355,14 +374,35 @@ class SmartImporter:
         if latest is not None:
             self._show_status(latest)
 
-    def _convert(self, source, mode, preferences, cache, cancel=None):
+    def _convert(self, source, mode, preferences, cache, cancel=None, *, job_id):
         ext = Path(source).suffix.lower()
         converted = cache / "converted"
         blender = preferences.get("blenderExecutable")
         if ext == ".max" and mode == "direct":
-            return self.max_decode.convert(source, converted, blender_executable=blender, cancel=cancel)
+            def report_phase(phase):
+                name = "verifying" if phase == "exported" else phase
+                self._stage(job_id, "direct-max-" + name)
+
+            return self.max_decode.convert(source, converted, blender_executable=blender, cancel=cancel,
+                                           on_phase=report_phase)
         executable = preferences.get("maxBatchExecutable") if ext == ".max" else blender
         return self.conversion.convert(source, converted, executable_path=executable, cancel=cancel)
+
+    def _recover_max_modifier_scene(self, source, preferences, cache, cancel, job_id):
+        self._stage(job_id, "direct-max")
+        output = self._convert(source, "direct", preferences, cache, cancel, job_id=job_id)
+        shapes = [shape for shape in self.max_decode.spline_shapes(output).values() if shape.get("hasModifiers")]
+        if not shapes or any(not shape.get("nativeSelection") for shape in shapes):
+            raise RuntimeError("3ds Max 无法完整读取场景，也无法从原始对象定位全部样条修改器")
+        targets = {shape["nativeSelection"]["name"]: shape["nativeSelection"]["ancestors"] for shape in shapes}
+        if len(targets) != len(shapes):
+            raise RuntimeError("MAX 场景中的样条名称重复，无法完整恢复修改器")
+        self.max_decode.check_modifier_recovery_source(output)
+        self._stage(job_id, "application-max")
+        modifiers = self.conversion.convert_max_modifier_meshes(
+            source, cache / "converted", targets, executable_path=preferences.get("maxBatchExecutable"), cancel=cancel,
+        )
+        return {"path": output, "max_modifier_fbx": modifiers}
 
     def _ready_document(self, deadline):
         target = self.document
@@ -459,11 +499,17 @@ class SmartImporter:
         return self.materials.link_standard_scene_textures(self.c4d, doc, materials, plan, *family)
 
     def _prepare_export_materials(self, doc, plan):
+        splines = self._restore_splines(doc.GetObjects(), plan)
+        modifier_note = self._merge_modifier_meshes(doc, splines, plan)
         materials = doc.GetMaterials()
-        if not materials:
-            return []
-        notes = []
-        if plan.get("restore_scene_textures"):
+        has_light_settings = bool(plan.get("max_light_settings"))
+        if not materials and not has_light_settings:
+            return [modifier_note] if modifier_note else []
+        notes = [modifier_note]
+        objects = list(self._objects(doc))
+        if has_light_settings:
+            notes.append(self.materials.restore_vray_scene_lights(self.c4d, doc, objects, plan))
+        if materials and plan.get("restore_scene_textures"):
             try:
                 notes.append(self._link_scene_textures(doc, materials, plan))
             except Exception as error:
@@ -471,16 +517,21 @@ class SmartImporter:
         octane, warning = self._max_octane(doc, plan)
         if warning:
             notes.append(warning)
-        if octane:
+        if octane and materials:
             try:
-                notes.append(self.materials.convert_octane(self.c4d, doc, materials, list(self._objects(doc)), plan))
+                notes.append(self.materials.convert_octane(self.c4d, doc, materials, objects, plan))
             except Exception as error:
                 notes.append("Octane 材质转换失败：" + (str(error) or type(error).__name__))
-        elif plan.get("max_batch_material_settings"):
+        elif materials and plan.get("max_batch_material_settings"):
             try:
                 notes.append(self.materials.apply_max_batch_material_settings(self.c4d, materials, plan))
             except Exception as error:
                 notes.append("MAX 材质数值未能应用：" + (str(error) or type(error).__name__))
+        if octane and has_light_settings:
+            try:
+                notes.append(self.materials.convert_octane_lights(self.c4d, doc, objects, plan))
+            except Exception as error:
+                notes.append("Octane 灯光转换失败：" + (str(error) or type(error).__name__))
         return [note for note in notes if note]
 
     def _apply(self, doc, plan):
@@ -532,7 +583,7 @@ class SmartImporter:
             if store_textures:
                 try:
                     materials = [material for material in doc.GetMaterials() if material not in previous_materials]
-                    resolve = self.materials._texture_resolver(Path(path), plan.get("source_path"), doc.GetDocumentPath())
+                    resolve = self.materials._scene_texture_resolver(plan, doc.GetDocumentPath())
                     count, failures = self.texture_archive.collect(
                         c4d, doc, [*materials, *imported], resolve,
                         self.project_export._rename_without_replacing,
@@ -559,6 +610,98 @@ class SmartImporter:
             if not self.c4d.documents.MergeDocument(doc, path, flags, None):
                 raise RuntimeError("Cinema 4D 无法读取这个模型或工程，请检查对应导入器。")
 
+    def _restore_splines(self, roots, plan):
+        shapes = plan.get("max_splines")
+        if not shapes:
+            return {}
+        c4d = self.c4d
+        anchors = {}
+        for obj in self._walk(roots):
+            name = obj.GetName()
+            if name in shapes and obj.CheckType(c4d.Onull):
+                if name in anchors:
+                    raise RuntimeError("MAX 样条的 FBX 定位对象重复")
+                anchors[name] = obj
+        if anchors.keys() != shapes.keys():
+            raise RuntimeError("Cinema 4D 未载入全部 MAX 样条的 FBX 定位对象")
+
+        def local_vector(point):
+            # Blender FBX and C4D use opposite local Z axes. The imported
+            # anchor matrix already contains the file's units and orientation.
+            x, y, z = point
+            return c4d.Vector(x, y, -z)
+
+        native_splines = {}
+        for marker, shape in shapes.items():
+            anchor = anchors[marker]
+            segments = shape["segments"]
+            length = sum(len(segment["knots"]) for segment in segments)
+            spline = c4d.SplineObject(length, c4d.SPLINETYPE_BEZIER)
+            if spline is None or spline.ResizeObject(length, len(segments)) is False:
+                raise RuntimeError("Cinema 4D 无法建立 MAX 样条")
+            spline.SetName(shape["name"])
+            points = []
+            offset = 0
+            for index, segment in enumerate(segments):
+                knots = [(local_vector(point), local_vector(left), local_vector(right), linear)
+                         for point, left, right, linear in segment["knots"]]
+                count = len(knots)
+                closed = segment["closed"]
+                spline.SetSegment(index, count, closed)
+                for i, (point, left, right, linear) in enumerate(knots):
+                    previous = knots[i - 1]
+                    if (i > 0 or closed) and previous[3]:
+                        left = point + (previous[0] - point) / 3.0
+                    if (i + 1 < count or closed) and linear:
+                        right = point + (knots[(i + 1) % count][0] - point) / 3.0
+                    spline.SetTangent(offset + i, left - point, right - point)
+                    points.append(point)
+                offset += count
+            spline.SetAllPoints(points)
+            spline.InsertBefore(anchor)
+            spline.SetMl(anchor.GetMl())
+            for child in anchor.GetChildren():
+                child.Remove()
+                child.InsertUnderLast(spline)
+            anchor.Remove()
+            spline.Message(c4d.MSG_UPDATE)
+            if selection := shape.get("nativeSelection"):
+                native_splines[selection["name"]] = spline
+        return native_splines
+
+    def _merge_modifier_meshes(self, doc, splines, plan, options=None):
+        path = plan.get("max_modifier_fbx")
+        if not path:
+            return ""
+        c4d = self.c4d
+        roots_before = {obj.GetGUID() for obj in doc.GetObjects()}
+        flags = c4d.SCENEFILTER_OBJECTS | c4d.SCENEFILTER_MERGESCENE | c4d.SCENEFILTER_NOUNDO
+        if options is None or options["materials"]:
+            flags |= c4d.SCENEFILTER_MATERIALS
+        self._merge_document(doc, path, flags, options, standard_scene=True)
+        roots = [obj for obj in doc.GetObjects() if obj.GetGUID() not in roots_before]
+        meshes = {}
+        for obj in self._walk(roots):
+            if obj.CheckType(c4d.Opolygon) and obj.GetPolygonCount() > 0:
+                name = obj.GetName()
+                if name in meshes or name not in splines:
+                    raise RuntimeError("MAX 修改器转换结果包含意外或重复网格")
+                meshes[name] = obj
+        if meshes.keys() != splines.keys():
+            raise RuntimeError("Cinema 4D 未载入全部 MAX 修改器求值网格")
+        # FBX has already placed the evaluated meshes in scene space. Keep
+        # them under an identity transform so nested non-uniform spline scales
+        # cannot force Cinema 4D to decompose and change a mesh transform.
+        group = c4d.BaseObject(c4d.Onull)
+        if group is None:
+            raise RuntimeError("Cinema 4D 无法建立 MAX 修改器网格组")
+        group.SetName("MAX 修改器网格")
+        doc.InsertObject(group)
+        for root in roots:
+            root.Remove()
+            root.InsertUnderLast(group)
+        return f"已恢复 {len(meshes)} 个样条的修改器网格"
+
     def _merge_filtered(self, doc, path, options, plan, convert_materials):
         c4d = self.c4d
         c4d.StopAllThreads()
@@ -578,6 +721,10 @@ class SmartImporter:
         try:
             self._merge_document(doc, path, flags, options,
                                  standard_scene=bool(plan.get("standard_scene") or plan.get("max_material_import")))
+            modifier_note = ""
+            if options is None or options["objects"]:
+                splines = self._restore_splines(added()[0], plan)
+                modifier_note = self._merge_modifier_meshes(doc, splines, plan, options)
             roots, materials = added()
             if options is not None:
                 restrictive_objects = any(not options[key] for key in (
@@ -595,7 +742,9 @@ class SmartImporter:
             imported = list(self._walk(roots))
             if not imported and not materials:
                 raise RuntimeError("导入器没有载入符合选项的对象或材质，请检查源文件和导入选项。")
-            conversions = []
+            conversions = [modifier_note]
+            if imported and (options is None or options["lights"]) and plan.get("max_light_settings"):
+                conversions.append(self.materials.restore_vray_scene_lights(c4d, doc, imported, plan))
             if materials and (plan.get("standard_scene") or plan.get("restore_scene_textures")):
                 family = (self.preparation._family_tokens,) if plan.get("standard_scene") else ()
                 try:

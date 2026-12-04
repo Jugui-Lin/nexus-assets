@@ -190,7 +190,7 @@ export function initC4dDropImport({asset, assets, session, isUsable, supports, c
       draft.entries.push({select});
     }
     for (const input of checks) input.checked = true;
-    storeTextures.checked = draft.archiveTextures;
+    storeTextures.checked = false;
     mode.value = restrictedMax || supported.some(source => source.filePath && source.ext === 'max') ? '' : 'direct';
     renderer.value = defaultRenderer();
     maxRenderer.value = '';

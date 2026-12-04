@@ -11,6 +11,9 @@ _IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff",
                 ".webp", ".psd", ".dds", ".hdr", ".exr", ".tx"}
 _LIMIT = 512 * 1024 * 1024
 _CHUNK = 1024 * 1024
+_OCTANE_IMAGE_TEXTURE = 1029508
+_OCTANE_ASSET_FILENAME = 1108
+_OCTANE_IMAGE_FILE = 1100
 
 
 def project_directory(doc, *, allow_unsaved=False):
@@ -119,6 +122,10 @@ def collect(c4d, doc, added, resolve, publish):
             failures.add(Path(filename).name or "未命名贴图")
             continue
         try:
+            # Octane reports its internal IMAGETEXTURE_FILENAME in the asset
+            # list. IMAGETEXTURE_FILE is the shader's editable path.
+            if identifier == _OCTANE_ASSET_FILENAME and owner.GetType() == _OCTANE_IMAGE_TEXTURE:
+                identifier = getattr(c4d, "IMAGETEXTURE_FILE", _OCTANE_IMAGE_FILE)
             parameter = c4d.DescID(c4d.DescLevel(identifier))
             reference = owner.GetParameter(parameter, c4d.DESCFLAGS_GET_0)
         except (ReferenceError, RuntimeError, TypeError):
@@ -132,13 +139,10 @@ def collect(c4d, doc, added, resolve, publish):
             failures.add(original.name or "未命名贴图")
             continue
         try:
-            if original.is_absolute():
-                source = original
-            else:
-                match = resolve(reference)
-                source = Path(match) if match else Path(filename)
-                if not source.is_absolute():
-                    source = root / original
+            match = resolve(reference)
+            source = Path(match) if match else original if original.is_absolute() else Path(filename)
+            if not source.is_absolute():
+                source = root / original
             source = source.resolve(strict=True)
             if not source.is_file():
                 raise RuntimeError("贴图不可用")

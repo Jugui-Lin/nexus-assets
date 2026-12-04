@@ -569,7 +569,7 @@
   touch-action: none;
 }
 
-#file-workspace .local-explorer-asset-dock-divider:has(+ #file-asset-dock:not([hidden])) {
+#file-workspace .local-explorer-asset-dock-divider:not([hidden]) {
   display: block;
 }
 

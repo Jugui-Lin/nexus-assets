@@ -162,6 +162,8 @@ let fileCollectionsView = null;
 let fileCollectionsLoad = 0;
 let fileCollectionsMarkup = '';
 const fileAssetDockDivider = fileWorkspace.querySelector('[data-explorer-dock-divider]');
+const fileOrganizerToggle = $('#file-organizer-toggle');
+const fileAssetDockHiddenKey = 'nexus-file-asset-dock-hidden-v1';
 const fileAssetWorkspace = $('#file-asset-workspace');
 const fileAssetWorkspaceSwitch = $('#file-asset-workspace-switch');
 const fileMaterialViewSwitch = $('#file-material-view-switch');
@@ -172,7 +174,7 @@ fileWorkspaceContent.before(fileContentHome);
 const fileInspectorPane = $('#file-explorer-inspector');
 const fileInspectorHome = document.createComment('file details');
 fileInspectorPane.before(fileInspectorHome);
-let fileAssetDockOpen = false;
+let fileAssetDockOpen = localStorage.getItem(fileAssetDockHiddenKey) !== '1';
 let fileAssetWorkspaceActive = false;
 let fileAssetEntryAnimation;
 let fileDockDirectory = null;
@@ -281,7 +283,7 @@ const localExplorer = initLocalExplorer({
     fileDocumentSearch?.update();
     fileTeamOrganizer?.selectionChanged();
     fileMaterialToolbar?.stateChanged();
-    if (!fileAssetDock.hidden && !assetWorkspaceVisible()) {
+    if ((!fileAssetDock.hidden || fileAssetWorkspaceActive) && !assetWorkspaceVisible()) {
       const directory = localExplorer.getCurrentDirectory();
       if (directory !== fileDockDirectory) {
         fileDockDirectory = directory;
@@ -893,16 +895,18 @@ function getNavSummary() {
   return navSummary;
 }
 function renderJobCount() {
-  if (!nativeDragOut) $('#job-count').textContent=state.jobs.filter(j=>['queued','running'].includes(j.status)).length||'';
+  const activeCount = state.jobs.filter(job => job.status === 'queued' || job.status === 'running').length;
+  if (nativeDragOut) fileMaterialToolbar?.setJobCount(activeCount);
+  else $('#job-count').textContent = activeCount || '';
 }
 function renderNav(){
   $('#open-asset-duplicate-review').classList.toggle('hidden',!nativeDragOut || team.active);
   renderFileCollections();
+  renderJobCount();
   if (nativeDragOut) return;
   syncAssetSearchToggle();
   favoriteExpiry.render(state.view === 'favorites',state.assets);
   $('#all-count').textContent=state.assets.length;$('#fav-count').textContent=getNavSummary().favorites;
-  renderJobCount();
   folderContext.render();
   $$(':is(#main-nav, #workspace-tools-nav) .nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view===state.view&&!state.library&&!state.collection));
   renderLibraryTree();
@@ -2724,7 +2728,7 @@ function centerFolderInTree(libraryId, path) {
 
 function locatePinnedFolder(libraryId, path) {
   if (!findFolder(folderTrees.get(libraryId), path)) return;
-  if (!fileAssetDock.hidden) {
+  if (nativeDragOut && !fileWorkspace.hidden) {
     const library = state.libraries.find(item => item.id === libraryId);
     const directory = library && diskFolderPath(library,path);
     if (directory) void localExplorer.openPath(directory);
@@ -4588,9 +4592,11 @@ function renderTeamMemberRoster() {
     Number(b.role === 'admin') - Number(a.role === 'admin') || a.name.localeCompare(b.name, 'zh-CN'));
   const fetching = Boolean(roster && teamMemberRosterRequest?.roster === roster);
   const canManage = roster?.supported && roster.selfRole === 'admin';
+  const memberHint = roster?.supported && roster.selfRole === 'member'
+    ? '你当前是普通成员。请由团队管理员在此页修改成员权限。' : '';
   const status = $('#team-members-status');
   status.textContent = roster?.error || (fetching && !roster.members.size ? '正在读取成员…'
-    : roster?.supported === false ? '查看完整名单和管理角色需要更新团队服务。' : '');
+    : roster?.supported === false ? '查看完整名单和管理角色需要更新团队服务。' : memberHint);
   teamMemberAvatarObserver.disconnect();
   const scroll = teamMembersList.scrollTop;
   teamMembersList.innerHTML = rows.map(member => {
@@ -6791,7 +6797,7 @@ function showOrganizeMenu(event) {
     if (!open.disabled) {
       let action = '运行搜索';
       if (pinnedFileFolder) action = '打开文件夹';
-      else if (pinnedLibrary) action = !fileAssetDock.hidden && !fileAssetWorkspaceActive ? '在文件列表中打开' : '在资产库中打开';
+      else if (pinnedLibrary) action = !fileWorkspace.hidden && !fileAssetWorkspaceActive ? '在文件列表中打开' : '在资产库中打开';
       entries.push([folderShortcut ? 'folder' : 'search', action, () => open.click()]);
     }
     if (folderShortcut && !open.disabled) {
@@ -7584,69 +7590,66 @@ if (nativeDragOut) {
     notify:error,
   });
   fileMaterialToolbar.setConnections(state.sessions.length);
+  renderJobCount();
 }
 
-fileAssetWorkspaceSwitch.addEventListener('click',() => {
-  void closeFileAssetDock().catch(error);
-});
+fileAssetWorkspaceSwitch.addEventListener('click',() => void leaveMaterialFolder().catch(error));
 fileMaterialViewSwitch.addEventListener('click',toggleMaterialFolder);
+fileOrganizerToggle.addEventListener('click',() => {
+  fileAssetDockOpen = !fileAssetDockOpen;
+  try { localStorage.setItem(fileAssetDockHiddenKey,fileAssetDockOpen ? '0' : '1'); } catch {}
+  renderFileOrganizerDock();
+});
 fileMaterialModeControls.hidden = !nativeDragOut;
 
 function toggleMaterialFolder() {
-  if (fileAssetWorkspaceActive) void closeFileAssetDock().catch(error);
+  if (fileAssetWorkspaceActive) void leaveMaterialFolder().catch(error);
   else showMaterialFolder();
 }
 
 function showMaterialFolder() {
   if (!nativeDragOut || fileMaterialModeControls.hasAttribute('aria-busy')) return;
   if (fileWorkspace.hidden) void showFileWorkspace().catch(error);
-  const wasOpen = fileAssetDockOpen;
-  fileAssetDockOpen = true;
+  const wasIntegrated = fileAssetWorkspaceActive;
   fileAssetWorkspaceActive = true;
   renderFileAssetDock();
-  if (!wasOpen) localExplorer.refreshFolderTree?.();
+  if (!wasIntegrated) localExplorer.refreshFolderTree?.();
 }
 
-async function closeFileAssetDock() {
-  if (!fileAssetDockOpen || fileMaterialModeControls.hasAttribute('aria-busy')) return;
+async function leaveMaterialFolder() {
+  if (!fileAssetWorkspaceActive || fileMaterialModeControls.hasAttribute('aria-busy')) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || fileAssetWorkspace.hidden) {
+    await showIntegratedFileList();
+    return;
+  }
   fileMaterialModeControls.setAttribute('aria-busy','true');
   try {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const dockStyle = getComputedStyle(fileAssetDock);
-    fileAssetDock.style.setProperty('--file-dock-leave-opacity',dockStyle.opacity);
-    fileAssetDock.style.setProperty('--file-dock-leave-basis',fileAssetDock.getBoundingClientRect().height + 'px');
-    fileAssetDock.inert = fileAssetDockDivider.inert = true;
-    const startClosing = async () => {
-      fileAssetWorkspaceActive = false;
-      const listingUpdate = renderFileAssetDock();
-      if (listingUpdate) await listingUpdate;
-      fileAssetDock.setAttribute('data-file-asset-dock-leaving','');
-    };
-    if (fileAssetWorkspace.hidden) await startClosing();
-    else await transitionFileList(fileWorkspace,startClosing);
-    const animations = [fileAssetDock,fileAssetDockDivider].flatMap(panel => panel.getAnimations())
-      .filter(animation => animation.animationName === 'leave-file-asset-dock');
-    await Promise.allSettled(animations.map(animation => animation.finished));
+    await transitionFileList(fileWorkspace,showIntegratedFileList);
   } finally {
-    fileAssetDockOpen = fileAssetWorkspaceActive = false;
-    renderFileAssetDock();
-    fileAssetDock.inert = fileAssetDockDivider.inert = false;
-    fileAssetDock.removeAttribute('data-file-asset-dock-leaving');
-    fileAssetDock.style.removeProperty('--file-dock-leave-opacity');
-    fileAssetDock.style.removeProperty('--file-dock-leave-basis');
     fileMaterialModeControls.removeAttribute('aria-busy');
+    await showIntegratedFileList();
   }
 }
 
-function renderFileAssetDock() {
+function renderFileOrganizerDock() {
   const dockWasOpen = !fileAssetDock.hidden;
-  const open = fileAssetDockOpen && !fileWorkspace.hidden;
-  if (open) fileAssetDock.hidden = false;
+  const open = nativeDragOut && fileAssetDockOpen && !fileWorkspace.hidden;
+  if (!open && dockWasOpen && !fileWorkspace.hidden &&
+      (fileAssetDock.contains(document.activeElement) || document.activeElement === fileAssetDockDivider)) {
+    fileOrganizerToggle.focus({preventScroll:true});
+  }
+  fileAssetDock.hidden = fileAssetDockDivider.hidden = !open;
+  fileOrganizerToggle.setAttribute('aria-expanded',String(open));
+  fileOrganizerToggle.title = open ? '隐藏整理面板' : '显示整理面板';
   sidebarZones.setOrganizeHost(open ? fileLocalShortcuts : null,{quickAccessOnly:true});
-  if (!open) fileAssetDock.hidden = true;
   fileTeamOrganizer.setVisible(open);
+  if (open !== dockWasOpen) workspaceNavigation.render();
+}
+
+function renderFileAssetDock() {
+  renderFileOrganizerDock();
   const wasIntegrated = !fileAssetWorkspace.hidden;
-  const integrate = open && fileAssetWorkspaceActive;
+  const integrate = nativeDragOut && !fileWorkspace.hidden && fileAssetWorkspaceActive;
   const listingUpdate = localExplorer.setMaterialFolderView(integrate, () => {
     fileWorkspace.toggleAttribute('data-showing-asset-workspace',integrate);
     fileWorkspace.toggleAttribute('data-showing-material-folder',integrate);
@@ -7678,7 +7681,7 @@ function renderFileAssetDock() {
       void animation.finished.then(finish,finish);
     } else finishFileAssetEntry();
   }
-  if (open !== dockWasOpen || integrate !== wasIntegrated) {
+  if (integrate !== wasIntegrated) {
     fileDockDirectory = localExplorer.getCurrentDirectory();
     workspaceNavigation.render();
   }
@@ -7691,9 +7694,9 @@ function finishFileAssetEntry() {
 }
 
 function showIntegratedFileList() {
-  if (fileAssetDock.hidden || !fileAssetWorkspaceActive) return;
+  if (!fileAssetWorkspaceActive) return;
   fileAssetWorkspaceActive = false;
-  renderFileAssetDock();
+  return renderFileAssetDock();
 }
 
 
@@ -8012,9 +8015,9 @@ async function moveFolder(libraryId, folder, targetFolder) {
 const workspaceNavigation = initWorkspaceNavigation({
   getScope: collectionScope,
   getState: () => state,
-  fileFoldersOnly: () => !fileAssetDock.hidden,
+  fileFoldersOnly: () => nativeDragOut && !fileWorkspace.hidden,
   teamQuickAccess: {
-    context: () => fileAssetDock.hidden && team.active && team.info?.team?.id
+    context: () => (fileWorkspace.hidden || !nativeDragOut) && team.active && team.info?.team?.id
       ? {teamId:team.info.team.id, epoch:team.epoch, links:team.linkedFolders} : null,
     list: teamId => api('team_quick_access', {teamId}),
     set: (teamId, libraryId, folder, pinned) => api('team_set_quick_access', {teamId, libraryId, folder, pinned}),
@@ -9301,7 +9304,7 @@ function showFileCollectionReference(id) {
 }
 
 function pinExplorerAssetFolders(entries) {
-  if (!fileAssetDock.hidden) workspaceNavigation.pinFileFolders(entries);
+  if (nativeDragOut && !fileWorkspace.hidden) workspaceNavigation.pinFileFolders(entries);
 }
 
 async function browseFolderAssets({path,isDirectory,selectedPath,selectedPaths}) {

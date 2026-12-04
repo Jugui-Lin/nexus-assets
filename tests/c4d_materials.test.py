@@ -1,7 +1,9 @@
 import importlib.util
 import math
+import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -101,6 +103,47 @@ class TextureTests(unittest.TestCase):
         self.assertEqual(resolve(r"Q:\Unknown\albedo.jpg"), original)
         self.assertIsNone(resolve("same.png"))
         self.assertIsNone(MATERIALS._texture_resolver(self.export, None)("albedo.jpg"))
+
+    def test_max_import_uses_source_pixels_before_embedded_pixels(self):
+        def pixel(path, rgb):
+            def chunk(kind, payload):
+                return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                             + chunk(b"IDAT", zlib.compress(bytes((0, *rgb)))) + chunk(b"IEND", b""))
+            return path
+
+        original = pixel(self.source.parent / "maps" / "wood" / "wall.png", (255, 0, 0))
+        embedded = pixel(self.export.with_suffix(".fbm") / "wall.png", (0, 0, 255))
+        fallback = pixel(self.export.with_suffix(".fbm") / "only-embedded.png", (0, 255, 0))
+        outside = pixel(self.root / "authored" / "wall.png", (127, 0, 255))
+        options = {"path": str(self.export), "source_path": str(self.source), "max_material_import": True}
+        resolve = MATERIALS._scene_texture_resolver(options, str(self.project))
+        self.assertNotEqual(embedded.read_bytes(), original.read_bytes())
+        for reference in (str(embedded), "scene.fbm/wall.png", "../cache/scene.fbm/wall.png",
+                          "wall.png", "maps/wood/wall.png"):
+            with self.subTest(reference=reference):
+                self.assertEqual(Path(resolve(reference)), original)
+                self.assertEqual(Path(resolve(reference)).read_bytes(), original.read_bytes())
+        self.assertEqual(Path(resolve(str(outside))), outside)
+        self.assertIsNone(resolve("../authored/wall.png"))
+        self.assertEqual(Path(resolve("only-embedded.png")), fallback)
+
+    def test_max_import_preserves_embedded_when_source_basename_is_ambiguous(self):
+        embedded = self.image(self.export.with_suffix(".fbm") / "wall.png")
+        source = self.image(self.source.parent / "maps" / "wood" / "wall.png")
+        self.image(self.source.parent / "maps" / "brick" / "wall.png")
+        resolve = MATERIALS._texture_resolver(self.export, self.source, prefer_source=True)
+        self.assertEqual(resolve(str(embedded)), embedded)
+        self.assertEqual(resolve("wall.png"), embedded)
+        self.assertEqual(resolve("maps/wood/wall.png"), source)
+
+    def test_max_import_prefers_exact_source_sibling_to_texture_subfolder(self):
+        sibling = self.image(self.source.parent / "wall.png")
+        self.image(self.source.parent / "maps" / "wall.png")
+        embedded = self.image(self.export.with_suffix(".fbm") / "wall.png")
+        resolve = MATERIALS._texture_resolver(self.export, self.source, prefer_source=True)
+        self.assertEqual(resolve(str(embedded)), sibling)
 
     def test_legacy_standard_materials_keep_valid_slots_and_recover_nearby_maps(self):
         authored = self.image(self.export.parent / "native.png")
@@ -719,6 +762,29 @@ class OctaneSceneLightTests(unittest.TestCase):
         self.assertAlmostEqual(light["size_x"], 40)
         self.assertAlmostEqual(light["size_y"], 40)
         self.assertAlmostEqual(light["size_z"], 40)
+
+    def test_vray_geometry_and_visibility_are_restored_without_octane(self):
+        self.c4d.LIGHT_AREADETAILS_SHOWINRENDER = "show_render"
+        self.c4d.LIGHT_AREADETAILS_SHOWINREFLECTION = "show_reflection"
+        self.c4d.LIGHT_DETAILS_DIFFUSE = "affect_diffuse"
+        light = self.Light((3, 4, 5), "V-Ray sphere")
+        matrix = light.GetMg()
+        info = dict(source="vray_light", shape="sphere", width=.36, height=.36,
+                    invisible=True, affect_reflections=False, affect_diffuse=True)
+        duplicate = self.Light((1, 1, 1), "Duplicated light")
+        different = self.Light((1, 1, 1), "Duplicated light")
+        plan = {"max_light_settings": {light.GetName(): info, duplicate.GetName(): info}}
+        report = MATERIALS.restore_vray_scene_lights(self.c4d, {"unit": 100}, [light, duplicate, different], plan)
+        self.assertIn("已还原 1 盏", report)
+        self.assertIn("1 盏 V-Ray 灯的形状或尺寸未能还原", report)
+        self.assertIs(light.GetMg(), matrix)
+        self.assertEqual((light["type"], light["shape"]), ("area", "sphere"))
+        self.assertEqual((light["size_x"], light["size_y"], light["size_z"]), (36, 36, 36))
+        self.assertIs(light["show_render"], False)
+        self.assertIs(light["show_reflection"], False)
+        self.assertIs(light["affect_diffuse"], True)
+        self.assertEqual(duplicate["type"], "omni")
+        self.assertEqual(different["type"], "omni")
 
     def test_corona_lux_and_radiance_use_the_same_physical_power_for_a_small_disc(self):
         diameter = .0325

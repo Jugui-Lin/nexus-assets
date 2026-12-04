@@ -62,6 +62,126 @@ class MaxSceneUnitsTests(TestCase):
                 self.assertIsNone(self.meters(self.reader(*chunks)))
 
 
+class MaxPackedGeometryTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from array import array
+
+        script = ast.parse(DECODER._WORKER)
+        functions = {"unpack_float_points", "unpack_indexed_points",
+                     "unpack_mesh_triangles", "unpack_uv_triangles"}
+        constants = {"_POINT_HEADER", "_INDEXED_POINT", "_MESH_TRIANGLE", "_UV_TRIANGLE"}
+        definitions = [
+            node for node in script.body
+            if isinstance(node, ast.FunctionDef) and node.name in functions
+            or isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in constants
+        ]
+        namespace = {"array": array, "struct": struct, "sys": sys}
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(DECODE_PATH), "exec"), namespace)
+        cls.worker = SimpleNamespace(**namespace)
+
+    def unexpected_fallback(self, _data):
+        self.fail("A supported packed geometry record should use the fast decoder.")
+
+    def test_float_records_respect_formats_and_block_boundaries(self):
+        pack = struct.pack
+        point = pack("<3f", 1.5, -2, 3.25)
+        other_point = pack("<3f", -7.25, 0, 6)
+        data = pack("<I", 65537) + point * 65536 + other_point + b"unused"
+        coords = self.worker.unpack_float_points(data, self.unexpected_fallback, counted=True)
+        self.assertEqual(len(coords), 65537 * 3)
+        self.assertEqual(coords[-6:], [1.5, -2, 3.25, -7.25, 0, 6])
+
+        floats = self.worker.unpack_float_points(pack("<I", 0) + other_point, self.unexpected_fallback)
+        self.assertEqual(floats, [-7.25, 0, 6])
+        indexed = pack("<II", 0, 0xffffffff) + point + pack("<I", 42) + other_point
+        self.assertEqual(self.worker.unpack_indexed_points(indexed, self.unexpected_fallback),
+                         [1.5, -2, 3.25, -7.25, 0, 6])
+
+    def test_triangles_preserve_vertex_order_and_unsigned_materials(self):
+        pack = struct.pack
+        mesh = pack("<I4I2H4I2H", 2, 2, 4, 1, 19, 20, 65532, 9, 7, 3, 55, 3, 0)
+        self.assertEqual(self.worker.unpack_mesh_triangles(mesh, self.unexpected_fallback),
+                         ([(2, 4, 1), (9, 7, 3)], [65532, 0]))
+        uv = SimpleNamespace(data=pack("<6I", 0, 7, 1, 8, 12, 13))
+        self.assertEqual(self.worker.unpack_uv_triangles(uv, self.unexpected_fallback), [(7, 1, 8)])
+
+    def test_invalid_layouts_use_the_original_parser(self):
+        truncated = struct.pack("<I", 9) + b"\0"
+        for unpack, source, options in (
+            (self.worker.unpack_float_points, truncated, {"counted": True}),
+            (self.worker.unpack_float_points, truncated, {}),
+            (self.worker.unpack_indexed_points, truncated, {}),
+            (self.worker.unpack_mesh_triangles, truncated, {}),
+            (self.worker.unpack_uv_triangles, SimpleNamespace(data=truncated), {}),
+        ):
+            with self.subTest(parser=unpack.__name__, options=options):
+                self.assertIs(unpack(source, lambda original: original, **options), source)
+
+
+class MaxSparseGeometryTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        script = ast.parse(DECODER._WORKER)
+        functions = {"sparse_poly_vertices", "sparse_poly_faces", "create_sparse_editable_poly"}
+        constants = {"_POINT_HEADER", "_INDEXED_POINT", "_POINT_COORDINATES", "_POLY_FLAGS", "_MN_DEAD"}
+        definitions = [
+            node for node in script.body
+            if isinstance(node, ast.FunctionDef) and node.name in functions
+            or isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in constants
+        ]
+        cls.namespace = {"math": math, "struct": struct}
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(DECODE_PATH), "exec"), cls.namespace)
+
+    def test_sparse_points_and_faces_keep_source_slot_identity(self):
+        pack = struct.pack
+        vertices = (pack("<II3fI", 4, 0, 0, 0, 0, 0x202)
+                    + pack("<I3fI3f", 0x200, 2, 0, 0, 0x8, 0, 3, 0))
+        decode_vertices = self.namespace["sparse_poly_vertices"]
+        coordinates, remap = decode_vertices(vertices)
+        self.assertEqual(coordinates, [0, 0, 0, 2, 0, 0, 0, 3, 0])
+        self.assertEqual(remap, [0, None, 1, 2])
+        self.assertIsNone(decode_vertices(vertices[:-1]))
+        self.assertIsNone(decode_vertices(pack("<II3f", 1, 0, 1, 2, 3)))
+
+        deleted_face = pack("<IHI", 0, 1, 2)
+        face = pack("<4IHIHI", 3, 3, 0, 2, 0x19, 0, 41, 32)
+        faces = pack("<I", 2) + deleted_face + face
+        decode_faces = self.namespace["sparse_poly_faces"]
+        self.assertEqual(decode_faces(faces, remap), ([(2, 0, 1)], [41], [1], 2))
+        self.assertIsNone(decode_faces(faces[:-1], remap))
+        self.assertIsNone(decode_faces(faces, [0, 1, 2, None]))
+
+    def test_sparse_uvs_follow_live_faces_instead_of_compacted_face_order(self):
+        pack = struct.pack
+        chunks = {
+            0x0100: pack("<II3fII3fI3f", 4, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 3, 0),
+            0x011A: pack("<IIHI4IHH", 2, 0, 1, 2, 3, 3, 0, 2, 8, 5),
+            0x0124: pack("<I", 1),
+            0x0128: [(0, 0, 0), (1, 0, 0), (0, 1, 0)],
+            0x012B: [(2, 2, 2), (1, 2, 0)],
+        }
+        children = {kind: SimpleNamespace(types=kind, data=data) for kind, data in chunks.items()}
+        geometry = SimpleNamespace(children=list(children.values()), get_first=children.get)
+        source = SimpleNamespace(get_first={0x08FE: geometry}.get)
+
+        self.namespace["reader"] = SimpleNamespace(
+            Mesh3d=lambda: SimpleNamespace(maps=[], cords=[], uvids=[]),
+            get_long=lambda data, offset: (struct.unpack_from("<I", data, offset)[0], offset + 4),
+            calc_point_float=lambda uv: [v for point in uv for v in point],
+            get_poly_data=lambda chunk: chunk.data,
+            create_shape=lambda _context, _settings, _node, mesh, _material: mesh,
+        )
+        create = self.namespace["create_sparse_editable_poly"]
+        fallback = object()
+        mesh = create(None, ("scene.max", {"UV"}), None, source, None, lambda *_: fallback)
+        self.assertEqual(mesh.faces, [(2, 0, 1)])
+        self.assertEqual(mesh.mats, [5])
+        self.assertEqual(mesh.uvids, [[(1, 2, 0)]])
+        children[0x012B].data = [(2, 2, 2), (9, 2, 0)]
+        self.assertIs(create(None, ("scene.max", {"UV"}), None, source, None, lambda *_: fallback), fallback)
+
+
 class MaxTextureTests(TestCase):
     @classmethod
     def setUpClass(cls):
@@ -856,12 +976,74 @@ class MaxBatchTextureTests(TestCase):
             self.assertEqual(CONVERSION.max_material_data(fbx, source), ({}, {}))
 
 
+class MaxSplineTests(TestCase):
+    def test_compact_line_records_keep_segment_order_and_distinct_bezier_handles(self):
+        script = ast.parse(DECODER._IMPORTER)
+        wanted = next(node for node in script.body
+                      if isinstance(node, ast.FunctionDef) and node.name == "read_spline_segments")
+        record = struct.Struct("<iif9fI")
+        namespace = {"_SPLINE_KNOT": record, "SPLINE_POINTS_LIMIT": 65536, "math": math, "struct": struct}
+        exec(compile(ast.Module(body=[wanted], type_ignores=[]), str(DECODE_PATH), "exec"), namespace)
+
+        def chunk(children):
+            entries = {key: SimpleNamespace(data=value) for key, value in children.items()}
+            return SimpleNamespace(children=(), get_first=entries.get)
+
+        curved = record.pack(3, 0, 0.5, 1, 2, 3, -7, -6, -5, 4, 5, 6, 0)
+        linear = record.pack(1, 1, 0.5, 14, 8, 27, 11, 1, 29, 19, 25, 41, 0)
+        open_seg = chunk({0x2900: struct.pack("<I", 2), 0x290A: curved + linear, 0x290D: bytes(4)})
+        closed_seg = chunk({0x2900: struct.pack("<I", 2), 0x290A: linear + curved, 0x290D: struct.pack("<I", 1)})
+        parent = SimpleNamespace(children=[open_seg, closed_seg], get_first=lambda _key: None)
+        parse = namespace[wanted.name]
+        self.assertEqual(parse(parent), [
+            (False, [([1, 2, 3], [-7, -6, -5], [4, 5, 6], False), ([14, 8, 27], [11, 1, 29], [19, 25, 41], True)]),
+            (True, [([14, 8, 27], [11, 1, 29], [19, 25, 41], True), ([1, 2, 3], [-7, -6, -5], [4, 5, 6], False)]),
+        ])
+        with self.assertRaisesRegex(ValueError, "Invalid MAX spline size"):
+            parse(chunk({0x2900: struct.pack("<I", 5), 0x290A: curved, 0x290D: bytes(4)}))
+
+    def test_spline_manifest_validates_point_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "scene.fbx"
+            manifest = output.with_name(DECODER._SPLINE_MANIFEST)
+            knot = [[1, 2, 3], [0, 0, 0], [2, 3, 4], False]
+            shapes = {"NexusMaxSpline000000": {"name": "Line", "segments": [{"closed": False, "knots": [knot, knot]}]}}
+            manifest.write_text(json.dumps(shapes), encoding="utf-8")
+            self.assertEqual(DECODER.spline_shapes(output), shapes)
+            knot[0][0] = math.inf
+            manifest.write_text(json.dumps(shapes), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "MAX 样条数据无效"):
+                DECODER.spline_shapes(output)
+
+
 class DirectMaxBudgetTests(TestCase):
     def test_small_large_and_very_large_scene_budgets(self):
         for size, seconds in ((0, 180), (128 * 1024 * 1024, 180), (128 * 1024 * 1024 + 1, 300),
                               (454497168, 540), (5 * 1024 * 1024 * 1024, 720)):
             with self.subTest(size=size):
                 self.assertEqual(CONVERSION._max_timeout(size), seconds)
+
+    def test_conversion_reports_each_observed_phase_once(self):
+        def run(command, directory, environment, stream, cancel, *, timeout, on_poll):
+            phase_file = Path(environment[DECODER._STATUS])
+            on_poll()
+            for phase in ("reading", "reading", "building", "exporting"):
+                phase_file.write_text(phase, encoding="ascii")
+                on_poll()
+            phase_file.write_text("exported", encoding="ascii")
+            Path(environment[DECODER._OUTPUT]).write_bytes(CONVERSION._FBX_HEADER + bytes(16))
+            return 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sample.max"
+            source.touch()
+            phases = []
+            with patch.object(DECODER, "_conversion_helpers", return_value=CONVERSION), \
+                    patch.object(CONVERSION, "_find_executable", return_value=sys.executable), \
+                    patch.object(CONVERSION, "_run_converter", side_effect=run):
+                DECODER.convert(source, root / "cache", on_phase=phases.append)
+            self.assertEqual(phases, ["reading", "building", "exporting", "exported"])
 
     def test_timeout_reports_last_phase_and_retains_only_a_bounded_log(self):
         def run(command, directory, environment, stream, cancel, *, timeout):

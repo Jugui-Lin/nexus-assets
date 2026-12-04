@@ -313,13 +313,17 @@ class SmartImportTests(TestCase):
                 converter_calls.append((kind, filename, cache, executable, cancel))
                 return output
 
+            def decode(filename, cache, blender_executable, cancel, *, on_phase):
+                for phase in ("reading", "building", "exporting", "exported"):
+                    on_phase(phase)
+                return convert("direct", filename, cache, blender_executable, cancel)
+
             importer.max_decode = SimpleNamespace(
-                convert=lambda filename, cache, blender_executable, cancel: convert(
-                    "direct", filename, cache, blender_executable, cancel,
-                ),
+                convert=decode,
                 texture_warning=lambda _output: "",
                 scene_object_warning=lambda *_: "",
                 render_settings=lambda _output: {},
+                spline_shapes=lambda _output: {},
                 texture_bindings=lambda filename, original: bindings if (filename, original) == (output, str(source)) else {},
             )
             application_bindings = {"BatchStandard": {"base_color": "from-embedded-image.png"}}
@@ -363,6 +367,10 @@ class SmartImportTests(TestCase):
                     self.assertEqual(converter_calls[-1], (expected, str(source), root / "converted", executable, cancel))
                     self.assertEqual(importer.import_progress.get_nowait()["stage"], "preparing")
                     self.assertEqual(importer.import_progress.get_nowait()["stage"], expected + "-max")
+                    if expected == "direct":
+                        for stage in ("reading", "building", "exporting", "verifying"):
+                            self.assertEqual(importer.import_progress.get_nowait(),
+                                             {"jobId": "legacy-max", "stage": "direct-max-" + stage})
                     _generation, _job_id, plan, error = importer.results.get_nowait()
                     self.assertIsNone(error)
                     self.assertTrue(plan["standard_scene"])
@@ -543,11 +551,12 @@ class SmartImportTests(TestCase):
             scene_object_warning=lambda *_: "MAX 直接解析：2 盏灯使用通用光源",
             render_settings=lambda _: {"materials": {"Surface": {"normal_strength": 0.4}},
                                        "lights": {"Sun": {"intensity": 0.3}}},
+            spline_shapes=lambda _: {},
             texture_bindings=lambda output, source: bindings if (output, source) == ("prepared.fbx", "source.MAX") else {},
         )
         requests = []
 
-        def convert(source, mode, _preferences, _cache, _cancel):
+        def convert(source, mode, _preferences, _cache, _cancel, *, job_id):
             requests.append((source, mode))
             return "prepared.fbx"
 
@@ -572,6 +581,61 @@ class SmartImportTests(TestCase):
         self.assertEqual(importer.import_progress.get_nowait(), {"jobId": "drop", "stage": "preparing"})
         self.assertEqual(importer.import_progress.get_nowait(), {"jobId": "drop", "stage": "direct-max"})
 
+    def test_max_scene_load_crash_recovers_native_modifiers_without_retrying_license_errors(self):
+        class NativeCrash(RuntimeError):
+            pass
+
+        importer = self.importer
+        cache = Path("fixtures/cache")
+        choices = {"maxMode": "application", "maxBatchExecutable": "batch.exe"}
+        importer._job_runtime = lambda _: (cache, None, choices)
+        importer.preparation = SimpleNamespace(
+            prepare=lambda _host, path, *_: {"kind": "scene", "path": path},
+            collect_baked_scene_maps=lambda *_: {},
+        )
+        shapes = {"NexusMaxSpline000000": {"name": "Line", "hasModifiers": True,
+                                          "nativeSelection": {"name": "Line", "ancestors": ["Group"]}}}
+        importer.max_decode = SimpleNamespace(
+            texture_warning=lambda _: "", scene_object_warning=lambda *_: "", render_settings=lambda _: {},
+            spline_shapes=lambda _: shapes, texture_bindings=lambda *_: {}, check_modifier_recovery_source=lambda _: None,
+        )
+        calls = []
+
+        def native_modifier_meshes(source, directory, targets, *, executable_path, cancel):
+            calls.append((source, directory, targets, executable_path))
+            return "native-meshes.fbx"
+
+        importer.conversion = SimpleNamespace(MaxSceneLoadCrash=NativeCrash, convert_max_modifier_meshes=native_modifier_meshes)
+        job = {"id": "max", "path": "source.max", "options": {"max_mode": "application"}}
+        for failure in (NativeCrash("native access violation"), RuntimeError("3ds Max licence unavailable")):
+            with self.subTest(failure=failure):
+                calls.clear()
+                importer.results = Queue()
+                importer.import_progress = Queue()
+
+                def convert(_source, mode, _settings, _directory, _cancel, *, job_id):
+                    calls.append(mode)
+                    if mode == "application":
+                        raise failure
+                    return "base-scene.fbx"
+
+                importer._convert = convert
+                importer._prepare(job, 1)
+                _generation, _job_id, plan, error = importer.results.get_nowait()
+                if isinstance(failure, NativeCrash):
+                    self.assertIsNone(error)
+                    self.assertEqual(plan["path"], "base-scene.fbx")
+                    self.assertEqual(plan["max_modifier_fbx"], "native-meshes.fbx")
+                    self.assertEqual(plan["max_splines"], shapes)
+                    self.assertEqual(plan.get("warnings", []), [])
+                    self.assertEqual(calls, ["application", "direct", (
+                        "source.max", cache / "converted", {"Line": ["Group"]}, "batch.exe",
+                    )])
+                else:
+                    self.assertEqual(calls, ["application"])
+                    self.assertIsNone(plan)
+                    self.assertEqual(error, str(failure))
+
     def test_max_import_archives_only_when_the_target_project_is_saved(self):
         importer = self.importer
         importer.results = Queue()
@@ -582,12 +646,12 @@ class SmartImportTests(TestCase):
         importer.texture_archive = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(importer.texture_archive)
         importer.preparation = SimpleNamespace(prepare=lambda _host, source, *_: {"kind": "scene", "path": source})
-        importer._convert = lambda *_: "converted.fbx"
+        importer._convert = lambda *_, **_kwargs: "converted.fbx"
         importer.conversion = SimpleNamespace(max_export_warning=lambda _: "", max_material_data=lambda *_, **__: ({}, {}))
         importer.project_export = SimpleNamespace(_rename_without_replacing=lambda *_: None)
         linked, archived = [], []
         importer.materials.link_standard_scene_textures = lambda *args: linked.append(args[2])
-        importer.materials._texture_resolver = lambda *_: None
+        importer.materials._scene_texture_resolver = lambda *_: None
 
         def collect(_c4d, doc, _nodes, _resolve, _publish):
             archived.append(importer.texture_archive.project_directory(doc))
@@ -633,7 +697,7 @@ class SmartImportTests(TestCase):
             collect_baked_scene_maps=lambda *_: {},
         )
         importer.max_decode = SimpleNamespace(texture_warning=lambda _: "", scene_object_warning=lambda *_: "",
-                                             render_settings=lambda _: {}, texture_bindings=lambda *_: {})
+                                             render_settings=lambda _: {}, spline_shapes=lambda _: {}, texture_bindings=lambda *_: {})
         application_settings = {"Surface": {"roughness": 0.35}}
         importer.conversion = SimpleNamespace(max_export_warning=lambda _: "", max_material_data=lambda *_, **__: ({}, application_settings))
         importer.materials.link_standard_scene_textures = lambda *_: ""
@@ -649,7 +713,7 @@ class SmartImportTests(TestCase):
         conversions = []
         export_calls = []
 
-        def convert(_source, mode, *_):
+        def convert(_source, mode, *_, **_kwargs):
             conversions.append(mode)
             return "converted.fbx"
 

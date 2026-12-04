@@ -1177,6 +1177,10 @@ async fn bridge_import_progress(
     let stage = match stage_key {
         Some("preparing") => "正在检查模型与贴图",
         Some("direct-max") if supports_max => "正在使用 Blender 直接解析 MAX",
+        Some("direct-max-reading") if supports_max => "正在读取 MAX 场景",
+        Some("direct-max-building") if supports_max => "正在构建网格和材质",
+        Some("direct-max-exporting") if supports_max => "正在导出 FBX 和贴图",
+        Some("direct-max-verifying") if supports_max => "正在检查 FBX",
         Some("application-max") if supports_max => "正在调用 3ds Max Batch 转换 MAX",
         Some("blender") if !restricted => "正在调用 Blender 转换工程",
         Some("importing") => "正在将模型合并到 Cinema 4D 工程",
@@ -1188,7 +1192,7 @@ async fn bridge_import_progress(
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, &e))?
         .filter(|job| job["status"] == "running" && job["mode"] == "smart")
     {
-        if restricted && matches!(stage_key, Some("direct-max" | "application-max"))
+        if restricted && stage_key.is_some_and(|key| key == "application-max" || key.starts_with("direct-max"))
             && !job["path"].as_str().and_then(|path| Path::new(path).extension())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("max"))
         {
@@ -1853,6 +1857,10 @@ mod bridge_tests {
             let updated = state.db.lock().unwrap()
                 .session_job(session_id, "restricted-progress").unwrap().unwrap();
             assert_eq!(updated["progressStage"], "preparing");
+            let unsupported = json!({"sessionId":session_id, "jobId":job["id"], "stage":"direct-max-reading"});
+            let (status, _) = bridge_import_progress(HttpState(state.clone()), headers.clone(), Json(unsupported))
+                .await.unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
 
             bridge["smartImportFormats"] = json!(["Max", "OBJ", "FBX"]);
             bridge["scopedC4dPreferences"] = json!(true);
@@ -1876,7 +1884,14 @@ mod bridge_tests {
                 let job = json!({"id":id, "sessionId":max_session_id, "mode":"smart", "status":"running", "path":path});
                 state.db.lock().unwrap().put_job(&job).unwrap();
             }
-            for stage in ["direct-max", "application-max"] {
+            for (stage, label) in [
+                ("direct-max", "正在使用 Blender 直接解析 MAX"),
+                ("direct-max-reading", "正在读取 MAX 场景"),
+                ("direct-max-building", "正在构建网格和材质"),
+                ("direct-max-exporting", "正在导出 FBX 和贴图"),
+                ("direct-max-verifying", "正在检查 FBX"),
+                ("application-max", "正在调用 3ds Max Batch 转换 MAX"),
+            ] {
                 let update = json!({"sessionId":max_session_id, "jobId":"restricted-max-progress", "stage":stage});
                 let Json(result) = bridge_import_progress(HttpState(state.clone()), headers.clone(), Json(update))
                     .await.unwrap();
@@ -1884,11 +1899,13 @@ mod bridge_tests {
                 let progress = state.db.lock().unwrap()
                     .session_job(max_session_id, "restricted-max-progress").unwrap().unwrap();
                 assert_eq!(progress["progressStage"], stage);
+                assert_eq!(progress["progress"], label);
+
+                let wrong_file = json!({"sessionId":max_session_id, "jobId":"restricted-fbx-progress", "stage":stage});
+                let (status, _) = bridge_import_progress(HttpState(state.clone()), headers.clone(), Json(wrong_file))
+                    .await.unwrap_err();
+                assert_eq!(status, StatusCode::BAD_REQUEST);
             }
-            let wrong_file = json!({"sessionId":max_session_id, "jobId":"restricted-fbx-progress", "stage":"direct-max"});
-            let (status, _) = bridge_import_progress(HttpState(state.clone()), headers.clone(), Json(wrong_file))
-                .await.unwrap_err();
-            assert_eq!(status, StatusCode::BAD_REQUEST);
 
             for invalid_formats in [json!(["blend"]), json!([])] {
                 bridge["smartImportFormats"] = invalid_formats;
@@ -2052,14 +2069,14 @@ mod bridge_tests {
             let job_id = "progress-test";
             let job = json!({"id":job_id,"sessionId":session,"mode":"smart","status":"running","created":now()});
             state.db.lock().unwrap().put_job(&job).unwrap();
-            let progress = |owner: &Value| json!({"sessionId":owner["id"],"jobId":job_id,"stage":"direct-max"});
+            let progress = |owner: &Value| json!({"sessionId":owner["id"],"jobId":job_id,"stage":"direct-max-building"});
             let _ = bridge_import_progress(HttpState(state.clone()), headers.clone(), Json(progress(&other)))
                 .await.unwrap();
             assert!(state.db.lock().unwrap().session_job(session, job_id).unwrap().unwrap()["progress"].is_null());
             let _ = bridge_import_progress(HttpState(state.clone()), headers.clone(), Json(progress(&registered)))
                 .await.unwrap();
             let running = state.db.lock().unwrap().session_job(session, job_id).unwrap().unwrap();
-            assert_eq!(running["progress"], "正在使用 Blender 直接解析 MAX");
+            assert_eq!(running["progress"], "正在构建网格和材质");
             let _ = ack(HttpState(state.clone()), headers.clone(), Json(json!({"sessionId":session,"jobId":job_id,"ok":true})))
                 .await.unwrap();
             let _ = bridge_import_progress(HttpState(state.clone()), headers, Json(progress(&registered)))
