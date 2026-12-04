@@ -512,7 +512,7 @@
       <button type="button" id="file-explorer-transfer-jobs" class="explorer-icon-button explorer-transfer-trigger" title="传输任务" aria-label="传输任务" aria-haspopup="dialog" aria-controls="explorer-transfer-dialog" hidden><svg aria-hidden="true"><use href="#i-clock"/></svg><span data-transfer-active-count aria-hidden="true" hidden></span></button>
       <button type="button" class="explorer-icon-button" data-explorer-command-search title="文件夹命令搜索（Ctrl+Shift+P）" aria-label="文件夹命令搜索" aria-haspopup="dialog" aria-controls="explorer-command-search" aria-keyshortcuts="Control+Shift+P"><svg aria-hidden="true"><use href="#i-sparkles"/></svg></button>
       <div class="file-material-mode-controls" role="group" aria-label="文件夹显示方式" hidden>
-        <button type="button" id="file-organizer-toggle" aria-controls="file-asset-dock" aria-expanded="false" aria-label="整理面板" title="显示整理面板"><svg aria-hidden="true"><use href="#i-organizer-pane"/></svg><span>整理面板</span></button>
+        <button type="button" id="file-organizer-toggle" aria-controls="file-asset-dock" aria-expanded="false" aria-label="整理面板" title="显示整理面板"><svg aria-hidden="true"><use href="#i-organizer-pane"/></svg></button>
         <button type="button" id="file-asset-workspace-switch" aria-controls="explorer-file-content" aria-pressed="true"><svg aria-hidden="true"><use href="#i-list"/></svg><span>文件列表</span></button>
         <button type="button" id="file-material-view-switch" aria-controls="file-asset-workspace" aria-pressed="false" aria-keyshortcuts="Control+Shift+L" title="素材视图（Ctrl+Shift+L）"><svg aria-hidden="true"><use href="#i-stack"/></svg><span>素材视图</span></button>
       </div>
@@ -719,6 +719,16 @@
             <button type="button" class="asset-filter-option" data-material-quick-filter="files-only" aria-pressed="false"><svg aria-hidden="true"><use href="#i-notes"/></svg>只显示文件</button>
             <button type="button" class="asset-filter-option" data-material-quick-filter="tagged" aria-pressed="false"><svg aria-hidden="true"><use href="#i-tag"/></svg>有标签</button>
             <button type="button" class="asset-filter-option" data-material-action="reset"><svg aria-hidden="true"><use href="#i-undo"/></svg>清除筛选</button>
+            <section class="file-material-presets" data-material-presets aria-labelledby="file-material-presets-title" hidden>
+              <h3 id="file-material-presets-title">常用筛选</h3>
+              <div data-material-preset-list></div>
+              <button type="button" class="asset-filter-option" data-material-preset-edit><svg aria-hidden="true"><use href="#i-plus"/></svg>保存当前筛选</button>
+              <form class="file-material-preset-form" data-material-preset-form hidden>
+                <input type="text" aria-label="筛选名称" placeholder="筛选名称" maxlength="40" required>
+                <button type="submit" class="text-button">保存</button>
+                <button type="button" class="asset-filter-pin" data-material-preset-cancel aria-label="取消保存" title="取消保存"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </form>
+            </section>
           </div>
           <div id="file-material-panel-search" class="file-material-popover file-material-popover-end" data-material-panel="search" popover aria-label="搜索素材">
             <label class="asset-toolbar-field"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" data-material-search aria-label="搜索文件名" placeholder="搜索当前文件夹…" maxlength="255" autofocus></label>
@@ -740,9 +750,16 @@
         </div>
         <div class="file-material-scope-empty" data-material-scope-empty hidden>
           <span data-material-scope-message role="status"></span>
+          <button type="button" class="text-button" data-material-try-subfolder-scope hidden>试试含 1 层</button>
           <button type="button" class="text-button" data-material-clear-scope-filters hidden>清除筛选</button>
         </div>
         <section id="file-material-favorites-page" hidden></section>
+        <div id="file-material-bulk" class="file-material-bulk" role="group" aria-label="所选素材操作" hidden>
+          <span data-material-bulk-count></span>
+          <button type="button" class="button subtle" data-material-bulk-tag aria-haspopup="dialog" aria-controls="file-material-bulk-tag-dialog"><svg aria-hidden="true"><use href="#i-tag"/></svg>加标签</button>
+          <button type="button" class="button subtle" data-material-bulk-collection aria-haspopup="dialog" aria-controls="collection-dialog"><svg aria-hidden="true"><use href="#i-stack"/></svg>加合集</button>
+          <button type="button" class="button subtle" data-material-bulk-favorite><svg aria-hidden="true"><use href="#i-star"/></svg>收藏</button>
+        </div>
       </section>
     </div>
     <footer class="local-explorer-list-footer">
@@ -759,6 +776,19 @@
     <div data-explorer-drop-hint role="status" hidden></div>
   </section>
 </main>
+<dialog id="file-material-bulk-tag-dialog" class="modal compact-dialog" aria-labelledby="file-material-bulk-tag-title">
+  <form>
+    <div class="modal-header"><h2 id="file-material-bulk-tag-title">批量加标签</h2></div>
+    <p class="modal-description" data-material-bulk-tag-summary></p>
+    <label class="field-label" for="file-material-bulk-tag-name">标签名称</label>
+    <input type="text" id="file-material-bulk-tag-name" name="tag" class="text-field" maxlength="128" required autofocus>
+    <p role="status" class="muted" data-material-bulk-tag-status></p>
+    <div class="modal-footer">
+      <button type="button" class="button subtle close-modal">取消</button>
+      <button type="submit" class="button primary">添加</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="file-collection-reference-dialog" class="modal compact-dialog" aria-labelledby="file-collection-reference-title">
   <div class="modal-header"><h2 id="file-collection-reference-title">合集</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <div id="file-collection-reference-files" class="file-collection-reference-files"></div>
@@ -1315,6 +1345,7 @@
     <button type="button" class="icon-button close-modal" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <div data-material-job-list></div>
+  <p class="job-feedback" data-material-job-feedback role="status"></p>
 </dialog>
 <dialog id="about-dialog" class="modal compact-dialog" aria-labelledby="about-title">
   <div class="modal-header"><h2 id="about-title">关于 Nexus</h2><button type="button" class="icon-button close-modal" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>

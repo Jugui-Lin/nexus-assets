@@ -222,6 +222,54 @@ function treePathKey(path) {
   return pathKey(path?.replace(/^\\\\\?\\UNC\\/i,'\\\\').replace(/^\\\\\?\\(?=[a-z]:)/i,''));
 }
 
+function materialParentPath(path,directory) {
+  const target = path.replace(/^\\\\\?\\UNC\\/i,'\\\\').replace(/^\\\\\?\\(?=[a-z]:)/i,'');
+  const windows = /^(?:[a-z]:|[\\/]{2})/i.test(target);
+  const separator = windows ? '\\' : '/';
+  const displayPath = windows ? target.replaceAll('/','\\') : target;
+  const base = treePathKey(directory);
+  const prefix = base.endsWith(separator) ? base : base + separator;
+  if (!treePathKey(displayPath).startsWith(prefix)) return '';
+  const depth = base.split(separator).filter(Boolean).length;
+  return displayPath.split(separator).filter(Boolean).slice(depth,-1).join(' / ') || '本层';
+}
+
+function materialCardCollisions(entries,sequences,snapshot) {
+  if (!snapshot.materialSubfolders) return null;
+  const segments = snapshot.materialPages ?? [snapshot];
+  const native = segments.every(page => page.materialNameCollisions);
+  const files = new Set();
+  const stacks = new Set();
+  if (native) {
+    for (const page of segments) {
+      for (const index of page.materialNameCollisions.files) files.add(index - snapshot.offset);
+      for (const index of page.materialNameCollisions.sequences) stacks.add(index - snapshot.offset);
+    }
+    return {files,stacks};
+  }
+
+  // An older listing payload can still disambiguate names within the loaded window.
+  const names = new Map();
+  const stackNames = new Map();
+  const record = (name,path,index,seen,duplicates) => {
+    const pathId = treePathKey(path);
+    const key = /^(?:[a-z]:|[\\/]{2})/i.test(pathId) ? name.toLowerCase() : name;
+    const first = seen.get(key);
+    if (!first) seen.set(key,{pathId,index});
+    else if (first.pathId !== pathId) {
+      duplicates.add(first.index);
+      duplicates.add(index);
+    }
+  };
+  for (const [index,entry] of entries.entries()) {
+    if (entry.isDirectory || !entry.path) continue;
+    record(entry.name,entry.path,index,names,files);
+    const sequence = sequences.get(index);
+    if (sequence?.representativeIndex === index) record(sequence.label,entry.path,index,stackNames,stacks);
+  }
+  return {files,stacks};
+}
+
 function pathLocations(directory) {
   const result = [{label:'此电脑',path:''}];
   if (!directory) return result;
@@ -608,6 +656,7 @@ export function initLocalExplorer({
     return {refresh:() => false,focusAddress:() => false,exit:() => false,openPath:() => false,openShellPath:() => false,
       revealSource:() => false,revealSources:() => false,locateMaterialFiles:() => false,show:() => false,
       restoreDetachedTab:() => false,
+      clearSelection:() => {},
       getCurrentDirectory:() => null,getDirectorySearch:() => '',getFileActionDirectory:() => null,getSelectedPath:() => null,getSelectedEntry:() => null,
       getSelectedEntries:() => [],getVisibleFileEntries:() => [],getTabCount:() => 0,applyPreferences:() => {},clearRecentFolders:() => {},refreshAssetDetails:() => {},refreshPreviewCacheSettings:() => {},
       setMaterialFolderView:(_active,moveContent) => moveContent?.(),setMaterialFormats:() => false,applyMaterialSort:() => false,
@@ -853,11 +902,16 @@ export function initLocalExplorer({
   const materialDepthFor = directory => materialSubfoldersFor(directory) ? materialPreferencesFor(directory).depth ?? undefined : undefined;
   function getMaterialScopeState() {
     const {snapshot,request} = tab;
+    const current = materialFolderView && snapshot?.materialFacets && !catalogOnly() && (!request || request.extendMaterial) &&
+      sameSubfolderScope(snapshot,materialSubfoldersFor(snapshot.directory),materialDepthFor(snapshot.directory));
+    const files = current ? snapshot.materialFileCount : undefined;
+    const hasSubfolders = files === 0 && !snapshot.materialSubfolders &&
+      (snapshot.materialHasSubfolders ?? (snapshot.entries.some(entry => entry.isDirectory) ||
+        Boolean(treeListings.get(treePathKey(snapshot.directory))?.items?.length)));
     return {
       pending:Boolean(materialFolderView && request && !request.extendMaterial &&
         (request.materialSubfolders || Boolean(snapshot?.materialSubfolders) !== request.materialSubfolders)),
-      files:snapshot?.materialSubfolders ? snapshot.materialFileCount : undefined,
-      partial:Boolean(snapshot?.materialSubfolders && snapshot.truncated),
+      files,hasSubfolders,partial:Boolean(snapshot?.truncated),
     };
   }
   function setOrder(changes) {
@@ -1429,6 +1483,8 @@ export function initLocalExplorer({
     }).finally(() => {
       treeRunning--;
       scheduleSystemTree();
+      if (materialFolderView && !tab.snapshot?.materialSubfolders && key === treePathKey(tab.snapshot?.directory))
+        materialScopeChanged.dispatchEvent(new Event('change'));
     });
     return job;
   }
@@ -1849,16 +1905,20 @@ export function initLocalExplorer({
         if (sequence) existingStacks.set(sequence.key,{sequence,button});
       }
     }
-    const appendEntry = (entry,index,group,collapsed,inSequence = false) => {
-      const existing = existingRows.get(entry);
-      if (existing && existing.classList.contains('local-explorer-sequence-frame') === inSequence) {
-        existing.dataset.entryIndex = index;
-        fragment.append(existing);
-      } else fragment.append(entryRow(entry,index,group,collapsed,inSequence,cards));
-    };
     sequenceGroups = prefs.stackSequences ? groupExplorerRenderSequences(entries,treePathKey) : new Map();
     const expanded = new Set();
     const cards = materialCards();
+    const collisions = cards ? materialCardCollisions(entries,sequenceGroups,tab.snapshot) : null;
+    const sourcePath = path => materialParentPath(path,tab.snapshot.directory);
+    const appendEntry = (entry,index,group,collapsed,inSequence = false) => {
+      const existing = existingRows.get(entry);
+      const reused = existing && existing.classList.contains('local-explorer-sequence-frame') === inSequence;
+      const row = reused ? existing : entryRow(entry,index,group,collapsed,inSequence,cards);
+      if (reused) row.dataset.entryIndex = index;
+      const parent = collisions?.files.has(index) ? sourcePath(entry.path) : '';
+      if (parent || row.dataset.materialSource) paintMaterialCardSource(row,parent,displayEntryName(entry));
+      fragment.append(row);
+    };
     const entriesBySection = cards
       ? [true,false].flatMap(directory => [...entries.entries()].filter(([,entry]) => entry.isDirectory === directory))
       : entries.entries();
@@ -1896,15 +1956,20 @@ export function initLocalExplorer({
       const open = tab.expandedSequences.has(sequence.key) ||
         sequence.frames.some(frame => tab.selection.has(pathKey(frame.entry.path)));
       const existing = existingStacks.get(sequence.key);
+      let row;
       if (existing && existing.sequence.first === sequence.first && existing.sequence.last === sequence.last &&
           existing.sequence.frames.length === sequence.frames.length &&
           existing.sequence.frames[0].entry === sequence.frames[0].entry &&
           existing.button.getAttribute('aria-expanded') === String(open)) {
-        const row = existing.button.closest('tr');
+        row = existing.button.closest('tr');
         row.dataset.sequenceCoverIndex = sequence.frames[0].index;
         existing.button.dataset.explorerSequenceToggle = sequence.representativeIndex;
-        fragment.append(row);
-      } else fragment.append(sequenceRow(sequence,group,collapsed,open,cards));
+      } else row = sequenceRow(sequence,group,collapsed,open,cards);
+      const parent = collisions?.stacks.has(index) ? sourcePath(entry.path) : '';
+      if (parent || row.dataset.materialSource) {
+        paintMaterialCardSource(row,parent,sequence.label + '，' + displayNumber.format(sequence.frames.length) + ' 帧',true);
+      }
+      fragment.append(row);
       if (open) {
         expanded.add(sequence.key);
         const frames = [...sequence.frames].sort((a,b) => a.index - b.index);
@@ -1913,6 +1978,25 @@ export function initLocalExplorer({
     }
     tab.expandedSequences = expanded;
     return fragment;
+  }
+
+  function paintMaterialCardSource(row,parent,name,sequence = false) {
+    if ((row.dataset.materialSource || '') === parent) return;
+    const button = row.querySelector(sequence ? '.local-explorer-sequence-toggle' : '.local-explorer-entry');
+    const caption = button.querySelector('.file-material-card-caption');
+    const previous = caption.querySelector('.file-material-card-source');
+    if (parent) {
+      const label = previous || element('span','file-material-card-source');
+      label.textContent = label.title = parent;
+      if (!previous) caption.append(label);
+      button.setAttribute('aria-label',name + '，' + parent);
+      row.dataset.materialSource = parent;
+    } else {
+      previous?.remove();
+      if (sequence) button.removeAttribute('aria-label');
+      else button.setAttribute('aria-label',name);
+      delete row.dataset.materialSource;
+    }
   }
 
   function materialCardCaption(label,filename) {
@@ -2259,7 +2343,8 @@ export function initLocalExplorer({
         page.materialFromSharedCache !== snapshot.materialFromSharedCache || page.materialFromDisk !== snapshot.materialFromDisk ||
         page.materialFromTeamIndex !== snapshot.materialFromTeamIndex ||
         !page.entries.length) throw Error('文件索引已更新，请刷新后继续浏览。');
-    const segment = ({offset,previousOffset,nextOffset,entries}) => ({offset,previousOffset,nextOffset,length:entries.length});
+    const segment = ({offset,previousOffset,nextOffset,entries,materialNameCollisions}) =>
+      ({offset,previousOffset,nextOffset,length:entries.length,materialNameCollisions});
     const segments = snapshot.materialPages ?? [segment(snapshot)];
     const materialPages = next ? [...segments,segment(page)] : [segment(page),...segments];
     let entries = next ? [...snapshot.entries,...page.entries] : [...page.entries,...snapshot.entries];
@@ -2390,7 +2475,10 @@ export function initLocalExplorer({
     const revealedGroup = boundaries && snapshot.selectedPath && tab.selected
       ? dateGroup(tab.selected,boundaries) : null;
     const revealGroup = revealedGroup !== null && tab.collapsedDateGroups.delete(revealedGroup);
-    const sameRows = samePage && previous.entries.length === snapshot.entries.length &&
+    const sameMaterialLabels = !materialCards() || !samePage || (
+      sameSubfolderScope(previous,Boolean(snapshot.materialSubfolders),snapshot.materialSubfolderDepth) &&
+      JSON.stringify(previous.materialNameCollisions) === JSON.stringify(snapshot.materialNameCollisions));
+    const sameRows = samePage && sameMaterialLabels && previous.entries.length === snapshot.entries.length &&
       previous.entries.every(({path,name,isDirectory,size,modified,created,teamAssetId},index) => {
         const entry = snapshot.entries[index];
         return path === entry.path && name === entry.name && isDirectory === entry.isDirectory &&
@@ -3626,7 +3714,7 @@ export function initLocalExplorer({
     return refreshMaterialListing();
   }
 
-  function applyMaterialSort({sortBy,descending} = {}) {
+  function applyMaterialSort({sortBy,descending} = {},{refresh = true} = {}) {
     const directory = getCurrentDirectory();
     if (!directory || !sortFields.includes(sortBy)) return false;
     const temporary = materialRecentSort;
@@ -3635,10 +3723,10 @@ export function initLocalExplorer({
     const next = {sortBy,descending:Boolean(descending),groupBy:'none'};
     if (listingOrderKey(current) !== listingOrderKey(next)) writeMaterialPreferences(directory,next);
     else if (!temporary) return false;
-    return refreshMaterialListing();
+    if (refresh) return refreshMaterialListing();
   }
 
-  function setMaterialSelectionFilter(paths,{recentOnly = false,filesOnly = false,kind,includeFormats,excludeFormats,excludePaths} = {}) {
+  function setMaterialSelectionFilter(paths,{recentOnly = false,filesOnly = false,kind,includeFormats,excludeFormats,excludePaths,searchQuery} = {}) {
     const pathKeys = values => Array.isArray(values) ? [...new Set(values.filter(path => typeof path === 'string' && path).map(treePathKey))].sort() : undefined;
     const selectedPaths = pathKeys(paths);
     const hiddenPaths = pathKeys(excludePaths);
@@ -3648,6 +3736,11 @@ export function initLocalExplorer({
         ...(includeFormats?.length && {includeFormats}),...(excludeFormats?.length && {excludeFormats})}
       : undefined;
     if (JSON.stringify(next) !== JSON.stringify(materialSelectionFilter)) materialSelectionFilter = next;
+    if (typeof searchQuery === 'string' && isActive() && !search.disabled) {
+      search.value = searchQuery;
+      const listing = submitSearch(searchQuery.trim());
+      if (listing) return listing;
+    }
     return refreshMaterialListing();
   }
 
@@ -4773,7 +4866,7 @@ export function initLocalExplorer({
     const directoryQuery = tab.searchScope === 'library' ? '' : query;
     if (tab.searchScope === 'library' && !tab.query && !tab.request?.query) return;
     if (!tab.request && tab.snapshot?.offset === 0 && directoryQuery === tab.query && !tab.stalePaths.has(pathKey(path))) return;
-    void navigate(path,{index:tab.index,offset:0,query:directoryQuery});
+    return navigate(path,{index:tab.index,offset:0,query:directoryQuery});
   }
   searchScope?.addEventListener('change',() => {
     if (!searchAssets || !searchScopes.includes(searchScope.value)) return;
@@ -5366,6 +5459,7 @@ export function initLocalExplorer({
   }
 
   return {refresh,refreshFolderTree,focusAddress,exit,openPath,openShellPath,revealSource,revealSources,locateMaterialFiles,restoreDetachedTab,show,addTab,getTabCount,getCurrentDirectory,getDirectorySearch,getFileActionDirectory,getSelectedPath,getSelectedEntry,getSelectedEntries,applyPreferences,
+    clearSelection:() => selectEntry(null),
     getVisibleFileEntries:() => getCurrentDirectory() ? visibleEntries().filter(entry => !entry.isDirectory) : [],
     getMaterialFormatCounts:() => tab.snapshot?.materialFormatCounts,
     subscribeMaterialFacets:listener => materialFacetsChanged.addEventListener('change',listener),
@@ -5378,8 +5472,9 @@ export function initLocalExplorer({
     canDuplicateActive,duplicateActive,refreshAssetDetails,refreshPreviewCacheSettings,refreshMaterialFavorites,setMaterialFolderView,setMaterialFormats,applyMaterialSort,
     setMaterialSelectionFilter,setMaterialDisplay,focusDirectorySearch,setDirectorySearch,selectVisibleMaterialRows,
     getMaterialSort() {
-      const {sortBy,descending} = orderFor(tab,getCurrentDirectory());
-      return {sortBy,descending};
+      const directory = getCurrentDirectory();
+      const {sortBy,descending} = orderFor(tab,directory);
+      return {sortBy,descending,temporary:Boolean(materialFolderView && directory && directory !== networkLocation && materialRecentSort)};
     },
     setMaterialRecentSort(value) { materialRecentSort = Boolean(value); },
     getMaterialDisplay:() => {

@@ -65,6 +65,7 @@ import {initWorkspaceTabOverview} from './workspace-tab-overview.js';
 import {initAssetMasonry} from './asset-masonry.js';
 import {initQuickImagePreview} from './quick-image-preview.js';
 import {initFileTeamOrganizer} from './file-team-organizer.js';
+import {initFileMaterialBulk} from './file-material-bulk.js';
 import {initFileMaterialToolbar} from './file-material-toolbar.js';
 import {initFileMaterialVideo,isFileMaterialVideo} from './file-material-video.js';
 import {initFileMaterialFavorites} from './file-material-favorites.js';
@@ -214,6 +215,7 @@ let fileInspector;
 let fileNewMenu;
 let fileDocumentSearch;
 let fileTeamOrganizer;
+let fileMaterialBulk;
 let fileMaterialToolbar;
 let fileMaterialVideo;
 let fileMaterialFavorites;
@@ -282,6 +284,7 @@ const localExplorer = initLocalExplorer({
     fileNewMenu?.update();
     fileDocumentSearch?.update();
     fileTeamOrganizer?.selectionChanged();
+    fileMaterialBulk?.refresh();
     fileMaterialToolbar?.stateChanged();
     if ((!fileAssetDock.hidden || fileAssetWorkspaceActive) && !assetWorkspaceVisible()) {
       const directory = localExplorer.getCurrentDirectory();
@@ -2815,47 +2818,133 @@ function renderConnections(){
 const jobList = $('#job-list');
 const materialJobsDialog = $('#file-material-jobs-dialog');
 const materialJobList = materialJobsDialog.querySelector('[data-material-job-list]');
+const materialJobFeedback = materialJobsDialog.querySelector('[data-material-job-feedback]');
+const jobStatusLabels = {queued:'等待导入',running:'DCC 处理中',done:'导入完成',failed:'导入失败',interrupted:'已中断'};
+const jobProjectLabels = {queued:'等待转换',running:'转换中',done:'转换完成',failed:'转换失败'};
 let displayedJobsMarkup = '';
-function renderJobs() {
-  const labels = {queued:'等待导入',running:'DCC 处理中',done:'导入完成',failed:'导入失败',interrupted:'已中断'};
-  const projectLabels = {queued:'等待转换',running:'转换中',done:'转换完成',failed:'转换失败'};
-  const markup = state.jobs.length ? state.jobs.map(job => {
-    const status = (job.projectExport && projectLabels[job.status]) || labels[job.status] || job.status;
-    const glyph = job.status === 'done' ? 'check' : job.status === 'failed' ? 'close' : 'download';
-    const detail = job.error || job.progress || job.message;
-    const project = job.status === 'done' && job.projectPath;
-    const inProgress = job.dcc === 'c4d' && ['queued', 'running'].includes(job.status);
-    return '<div class="job-row" tabindex="0" aria-haspopup="menu" data-job-id="' + escape(job.id) + '">' + icon(glyph) + '<div class="job-info"><h3>' + escape(job.name)
-      + '</h3><p>' + escape(dccs[job.dcc]?.name || job.dcc) + ' · ' + date(job.created)
-      + (detail ? '<br>' + escape(detail) : '') + (project ? '<br>' + escape(project) : '') + '</p>'
-      + (inProgress ? '<progress class="c4d-job-meter" aria-label="Cinema 4D 导入进度"></progress>' : '') + '</div>'
-      + (project ? '<button type="button" class="button subtle" data-project-job="' + escape(job.id) + '">打开输出目录</button>' : '')
-      + '<span class="job-status ' + escape(job.status) + '">' + escape(status) + '</span></div>';
-  }).join('') : '<div class="empty-state"><h3>还没有导入任务</h3><p>连接 DCC，在资产详情中将素材发送到当前场景。</p></div>';
-  if (markup === displayedJobsMarkup) return;
-  displayedJobsMarkup = markup;
-  jobList.innerHTML = markup;
-  materialJobList.innerHTML = markup;
+let jobClockTimer;
+const jobHost = job => dccs[job.dcc]?.name || job.dcc || 'DCC';
+const jobStatusLabel = job => (job.projectExport && jobProjectLabels[job.status]) || jobStatusLabels[job.status] || job.status;
+const jobFailed = job => job.status === 'failed' || job.status === 'interrupted';
+
+function jobDuration(start, end) {
+  const seconds = Math.max(0,Math.floor((end - start) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  return `${hours ? `${hours} 小时 ` : ''}${minutes ? `${minutes % 60} 分 ` : ''}${seconds % 60} 秒`;
 }
+
+function updateJobClocks() {
+  clearTimeout(jobClockTimer);
+  if (document.hidden) return;
+  const list = materialJobsDialog.open ? materialJobList : state.view === 'jobs' && !appRoot.classList.contains('hidden') ? jobList : null;
+  const clocks = list?.querySelectorAll('[data-job-clock]');
+  if (!clocks?.length) return;
+  const now = Date.now();
+  for (const clock of clocks) {
+    const duration = jobDuration(Number(clock.dataset.jobClock),now);
+    if (clock.textContent !== duration) clock.textContent = duration;
+  }
+  jobClockTimer = setTimeout(updateJobClocks,1000);
+}
+
+function jobElapsedMarkup(job) {
+  const start = timestamp(job.started) || timestamp(job.created);
+  const finish = timestamp(job.finished);
+  if (!start) return '';
+  if (job.status === 'queued' || job.status === 'running') {
+    const label = job.status === 'queued' ? '已等待' : '已处理';
+    return ` · ${label} <span class="job-duration" data-job-clock="${start}"></span>`;
+  }
+  return finish >= start ? ` · 耗时 <span class="job-duration">${jobDuration(start,finish)}</span>` : '';
+}
+
+function jobAction(id, label, glyph) {
+  return `<button type="button" class="button subtle" data-job-action="${id}">${icon(glyph)}${label}</button>`;
+}
+
+function renderJobs() {
+  const markup = state.jobs.length ? state.jobs.map(job => {
+    const failed = jobFailed(job);
+    const active = job.status === 'queued' || job.status === 'running';
+    const glyph = job.status === 'done' ? 'check' : failed ? 'close' : 'download';
+    const detail = job.error || job.message;
+    const stage = job.progress || (job.status === 'queued' ? `等待 ${jobHost(job)} 接收` : job.status === 'running' ? `${jobHost(job)} 正在处理` : '');
+    const project = job.status === 'done' && job.projectPath;
+    const meta = escape(jobHost(job)) + (timestamp(job.created) ? ' · ' + date(job.created) : '') + jobElapsedMarkup(job);
+    const actions = failed ? jobAction('locate','定位原文件','locate') + jobAction('copy','复制诊断','copy')
+      : project ? jobAction('output','打开输出目录','folder') : '';
+    return `<div class="job-row" tabindex="0" aria-haspopup="menu" data-job-id="${escape(job.id)}">${icon(glyph)}
+      <div class="job-info"><h3>${escape(job.name)}</h3><p class="job-meta">${meta}</p>
+      ${stage ? `<p class="job-stage">${failed ? '最后阶段 · ' : ''}${escape(stage)}</p>` : ''}
+      ${detail ? `<p class="job-detail${failed ? ' job-detail-error' : ''}">${escape(detail)}</p>` : ''}
+      ${project ? `<p class="job-detail">${escape(project)}</p>` : ''}
+      ${active && job.dcc === 'c4d' ? '<progress class="c4d-job-meter" aria-label="Cinema 4D 导入进度"></progress>' : ''}
+      ${actions ? `<div class="job-actions">${actions}</div>` : ''}</div>
+      <span class="job-status ${escape(job.status)}">${escape(jobStatusLabel(job))}</span></div>`;
+  }).join('') : '<div class="empty-state"><h3>还没有导入任务</h3><p>连接 DCC，在资产详情中将素材发送到当前场景。</p></div>';
+  if (markup !== displayedJobsMarkup) {
+    displayedJobsMarkup = markup;
+    for (const list of [jobList,materialJobList]) {
+      const focused = document.activeElement;
+      const focusedId = list.contains(focused) ? focused.closest('[data-job-id]')?.dataset.jobId : null;
+      list.innerHTML = markup;
+      if (!focusedId) continue;
+      const replacement = [...list.children].find(row => row.dataset.jobId === focusedId);
+      const action = replacement && [...replacement.querySelectorAll('[data-job-action]')]
+        .find(button => button.dataset.jobAction === focused.dataset.jobAction);
+      (action || replacement)?.focus({preventScroll:true});
+    }
+  }
+  updateJobClocks();
+}
+
+function showJobFeedback(message, failure = false) {
+  if (!materialJobsDialog.open) return toast(message,failure);
+  materialJobFeedback.textContent = message;
+  materialJobFeedback.classList.toggle('job-detail-error',failure);
+}
+
+function jobDiagnostics(job) {
+  const stage = [job.progress,job.progressStage].filter(Boolean).join(' · ');
+  const times = [['提交时间',job.created],['开始时间',job.started],['结束时间',job.finished]]
+    .map(([label,value]) => [label,timestamp(value)])
+    .filter(([,value]) => value > 0)
+    .map(([label,value]) => `${label}：${new Date(value).toISOString()}`);
+  return ['Nexus 导入诊断',`任务：${job.name}`,`任务编号：${job.id}`,`目标：${jobHost(job)}`,`状态：${jobStatusLabel(job)}`,
+    job.sourceFilePath || job.path ? `原文件：${job.sourceFilePath || job.path}` : '',...times,
+    stage ? `最后阶段：${stage}` : '',`错误：${job.error || '任务未返回错误详情'}`].filter(Boolean).join('\n');
+}
+
 for (const list of [jobList,materialJobList]) list.addEventListener('click', event => {
-  const id = event.target.closest('[data-project-job]')?.dataset.projectJob;
-  const path = state.jobs.find(job => job.id === id)?.projectPath;
-  if (path) api('open_folder_location', {path:assetSourceDirectory(path)}).catch(error);
+  const button = event.target.closest('[data-job-action]');
+  if (!button) return;
+  const jobId = button.closest('[data-job-id]')?.dataset.jobId;
+  const job = state.jobs.find(job => job.id === jobId);
+  if (!job) return;
+  const notify = failure => showJobFeedback(failure?.message || String(failure),true);
+  if (button.dataset.jobAction === 'locate') void locateJobSource(job.id).catch(notify);
+  else if (button.dataset.jobAction === 'copy') void copyWorkspaceText(jobDiagnostics(job))
+    .then(() => showJobFeedback('诊断已复制')).catch(notify);
+  else if (job.projectPath) void api('open_folder_location',{path:assetSourceDirectory(job.projectPath)}).catch(notify);
 });
+materialJobsDialog.addEventListener('close',updateJobClocks);
+document.addEventListener('visibilitychange',updateJobClocks);
 
 async function locateJobSource(jobId) {
   const job = state.jobs.find(item => item.id === jobId);
   if (!job) throw Error('导入记录已更新，请重新选择');
-  if (job.sourceFilePath) {
+  let asset = assetsById.get(job.assetId);
+  const path = job.sourceFilePath || (nativeDragOut ? explorerAssetFile(asset,{retryUnavailable:true})?.path || job.path : '');
+  const directory = path && assetSourceDirectory(path);
+  if (directory) {
     if (materialJobsDialog.open) materialJobsDialog.close();
     revealFileWorkspace();
-    const path = job.sourceFilePath;
-    const located = await localExplorer.revealSources([path],{directory:assetSourceDirectory(path),lead:path,keepTabs:true});
+    const located = await localExplorer.revealSources([path],{directory,lead:path,keepTabs:true});
     if (!located?.count) throw Error('找不到这项任务的源文件，请检查文件是否已移动。');
     fileMaterialToolbar?.setFavorites(false);
     return;
   }
-  let asset = assetsById.get(job.assetId);
   if (!asset && typeof job.path === 'string' && job.path) {
     const matches = state.assets.filter(item => item.path === job.path);
     if (matches.length === 1) [asset] = matches;
@@ -3976,14 +4065,15 @@ function updateCollectionForm() {
   $('#collection-name').required = creating || mode === 'edit';
   $('#collection-submit').textContent = mode === 'edit' ? '保存名称' : mode === 'new' ? '创建合集' : creating ? '创建并加入' : '加入合集';
 }
-function showCollectionDialog(mode, ids = [], collection = currentCollection(), files) {
+function showCollectionDialog(mode, ids = [], collection = currentCollection(), files, onComplete) {
   if (mode === 'edit' && !collection) return;
-  collectionDialog = {mode, ids, scope:collectionScope(), id:collection?.id, files, fromFiles:!fileWorkspace.hidden};
+  collectionDialog = {mode, ids, scope:collectionScope(), id:collection?.id, files, onComplete, fromFiles:!fileWorkspace.hidden};
+  const skipped = files ? files.total - ids.length - files.pending.length : 0;
   $('#collection-dialog-title').textContent = mode === 'add' ? '加入合集' : mode === 'edit' ? '管理合集' : '新建合集';
   $('#collection-dialog-description').textContent = files
-    ? `已选 ${files.total} 个文件，${ids.length} 项已入库。${files.pending.length ? team.active
+    ? `已选 ${files.total} 个文件，${ids.length} 个已有索引。${files.pending.length ? team.active
       ? `${files.pending.length} 个新文件将复制到所选团队目录后加入合集。`
-      : `${files.pending.length} 个新文件将先在原路径建立索引。` : ''}`
+      : `将尝试在原路径为 ${files.pending.length} 个文件建立索引。` : ''}${skipped > 0 ? `本次跳过其中 ${skipped} 个文件。` : ''}`
     : mode === 'add'
     ? `将 ${ids.length} 项资产的引用加入${team.active ? '团队' : ''}合集。`
     : team.active ? '团队成员可以一起整理和使用这些合集。' : '在本机整理来自不同文件夹的资产。';
@@ -4030,10 +4120,11 @@ $('#collection-form').addEventListener('submit', async event => {
   const cancelClose = event => event.preventDefault();
   dialog.addEventListener('cancel',cancelClose);
   for (const control of controls) control.disabled = true;
+  let completedAddition = false;
   try {
     const name = $('#collection-name').value.trim();
     if ($('#collection-name').required && !name) throw Error('请输入合集名称');
-    const ids = files ? await resolveExplorerCollectionFiles(draft) : draft.ids;
+    const ids = files?.pending.length ? await resolveExplorerCollectionFiles(draft) : draft.ids;
     if (scope !== collectionScope() || collectionDialog !== draft) return;
     if (mode === 'edit') {
       await collectionRequest('rename_collection', {id,name}, scope);
@@ -4054,8 +4145,9 @@ $('#collection-form').addEventListener('submit', async event => {
       if (mode === 'add') {
         await collectionRequest('set_collection_membership', {id:target,assetIds:ids,include:true}, scope);
         const skipped = files ? files.total - ids.length : 0;
-        toast(`已加入 ${ids.length} 项资产${skipped > 0 ? `，${skipped} 个文件待索引或关联` : ''}`, skipped > 0);
+        toast(`已加入 ${ids.length} 项资产${skipped > 0 ? `，${skipped} 个文件未加入` : ''}`, skipped > 0);
         markedAssets.clear();
+        completedAddition = !skipped;
       }
       if (mode === 'new' && !draft.fromFiles) {
         await loadCollections();
@@ -4064,6 +4156,7 @@ $('#collection-form').addEventListener('submit', async event => {
     }
     await loadCollections();
     dialog.close();
+    if (completedAddition && scope === collectionScope() && collectionDialog === draft) draft.onComplete?.();
   } catch (e) { $('#collection-status').textContent = String(e?.message || e); }
   finally {
     for (const control of controls) control.disabled = false;
@@ -7494,6 +7587,7 @@ fileTeamOrganizer = initFileTeamOrganizer({
   root:fileAssetDock,
   request:api,
   networkPaths:paths => invoke('search_network_paths',{paths}),
+  resolvePath:resolveMaterialFavoritePath,
   getDirectory:() => localExplorer.getCurrentDirectory(),
   loadCollections:loadFileCollections,
   updateCollectionSelection:renderFileCollectionSelection,
@@ -7574,6 +7668,7 @@ if (nativeDragOut) {
       fileMaterialVideo.refresh();
       fileInspector.refresh();
       fileTeamOrganizer.selectionChanged();
+      fileMaterialBulk?.refresh();
     },
     networkPaths:paths => invoke('search_network_paths',{paths}),
     searchInput:fileWorkspace.querySelector('[data-explorer-search]'),
@@ -7582,12 +7677,26 @@ if (nativeDragOut) {
       toggle:() => $('#file-explorer-inspector').hidden ? fileInspector.showDetails() : fileInspector.hide(),
     },
     showJobs() {
-      renderJobs();
+      materialJobFeedback.textContent = '';
       openDialog('#file-material-jobs-dialog');
+      renderJobs();
     },
     showConnections:() => dccConnections.show(),
     openFolder:path => api('open_folder_location',{path}).catch(error),
     notify:error,
+  });
+  fileMaterialBulk = initFileMaterialBulk({
+    bar:$('#file-material-bulk'),
+    tagDialog:$('#file-material-bulk-tag-dialog'),
+    getEntries:() => fileWorkspace.hidden || fileAssetWorkspace.hidden || fileMaterialFavorites.isVisible()
+      ? [] : selectedFileCollectionEntries(),
+    getTab:() => localExplorer.getTabIdentity(),
+    clearSelection:() => localExplorer.clearSelection(),
+    addTags:fileTeamOrganizer.addTags,
+    addToCollection:(entries,onComplete) => addMaterialSelectionToCollection(entries,onComplete),
+    addFavorites:fileMaterialFavorites.addFavorites,
+    notify:toast,
+    focusFallback:() => fileMaterialViewSwitch.focus({preventScroll:true}),
   });
   fileMaterialToolbar.setConnections(state.sessions.length);
   renderJobCount();
@@ -7656,13 +7765,14 @@ function renderFileAssetDock() {
     fileAssetWorkspace.hidden = !integrate;
     if (integrate && fileWorkspaceContent.parentElement !== fileAssetWorkspace) {
       fileAssetWorkspace.insertBefore(fileWorkspaceContent,$('#file-material-favorites-page'));
-      fileAssetWorkspace.append(fileInspectorPane);
+      fileAssetWorkspace.insertBefore(fileInspectorPane,$('#file-material-bulk'));
     } else if (!integrate && fileWorkspaceContent.parentElement === fileAssetWorkspace) {
       fileContentHome.after(fileWorkspaceContent);
       fileInspectorHome.after(fileInspectorPane);
     }
   });
   fileMaterialToolbar?.setVisible(integrate);
+  fileMaterialBulk?.refresh();
   if (integrate && !wasIntegrated && fileMaterialFavorites) {
     fileMaterialFavorites.warm();
     const directory = localExplorer.getCurrentDirectory();
@@ -8636,7 +8746,7 @@ const connectionSnapshot = sessions => JSON.stringify(sessions.map(session =>
     session.smartImportFormats, session.projectExport, session.maxMaterialPreferences, session.maxOctaneMaterials])
     .sort((a, b) => a[0].localeCompare(b[0])));
 const jobSnapshot = jobs => JSON.stringify(jobs.map(job =>
-  [job.id, job.status, job.progress, job.progressStage, job.error, job.message, job.projectPath]));
+  [job.id, job.status, job.progress, job.progressStage, job.error, job.message, job.projectPath, job.started, job.finished]));
 setInterval(async () => {
   if (activityBusy || (document.hidden && !c4dDropImport.pending())) return;
   activityBusy = true;
@@ -9151,6 +9261,26 @@ async function loadFileCollections() {
   } catch {
     if (request === fileCollectionsLoad) renderFileCollections('读取合集失败，请重新打开「合集」重试。');
   }
+}
+
+async function addMaterialSelectionToCollection(entries,onComplete) {
+  const savedScope = assetCatalogReady && !appRoot.classList.contains('app-starting') ? collectionScope() : null;
+  const selectedPaths = entries.filter(entry => !entry.isDirectory && entry.path).map(entry => entry.path);
+  if (!selectedPaths.length) return;
+  await ensureAssetCatalog();
+  const scope = collectionScope();
+  if (savedScope && savedScope !== scope) throw Error('工作空间已切换，请重新选择文件。');
+  const result = await loadCollections();
+  if (scope !== collectionScope()) throw Error('工作空间已切换，请重新选择文件。');
+  if (team.active && result?.available !== true) throw Error(result?.message || '暂时无法修改团队合集。');
+  if ($('#collection-dialog').open) return;
+
+  const paths = [...new Map(selectedPaths.map(path => [explorerPathKey(path),path]).filter(([key]) => key)).values()];
+  const indexed = paths.map(path => indexedExplorerFile(path,{unique:true}));
+  const ids = [...new Set(indexed.map(asset => asset?.id).filter(Boolean))];
+  const pending = team.active ? [] : paths.filter((path,index) => !indexed[index] && !indexedExplorerFile(path));
+  if (!ids.length && !pending.length) throw Error('所选文件尚无可加入当前合集的明确索引记录。');
+  showCollectionDialog('add',ids,undefined,{total:paths.length,paths,pending},onComplete);
 }
 
 fileCollectionNew.addEventListener('click',() => showCollectionDialog('new'));

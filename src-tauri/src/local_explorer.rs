@@ -4,6 +4,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
@@ -107,6 +108,10 @@ pub(crate) struct LocalFileListing {
     #[serde(skip_serializing_if = "Option::is_none")]
     material_file_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    material_has_subfolders: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_name_collisions: Option<MaterialNameCollisions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     material_from_disk: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     material_from_shared_cache: Option<bool>,
@@ -119,6 +124,12 @@ pub(crate) struct LocalFileListing {
     previous_offset: Option<usize>,
     next_offset: Option<usize>,
     truncated: bool,
+}
+
+#[derive(Serialize)]
+struct MaterialNameCollisions {
+    files: Vec<usize>,
+    sequences: Vec<usize>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -2501,6 +2512,98 @@ fn locate_rows<'a>(
         .collect())
 }
 
+fn material_name_key(name: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        Cow::Owned(name.to_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+fn material_sequence_key(name: &str) -> Option<(Cow<'_, str>, String, usize)> {
+    let (prefix, extension, padding, _) = crate::render_sequences::sequence_name(Path::new(name))?;
+    Some((material_name_key(prefix), extension, padding))
+}
+
+#[derive(Default)]
+struct MaterialSequenceMatches<'a> {
+    first_frames: HashMap<String, &'a str>,
+    first_sequence_parent: Option<String>,
+    duplicate: bool,
+}
+
+impl<'a> MaterialSequenceMatches<'a> {
+    fn add(&mut self, path: &'a str) {
+        if self.duplicate {
+            return;
+        }
+        let Some(parent) = Path::new(path).parent().map(locate_path_key) else {
+            return;
+        };
+        if self.first_sequence_parent.as_deref() == Some(parent.as_str()) {
+            return;
+        }
+        let first = self.first_frames.entry(parent.clone()).or_insert(path);
+        if !same_entry(first, path) {
+            self.first_frames.remove(&parent);
+            if self.first_sequence_parent.is_some() {
+                self.duplicate = true;
+                self.first_frames.clear();
+            } else {
+                self.first_sequence_parent = Some(parent);
+            }
+        }
+    }
+}
+
+fn material_name_collisions<'a>(
+    listed: &'a [LocalFile],
+    entries: impl Iterator<Item = &'a LocalFile>,
+    offset: usize,
+    cancelled: &AtomicBool,
+) -> Result<MaterialNameCollisions, String> {
+    // Only count names that can be drawn on this page. The normal listing
+    // already has the complete filtered in-memory set, so no I/O is needed.
+    let listed_files = || listed.iter().filter(|entry| !entry.is_directory);
+    let mut files: HashMap<_, (&str, bool)> = listed_files()
+        .map(|entry| (material_name_key(&entry.name), (entry.path.as_str(), false)))
+        .collect();
+    let mut sequences: HashMap<_, MaterialSequenceMatches<'a>> = listed_files()
+        .filter_map(|entry| material_sequence_key(&entry.name))
+        .map(|key| (key, MaterialSequenceMatches::default()))
+        .collect();
+    let count_names = !files.is_empty();
+    for entry in entries.filter(|entry| count_names && !entry.is_directory) {
+        check_cancelled(cancelled)?;
+        if let Some((first, duplicate)) = files.get_mut(&material_name_key(&entry.name)) {
+            *duplicate = *duplicate || !same_entry(first, &entry.path);
+        }
+        if !sequences.is_empty() {
+            if let Some(matches) = material_sequence_key(&entry.name)
+                .and_then(|key| sequences.get_mut(&key))
+            {
+                matches.add(&entry.path);
+            }
+        }
+    }
+    let mut collisions = MaterialNameCollisions {
+        files: Vec::new(),
+        sequences: Vec::new(),
+    };
+    for (index, entry) in listed.iter().enumerate().filter(|(_, entry)| !entry.is_directory) {
+        if files.get(&material_name_key(&entry.name)).is_some_and(|(_, duplicate)| *duplicate) {
+            collisions.files.push(offset + index);
+        }
+        if material_sequence_key(&entry.name)
+            .and_then(|key| sequences.get(&key))
+            .is_some_and(|matches| matches.duplicate)
+        {
+            collisions.sequences.push(offset + index);
+        }
+    }
+    Ok(collisions)
+}
+
 fn page_listing(
     directory: Option<String>,
     parent: Option<String>,
@@ -2518,6 +2621,7 @@ fn page_listing(
         formats,
         material_filter,
         material_facets,
+        material_depth,
         remembered_path,
         locate_paths,
         include_located,
@@ -2531,6 +2635,8 @@ fn page_listing(
         && !material_from_shared_cache
         && !material_from_team_index
         && !material_cache_only;
+    let material_has_subfolders = (material_facets && !material_depth.recursive() && directory.is_some())
+        .then(|| entries.iter().any(|entry| entry.is_directory));
     let material_format_counts = if material_facets {
         let mut counts = HashMap::new();
         for entry in entries {
@@ -2666,19 +2772,25 @@ fn page_listing(
         }
         listed.push(entry);
     }
+    let matched_entries = located.map(|indices| {
+        indices
+            .into_iter()
+            .map(|index| entry_at(index).clone())
+            .collect()
+    });
+    let material_name_collisions = (material_facets && material_depth.recursive())
+        .then(|| material_name_collisions(&listed, (0..total).map(entry_at), offset, cancelled))
+        .transpose()?;
     Ok(LocalFileListing {
         directory,
         parent,
         selected_path,
         entries: listed,
-        matched_entries: located.map(|indices| {
-            indices
-                .into_iter()
-                .map(|index| entry_at(index).clone())
-                .collect()
-        }),
+        matched_entries,
         material_format_counts,
         material_file_count,
+        material_has_subfolders,
+        material_name_collisions,
         material_from_disk: material_from_disk.then_some(true),
         material_from_shared_cache: material_from_shared_cache.then_some(true),
         material_from_team_index: material_from_team_index.then_some(true),
@@ -2899,6 +3011,95 @@ fn open_in_default_app(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recursive_material_collisions_reach_matches_on_distant_pages() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let row = |folder: &str, name: &str, is_directory| LocalFile {
+            name: name.into(),
+            path: root.join(folder).join(name).to_string_lossy().into_owned(),
+            is_directory,
+            size: None,
+            modified: None,
+            created: None,
+            team_asset_id: None,
+        };
+        let mut entries = vec![
+            row("", "A", true),
+            row("A", "材质.fbx", false),
+            row("A", "render0001.exr", false),
+            row("A", "render0002.exr", false),
+            row("A", "isolated01.exr", false),
+            row("A", "isolated02.exr", false),
+            row("A", "only.txt", false),
+            row("A", "only.txt", false),
+        ];
+        for index in entries.len()..PAGE_SIZE * 2 + 3 {
+            entries.push(row("A", &format!("item-{index}.fbx"), false));
+        }
+        let distant = entries.len();
+        entries.extend([
+            row("B", "材质.fbx", false),
+            row("B", "render0003.exr", false),
+            row("B", "render0004.exr", false),
+            row("C", "isolated03.exr", false),
+        ]);
+        let cancelled = AtomicBool::new(false);
+        let read = |offset| {
+            page_listing(
+                Some(root.to_string_lossy().into_owned()),
+                None,
+                None,
+                &entries,
+                false,
+                &cancelled,
+                ListingPage {
+                    offset: Some(offset),
+                    material_facets: true,
+                    material_depth: MaterialDepth::All,
+                    material_from_disk: true,
+                    ..ListingPage::default()
+                },
+            )
+            .unwrap()
+        };
+        let first = read(0).material_name_collisions.unwrap();
+        assert_eq!(first.files, [1]);
+        assert_eq!(first.sequences, [2, 3]);
+        let last = read(distant).material_name_collisions.unwrap();
+        assert_eq!(last.files, [distant]);
+        assert_eq!(last.sequences, [distant + 1, distant + 2]);
+    }
+
+    #[test]
+    fn current_material_scope_reports_children_before_files_only_filter() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("child")).unwrap();
+        fs::write(root.path().join("photo.jpg"), "").unwrap();
+        let filter = MaterialDirectoryFilter {
+            files_only: true,
+            paths: None,
+            exclude_paths: None,
+            recent_only: false,
+            kind: None,
+            include_formats: None,
+            exclude_formats: None,
+        }
+        .activate()
+        .unwrap();
+        let page = ListingPage {
+            material_facets: true,
+            material_filter: Some(&filter),
+            ..ListingPage::default()
+        };
+        let cache = DirectoryCache::default();
+        let cancelled = AtomicBool::new(false);
+        let listing = list_path(root.path(), true, &cache, &cancelled, page).unwrap();
+        assert_eq!(listing.material_has_subfolders, Some(true));
+        assert_eq!(listing.entries.len(), 1);
+        assert!(listing.material_name_collisions.is_none());
+    }
 
     #[test]
     fn resolves_regular_files_before_selecting_an_open_action() {

@@ -234,56 +234,88 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     return entries;
   }
 
-  function saveLocal(entry,path,enabled) {
+  function saveLocal(entry,path,enabled,recordLocalChange) {
     const key = fileMaterialPathKey(path);
     if (!key) throw Error('无法识别素材路径。');
-    const updated = new Map(local);
+    let record;
     if (enabled) {
       const {name,size,modified} = entry;
-      const record = {path,name,size,modified,favoriteAt:Date.now()};
+      record = {path,name,size,modified,favoriteAt:Date.now()};
       storage.setItem(localFavoritePrefix + key,JSON.stringify(record));
-      updated.set(key,record);
     } else {
       storage.removeItem(localFavoritePrefix + key);
-      updated.delete(key);
     }
-    local = updated;
-    render();
+    if (recordLocalChange) recordLocalChange();
+    else {
+      local = new Map(local);
+      if (record) local.set(key,record);
+      else local.delete(key);
+      render();
+    }
   }
 
-  function changeFavorite(entry,enabled) {
-    const version = loadVersion;
-    const write = pendingWrite.then(async () => {
-      if (version !== loadVersion) return;
-      const path = entry.path && await resolvePath(entry.path);
-      if (version !== loadVersion || !path) return;
-      const record = byPath.get(pathKey(path));
-      const save = enabled ?? !record;
-      if (save && !record) {
-        if (path.startsWith('\\\\')) {
-          const team = organizer.getSnapshot() || await organizer.refresh();
-          if (version !== loadVersion) return;
-          if (team?.available && !team.stale) {
-            if (!await organizer.setFavorite(path,true)) throw Error('团队收藏未保存，请重试。');
-            return;
-          }
-          if (team?.configured !== false) throw Error('团队收藏暂时无法同步。');
+  async function writeFavorite(entry,enabled,version,recordLocalChange) {
+    if (version !== loadVersion) return false;
+    const path = entry.path && await resolvePath(entry.path);
+    if (version !== loadVersion || !path) return false;
+    const key = pathKey(path);
+    const record = byPath.get(key);
+    const save = enabled ?? !record;
+    if (save && !record) {
+      if (/^[\\/]{2}/.test(path)) {
+        const team = organizer.getSnapshot() || await organizer.refresh();
+        if (version !== loadVersion) return false;
+        if (team?.available && !team.stale) {
+          if (!await organizer.setFavorite(path,true,{reportError:!recordLocalChange}))
+            throw Error('团队收藏未保存，请重试。');
+          return version === loadVersion;
         }
-        saveLocal(entry,path,true);
-      } else if (!save && record) {
-        if (record.legacyId && removeLegacy) {
-          await removeLegacy(record,scope?.teamId);
-          if (version !== loadVersion) return;
-          removedWhileLoading?.add(record.legacyId);
-          legacy = legacy.filter(item => item.id !== record.legacyId);
-          render();
-        }
-        if (record.shared && !await organizer.setFavorite(path,false)) throw Error('团队收藏未取消，请重试。');
-        if (version === loadVersion && record.local) saveLocal(record,record.localPath,false);
+        if (team?.configured !== false) throw Error('团队收藏暂时无法同步。');
       }
-    });
+      saveLocal(entry,path,true,recordLocalChange);
+    } else if (!save && record) {
+      if (record.legacyId && removeLegacy) {
+        await removeLegacy(record,scope?.teamId);
+        if (version !== loadVersion) return false;
+        removedWhileLoading?.add(record.legacyId);
+        legacy = legacy.filter(item => item.id !== record.legacyId);
+        render();
+      }
+      if (record.shared && !await organizer.setFavorite(path,false)) throw Error('团队收藏未取消，请重试。');
+      if (version === loadVersion && record.local) saveLocal(record,record.localPath,false);
+    }
+    return version === loadVersion;
+  }
+
+  function enqueueFavoriteWrite(operation) {
+    const version = loadVersion;
+    const write = pendingWrite.then(() => operation(version));
     pendingWrite = write.catch(handleError);
+    return write;
+  }
+  function changeFavorite(entry,enabled) {
+    enqueueFavoriteWrite(version => writeFavorite(entry,enabled,version));
     return pendingWrite;
+  }
+  function addFavorites(entries) {
+    return enqueueFavoriteWrite(async version => {
+      let localChanged = false;
+      const receipt = {count:0,failures:[]};
+      for (const entry of entries) {
+        try {
+          if (!await writeFavorite(entry,true,version,() => { localChanged = true; }))
+            throw Error('未能识别文件路径，或收藏来源已经切换。');
+          receipt.count++;
+        } catch (failure) {
+          receipt.failures.push([entry.name,String(failure?.message || failure)].filter(Boolean).join(' · '));
+        }
+      }
+      if (localChanged) {
+        local = readLocal();
+        render();
+      }
+      return receipt;
+    });
   }
 
   function refreshEntries(aliasesChanged) {
@@ -484,7 +516,7 @@ export function initFileMaterialFavorites({host,organizer,loadLegacy,readThumbna
     warm() { warmOrganizer(); refresh(); render(); },
     aliasesChanged:() => render(true),
     has:path => byPath.has(pathKey(path)),
-    changeFavorite,
+    changeFavorite,addFavorites,
     reset() {
       loadVersion++;
       pendingWrite = Promise.resolve();

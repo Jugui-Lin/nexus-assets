@@ -88,7 +88,7 @@ fn valid_calendar_date(digits: &str) -> bool {
     (1900..=2099).contains(&year) && valid_month_day(day, leap_year)
 }
 
-fn sequence_name(path: &Path) -> Option<(&str, String, usize, u32)> {
+pub(crate) fn sequence_name(path: &Path) -> Option<(&str, String, usize, u32)> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(
         extension.as_str(),

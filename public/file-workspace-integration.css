@@ -101,6 +101,8 @@
 
 #file-workspace .file-material-mode-controls > #file-organizer-toggle {
   margin-inline-end: 6px;
+  inline-size: 30px;
+  padding-inline: 0;
 }
 
 #file-workspace .file-material-mode-controls > #file-asset-workspace-switch {
@@ -164,10 +166,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   #file-asset-workspace[data-file-integration-entering] { animation: none; }
-}
-
-@media (max-width: 700px) {
-  #file-workspace #file-organizer-toggle > span { display: none; }
 }
 
 @media (max-width: 490px) {

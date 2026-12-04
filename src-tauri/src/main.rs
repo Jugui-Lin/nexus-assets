@@ -1076,15 +1076,17 @@ async fn claim(
         .next_queued_job(session)
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, &e))?
     {
-        if now().saturating_sub(j["created"].as_u64().unwrap_or(0)) > DCC_JOB_QUEUE_TIMEOUT {
+        let claimed_at = now();
+        if claimed_at.saturating_sub(j["created"].as_u64().unwrap_or(0)) > DCC_JOB_QUEUE_TIMEOUT {
             j["status"] = json!("failed");
             j["error"] = json!("等待超时，请重新发送");
+            j["finished"] = json!(claimed_at);
             c.put_job(&j)
                 .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
             continue;
         }
         j["status"] = json!("running");
-        j["started"] = json!(now());
+        j["started"] = json!(claimed_at);
         c.put_job(&j)
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         return Ok(Json(json!({"job":j})));
@@ -1110,10 +1112,6 @@ async fn ack(
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, &e))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Job not found"))?;
     if j["status"] == "running" {
-        if let Some(job) = j.as_object_mut() {
-            job.remove("progress");
-            job.remove("progressStage");
-        }
         j["status"] = json!(if v["ok"] == true { "done" } else { "failed" });
         j["error"] = json!(v["error"]
             .as_str()
@@ -1144,6 +1142,12 @@ async fn ack(
             } else {
                 j["status"] = json!("failed");
                 j["error"] = json!("Cinema 4D 未返回所选目录内的有效工程路径");
+            }
+        }
+        if j["status"] == "done" {
+            if let Some(job) = j.as_object_mut() {
+                job.remove("progress");
+                job.remove("progressStage");
             }
         }
         j["finished"] = json!(now());
@@ -2048,10 +2052,9 @@ mod bridge_tests {
 
             let catalog = state.db.lock().unwrap();
             for (id, status) in [("expired", "failed"), ("first", "done"), ("second", "done")] {
-                assert_eq!(
-                    catalog.session_job(session, id).unwrap().unwrap()["status"],
-                    status
-                );
+                let job = catalog.session_job(session, id).unwrap().unwrap();
+                assert_eq!(job["status"], status);
+                assert!(job["finished"].as_u64().unwrap() >= job["created"].as_u64().unwrap());
             }
         });
     }
@@ -2079,11 +2082,24 @@ mod bridge_tests {
             assert_eq!(running["progress"], "正在构建网格和材质");
             let _ = ack(HttpState(state.clone()), headers.clone(), Json(json!({"sessionId":session,"jobId":job_id,"ok":true})))
                 .await.unwrap();
-            let _ = bridge_import_progress(HttpState(state.clone()), headers, Json(progress(&registered)))
+            let _ = bridge_import_progress(HttpState(state.clone()), headers.clone(), Json(progress(&registered)))
                 .await.unwrap();
             let done = state.db.lock().unwrap().session_job(session, job_id).unwrap().unwrap();
             assert_eq!(done["status"], "done");
             assert!(done["progress"].is_null());
+
+            let mut failed = running;
+            failed["id"] = json!("failed-progress-test");
+            state.db.lock().unwrap().put_job(&failed).unwrap();
+            let _ = ack(HttpState(state.clone()), headers, Json(json!({
+                "sessionId": session, "jobId": failed["id"], "ok": false, "error": "converter failed"
+            }))).await.unwrap();
+            let failed = state.db.lock().unwrap().session_job(session, "failed-progress-test").unwrap().unwrap();
+            assert_eq!(failed["status"], "failed");
+            assert_eq!(failed["error"], "converter failed");
+            assert_eq!(failed["progressStage"], "direct-max-building");
+            assert_eq!(failed["progress"], "正在构建网格和材质");
+            assert!(failed["finished"].as_u64().is_some());
         });
     }
 }

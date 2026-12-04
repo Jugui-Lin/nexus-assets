@@ -1,10 +1,31 @@
 const tabNames = ['tags', 'collections', 'favorites', 'shortcuts'];
 const pathKey = path => typeof path === 'string' ? path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase() : '';
 const windowsPath = path => path.replaceAll('/', '\\');
-const baseName = path => path.split('/').filter(Boolean).at(-1);
+const baseName = path => path.split(/[\\/]/).filter(Boolean).at(-1);
+const sharedPath = path => /^[\\/]{2}/.test(path || '');
+const localTagPrefix = 'nexus-file-material-tags-v1:';
+const localTagLimit = 30;
 
-export function initFileTeamOrganizer({root, request, networkPaths, openFolder, revealFile, getDirectory, selectedFile,
-  loadCollections, updateCollectionSelection, notify}) {
+function loadLocalTags(storage) {
+  const files = new Map();
+  try {
+    for (let index = 0; index < storage.length; index++) {
+      const key = storage.key(index);
+      if (!key?.startsWith(localTagPrefix)) continue;
+      try {
+        const record = JSON.parse(storage.getItem(key));
+        const path = pathKey(record?.path);
+        if (path && !sharedPath(path) && key === localTagPrefix + path &&
+            Array.isArray(record.tags) && record.tags.length && record.tags.length <= localTagLimit &&
+            record.tags.every(tag => typeof tag === 'string' && tag.length <= 128 && tag.trim())) files.set(path,record);
+      } catch { /* Ignore invalid saved records. */ }
+    }
+  } catch { /* Storage can be unavailable. */ }
+  return files;
+}
+
+export function initFileTeamOrganizer({root, request, networkPaths, resolvePath, openFolder, revealFile, getDirectory, selectedFile,
+  loadCollections, updateCollectionSelection, notify, storage = globalThis.localStorage}) {
   const tabs = [...root.querySelectorAll('[data-file-team-tab]')];
   const sections = Object.fromEntries(tabNames.map(name => [name, root.querySelector('#file-team-' + name)]));
   const status = root.querySelector('[data-file-team-status]');
@@ -21,6 +42,7 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
   let snapshot;
   let publishedSnapshot;
   let byPath = new Map();
+  let localTags = loadLocalTags(storage);
   let visible = false;
   let activeTab = 'shortcuts';
   let activeTag = '';
@@ -33,6 +55,8 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
   let loaded = false;
 
   const writable = () => snapshot?.available && !failed && !writing;
+  const tagEntries = () => localTags.size ? [...(snapshot?.files || []), ...localTags.values()] : snapshot?.files || [];
+  const localTagsFor = path => localTags.get(pathKey(path))?.tags || [];
   const element = (tag, className, label) => {
     const item = document.createElement(tag);
     if (className) item.className = className;
@@ -69,19 +93,22 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
   }
   function render() {
     if (!visible) return;
-    status.hidden = activeTab === 'collections' || Boolean(snapshot?.available && !failed);
+    status.hidden = activeTab === 'collections' || Boolean(snapshot?.available && !failed) ||
+      activeTab === 'tags' && Boolean(currentPath && !sharedPath(currentPath) || !currentPath && localTags.size);
     if (activeTab === 'collections') {
       updateCollectionSelection();
       return;
     }
     status.textContent = failed ? '团队同步暂时不可用' : !loaded ? '正在连接团队…'
       : snapshot?.configured ? '此功能需要新版团队服务' : '在团队设置中连接团队';
-    const entry = byPath.get(pathKey(currentPath));
-    const hasFile = Boolean(currentPath && writable());
+    const shared = sharedPath(currentPath);
+    const entry = (shared ? byPath : localTags).get(pathKey(currentPath));
+    const hasFile = Boolean(shared && writable());
+    const canTag = Boolean(currentPath && (shared ? writable() : !writing));
     favoriteButton.disabled = !hasFile;
     favoriteButton.textContent = entry?.favorite ? '取消收藏所选文件' : '收藏所选文件';
     favoriteButton.setAttribute('aria-pressed', String(Boolean(entry?.favorite)));
-    tagInput.disabled = tagForm.querySelector('button').disabled = !hasFile;
+    tagInput.disabled = tagForm.querySelector('button').disabled = !canTag;
     pinButton.disabled = !getDirectory() || !writable();
     if (activeTab === 'shortcuts') {
       const pins = snapshot?.pins || [];
@@ -94,13 +121,13 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
         : [empty('暂无团队收藏')]));
     } else {
       selectionTags.replaceChildren(...(entry?.tags || []).map(tag => {
-        const btn = button(tag + ' ×', () => write('tag',currentSelection,false,tag));
-        btn.disabled = !writable();
+        const btn = button(tag + ' ×', () => changeTags([{path:currentSelection}],tag,false).then(reportTagFailure));
+        btn.disabled = !canTag;
         btn.setAttribute('aria-label', '移除所选文件的标签 ' + tag);
         return btn;
       }));
       const tags = new Map();
-      for (const record of snapshot?.files || []) {
+      for (const record of tagEntries()) {
         for (const tag of record.tags) {
           const key = tag.toLowerCase();
           if (!tags.has(key)) tags.set(key, {tag, rows:[]});
@@ -112,7 +139,7 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
         .map(([key,{tag,rows}]) => button(tag + ' · ' + rows.length, () => selectTag(key), activeTag === key)));
       const files = tags.get(activeTag)?.rows;
       matches.replaceChildren(...(files?.length ? files.map(record => fileRow(record))
-        : tags.size ? [] : [empty('暂无团队标签')]));
+        : tags.size ? [] : [empty('暂无标签')]));
     }
   }
   function selectTag(key) {
@@ -175,39 +202,102 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
       return refresh();
     }
   }
-  async function write(kind,path,enabled,tag) {
+  async function write(kind,path,enabled,tag,{reportError = true,deferPublish = false} = {}) {
     if (!path || !writable()) return false;
     const teamId = snapshot.teamId;
     const current = generation;
     writing = true;
-    render();
+    if (!deferPublish) render();
     try {
       const value = await request('team_set_file_organization',{teamId,path,kind,enabled,...(tag && {tag})});
       if (current !== generation) return false;
       apply(value);
       failed = false;
-      publish();
+      if (!deferPublish) publish();
       return true;
     } catch (failure) {
+      if (!reportError) throw failure;
       if (current === generation) notify(String(failure?.message || failure),true);
       return false;
     } finally {
       if (current === generation) {
         writing = false;
-        render();
+        if (!deferPublish) render();
       }
     }
   }
+  function setLocalTag(path, name, enabled) {
+    const id = pathKey(path);
+    const key = localTagPrefix + id;
+    const tags = localTagsFor(path);
+    const lower = name.toLowerCase();
+    const present = tags.some(tag => tag.toLowerCase() === lower);
+    if (enabled === present) return false;
+    if (enabled && tags.length >= localTagLimit) throw Error('单个文件最多可添加 30 个标签。');
+    const next = enabled ? [...tags,name] : tags.filter(tag => tag.toLowerCase() !== lower);
+    if (next.length) {
+      const record = {path,tags:next};
+      storage.setItem(key,JSON.stringify(record));
+      localTags.set(id,record);
+    } else {
+      storage.removeItem(key);
+      localTags.delete(id);
+    }
+    return true;
+  }
+  async function changeTags(entries, name, enabled = true) {
+    const context = generation;
+    const receipt = {count:0,failures:[]};
+    const deferPublish = entries.length > 1;
+    let localChanged = false;
+    const lower = name.toLowerCase();
+    for (const entry of entries) {
+      try {
+        if (context !== generation) throw Error('团队连接已切换。');
+        const path = entry.path && await resolvePath(entry.path);
+        if (context !== generation) throw Error('团队连接已切换。');
+        if (!path) throw Error('无法识别素材路径。');
+        if (sharedPath(path)) {
+          if (!snapshot?.available || failed) await refresh();
+          if (context !== generation) throw Error('团队连接已切换。');
+          if (!snapshot?.available || failed) throw Error('共享文件标签暂时无法同步。');
+          const tags = byPath.get(pathKey(path))?.tags || [];
+          if (enabled !== tags.some(tag => tag.toLowerCase() === lower) &&
+              !await write('tag',path,enabled,name,{reportError:false,deferPublish}))
+            throw Error('共享文件标签暂时无法同步。');
+        } else {
+          localChanged = setLocalTag(path,name,enabled) || localChanged;
+        }
+        receipt.count++;
+      } catch (failure) {
+        receipt.failures.push([entry.name,String(failure?.message || failure)].filter(Boolean).join(' · '));
+      }
+    }
+    const previous = publishedSnapshot;
+    if (deferPublish && context === generation) publish();
+    if (localChanged || deferPublish && previous !== publishedSnapshot) render();
+    if (localChanged && previous === publishedSnapshot) updates.dispatchEvent(new Event('change'));
+    return receipt;
+  }
+  function reportTagFailure({failures}) {
+    if (failures.length) notify(failures[0],true);
+  }
+  globalThis.addEventListener?.('storage',event => {
+    if (event.storageArea !== storage || event.key !== null && !event.key.startsWith(localTagPrefix)) return;
+    localTags = loadLocalTags(storage);
+    render();
+    updates.dispatchEvent(new Event('change'));
+  });
   function selectionChanged() {
     if (!visible) return;
     const selected = selectedFile()?.path;
     if (selected === currentSelection) { render(); return; }
     currentSelection = selected;
-    currentPath = selected?.startsWith('\\\\') ? selected : undefined;
+    currentPath = sharedPath(selected) ? selected : undefined;
     render();
     if (selected && !currentPath) void networkPaths([selected]).then(([network]) => {
       if (selected !== currentSelection) return;
-      currentPath = network;
+      currentPath = network || selected;
       render();
     }).catch(() => {});
   }
@@ -235,14 +325,17 @@ export function initFileTeamOrganizer({root, request, networkPaths, openFolder, 
   tagForm.addEventListener('submit',async event => {
     event.preventDefault();
     const tag = tagInput.value.trim();
-    if (!tag) return;
-    if (await write('tag',currentSelection,true,tag) && tagInput.value.trim() === tag) tagInput.value = '';
+    if (!tag || !currentSelection) return;
+    const result = await changeTags([{path:currentSelection}],tag);
+    if (result.count && tagInput.value.trim() === tag) tagInput.value = '';
+    reportTagFailure(result);
   });
   pinButton.addEventListener('click',() => write('pin',getDirectory(),true));
   show(activeTab);
   return {
     refresh, reset, selectionChanged, show,
-    setFavorite:(path,value) => write('favorite',path,value),
+    addTags:changeTags, getTagEntries:tagEntries, getLocalTags:localTagsFor,
+    setFavorite:(path,value,options) => write('favorite',path,value,undefined,options),
     getSnapshot:() => publishedSnapshot,
     subscribe(listener) {
       const changed = () => listener(publishedSnapshot);

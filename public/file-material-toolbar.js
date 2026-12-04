@@ -18,6 +18,31 @@ const instant = value => Number.isFinite(Number(value)) ? Number(value) : (Date.
 const extensionPattern = /^[a-z0-9]{1,16}$/;
 const tagKey = tag => tag.trim().toLowerCase();
 const typeKeys = new Set(types.slice(1).map(([key]) => key));
+const presetKey = 'nexus-file-material-filter-presets-v1';
+const presetNameKey = name => name.normalize('NFC').toLowerCase();
+
+function normalizePresetFilter(filter) {
+  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return null;
+  const values = (items,normalize) => Array.isArray(items)
+    ? [...new Set(items.filter(value => typeof value === 'string').map(normalize).filter(Boolean))].sort() : [];
+  const formats = items => values(items,value => extensionPattern.test(value.toLowerCase()) ? value.toLowerCase() : '').slice(0,96);
+  const tags = items => values(items,tagKey);
+  const includeTags = tags(filter.includeTags);
+  const includeFormats = formats(filter.includeFormats);
+  const recentOnly = filter.recentOnly === true;
+  const order = typeof filter.sort === 'string' && /^(?:name|modified|created|type|size):(asc|desc)$/.test(filter.sort)
+    ? filter.sort : recentOnly && filter.sort === 'recent' ? 'recent' : 'name:asc';
+  const normalized = {
+    kind:typeKeys.has(filter.kind) ? filter.kind : '',
+    minimumRating:ratingOptions.some(([value]) => value === filter.minimumRating) ? filter.minimumRating : 0,
+    includeTags,excludeTags:tags(filter.excludeTags).filter(tag => !includeTags.includes(tag)),
+    includeFormats,excludeFormats:formats(filter.excludeFormats).filter(format => !includeFormats.includes(format)),
+    filesOnly:filter.filesOnly === true,tagged:filter.tagged === true,recentOnly,sort:order,
+    search:typeof filter.search === 'string' ? filter.search.trim().slice(0,255) : '',
+  };
+  return Object.entries(normalized).some(([key,value]) => key === 'sort' ? value !== 'name:asc' :
+    Array.isArray(value) ? value.length > 0 : Boolean(value)) ? normalized : null;
+}
 
 function fileExtension(entry) {
   const name = entry.name || '';
@@ -60,9 +85,15 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   const stackSequences = query('[data-material-stack-sequences]');
   const subfolderScope = query('[data-material-subfolder-scope]');
   const clearFilters = tool('clear-filters');
+  const presetSection = query('[data-material-presets]');
+  const presetList = query('[data-material-preset-list]');
+  const presetEdit = query('[data-material-preset-edit]');
+  const presetForm = query('[data-material-preset-form]');
+  const presetName = presetForm.querySelector('input');
   const scopeStatus = query('[data-material-subfolders-status]');
   const scopeEmpty = root.parentElement.querySelector('[data-material-scope-empty]');
   const scopeMessage = scopeEmpty.querySelector('[data-material-scope-message]');
+  const trySubfolderScope = scopeEmpty.querySelector('[data-material-try-subfolder-scope]');
   const clearScopeFilters = scopeEmpty.querySelector('[data-material-clear-scope-filters]');
   const density = query('[data-material-density]');
   const fit = query('[data-material-fit]');
@@ -93,9 +124,12 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   let currentView = 'grid';
   let scopeBusy = false;
   let scopeTimer;
+  let presets = [];
+  let pendingPresetSearch;
 
   const checked = name => quick.find(button => button.dataset.materialQuickFilter === name)?.getAttribute('aria-pressed') === 'true';
   const hasTagFilter = () => checked('tagged') || facets.tag.include.size > 0 || facets.tag.exclude.size > 0;
+  const canUsePresets = () => directory && !favorites.isVisible();
   const pressed = (button,value) => button.setAttribute('aria-pressed',String(Boolean(value)));
   const selectedFile = () => {
     if (favorites.isVisible()) return favorites.getSelectedEntry()?.path || null;
@@ -120,10 +154,12 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     }
     pressed(tool('favorites'),favoritesSelected);
     pressed(tool('recent'),recentOnly);
+    if (canUsePresets() && panel('more-filters').matches(':popover-open')) refreshPresetControls();
   }
   function updateAvailable() {
     for (const name of ['type','rating','format','sort','search','view']) tool(name).disabled = !directory && !favoritesSelected;
     tool('recent').disabled = !directory;
+    presetSection.hidden = !canUsePresets();
     renderMaterialScope();
     action('open-folder').disabled = !directory || favoritesSelected;
     action('select-visible').disabled = !directory || favoritesSelected;
@@ -152,14 +188,24 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
         scopeStatus.textContent = '';
       }
     }
-    const empty = browsing && includeSubfolders && !pending && state?.files === 0;
+    const hasFilters = kind || minimumRating || recentOnly || searchInput.value.trim() ||
+      quick.some(button => button.getAttribute('aria-pressed') === 'true') ||
+      Object.values(facets).some(facet => facet.include.size || facet.exclude.size);
+    const empty = browsing && !pending && state?.files === 0 && (includeSubfolders || hasFilters);
     scopeEmpty.hidden = !empty;
     if (!empty) return;
-    const hasFilters = kind || minimumRating || recentOnly || checked('tagged') || searchInput.value.trim() ||
-      Object.values(facets).some(facet => facet.include.size || facet.exclude.size);
-    scopeMessage.textContent = state.partial ? '已读取的范围内没有匹配素材，部分子文件夹未读取。'
-      : hasFilters ? '当前筛选下没有匹配的素材。' : '当前目录及子文件夹中没有素材。';
+    const partialMessage = includeSubfolders ? '已读取的范围内没有匹配素材，部分子文件夹未读取。' : '已读取的范围内没有匹配的素材。';
+    const message = state.partial ? partialMessage
+      : !includeSubfolders ? '本层没有符合当前筛选的素材。'
+        : hasFilters ? '当前筛选下没有匹配的素材。' : '当前目录及子文件夹中没有素材。';
+    if (scopeMessage.textContent !== message) scopeMessage.textContent = message;
+    trySubfolderScope.hidden = includeSubfolders || !canInclude || !state.hasSubfolders;
     clearScopeFilters.hidden = !hasFilters;
+  }
+  async function changeSubfolderScope(value) {
+    if (!explorer.setMaterialScope(value !== 'current',value)) return;
+    renderMaterialScope();
+    await updatePathFilter();
   }
   function element(tag,className,content) {
     const node = doc.createElement(tag);
@@ -180,6 +226,101 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     button.type = 'button';
     button.append(element('span','asset-filter-label',label));
     return button;
+  }
+  function readPresets() {
+    try {
+      const stored = JSON.parse(doc.defaultView.localStorage.getItem(presetKey));
+      if (!Array.isArray(stored)) return [];
+      const names = new Set();
+      const loaded = [];
+      for (const item of stored) {
+        if (typeof item?.name !== 'string') continue;
+        const name = item.name.trim().slice(0,40);
+        const key = presetNameKey(name);
+        const filter = normalizePresetFilter(item.filter);
+        if (!name || names.has(key) || !filter) continue;
+        names.add(key);
+        loaded.push({name,filter});
+      }
+      return loaded;
+    } catch { return []; }
+  }
+  function writePresets(next) {
+    try { doc.defaultView.localStorage.setItem(presetKey,JSON.stringify(next)); }
+    catch { notify('无法在此设备保存常用筛选'); return false; }
+    presets = next;
+    return true;
+  }
+  function currentPresetFilter() {
+    const order = explorer.getMaterialSort();
+    return normalizePresetFilter({kind,minimumRating,recentOnly,
+      sort:order.temporary && recentOnly ? 'recent' : sortKey(order),search:searchInput.value,
+      includeTags:[...facets.tag.include],excludeTags:[...facets.tag.exclude],
+      includeFormats:[...facets.format.include],excludeFormats:[...facets.format.exclude],
+      filesOnly:checked('files-only'),tagged:checked('tagged')});
+  }
+  function refreshPresetControls() {
+    const current = currentPresetFilter();
+    presetEdit.disabled = !current;
+    presetEdit.title = current ? '' : '先设置筛选条件或排序';
+    const signature = JSON.stringify(current);
+    for (const [index,row] of [...presetList.children].entries()) {
+      pressed(row.firstElementChild,JSON.stringify(presets[index].filter) === signature);
+    }
+  }
+  function revealPresetForm(visible) {
+    presetEdit.hidden = visible;
+    presetForm.hidden = !visible;
+    presetForm.reset();
+    presetName.setCustomValidity('');
+    if (visible) presetName.focus({preventScroll:true});
+  }
+  function renderPresets() {
+    presetList.replaceChildren(...presets.map(preset => {
+      const row = element('div','asset-filter-menu-row');
+      const apply = option(preset.name);
+      apply.title = '应用「'+preset.name+'」';
+      apply.addEventListener('click',() => applyPreset(preset.filter));
+      const remove = element('button','asset-filter-pin');
+      remove.type = 'button';
+      remove.title = '移除「'+preset.name+'」';
+      remove.setAttribute('aria-label',remove.title);
+      remove.append(icon('trash'));
+      remove.addEventListener('click',() => {
+        if (!writePresets(presets.filter(item => item !== preset))) return;
+        const index = [...presetList.children].indexOf(row);
+        renderPresets();
+        const target = presetList.children[Math.min(index,presets.length-1)]?.firstElementChild ||
+          (presetEdit.disabled || presetEdit.hidden ? quick[0] : presetEdit);
+        target.focus({preventScroll:true});
+      });
+      row.append(apply,remove);
+      return row;
+    }));
+    refreshPresetControls();
+  }
+  function applyPreset(filter) {
+    if (!canUsePresets()) return;
+    kind = filter.kind;
+    minimumRating = filter.minimumRating;
+    facets.tag.include = new Set(filter.includeTags);
+    facets.tag.exclude = new Set(filter.excludeTags);
+    facets.format.include = new Set(filter.includeFormats);
+    facets.format.exclude = new Set(filter.excludeFormats);
+    for (const button of quick) pressed(button,filter[button.dataset.materialQuickFilter === 'files-only' ? 'filesOnly' : 'tagged']);
+    recentOnly = filter.recentOnly;
+    const order = explorer.getMaterialSort();
+    if (filter.sort === 'recent') explorer.setMaterialRecentSort(true);
+    else if (order.temporary || filter.sort !== sortKey(order)) {
+      const [field,direction] = filter.sort.split(':');
+      explorer.applyMaterialSort({sortBy:field === 'modified' ? 'date' : field,descending:direction === 'desc'},{refresh:false});
+    }
+    syncSort();
+    search.value = filter.search;
+    pendingPresetSearch = filter.search;
+    refreshFilter();
+    closePanel('more-filters');
+    tool('more-filters').focus({preventScroll:true});
   }
   function renderChoices(name,values,selected,apply) {
     const host = query('[data-material-'+name+']');
@@ -204,18 +345,22 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     let value = favoriteMetadata.get(entry);
     if (!value) {
       const extension = fileExtension(entry);
-      value = {extension,kind:materialKind(entry,extension),formats:[extension],tags:(entry.tags || []).map(tagKey)};
+      value = {extension,kind:materialKind(entry,extension),formats:[extension]};
       favoriteMetadata.set(entry,value);
     }
     return value;
   }
+  function favoriteTagLabels(entry) {
+    return [...(entry.tags || []),...organizer.getLocalTags(entry.path),...organizer.getLocalTags(entry.canonicalPath)];
+  }
   function matchesFavorite(entry,omit,tagged) {
     const details = metadata(entry);
-    return (omit === 'type' || !kind || details.kind === kind) &&
-      (omit === 'format' || matchesFacet(facets.format,details.formats)) &&
-      (omit === 'tag' || matchesFacet(facets.tag,details.tags)) &&
-      (!tagged || details.tags.length > 0) &&
-      (!minimumRating || Math.max(ratings.get(entry.path),ratings.get(entry.canonicalPath),entry.rating || 0) >= minimumRating);
+    if ((omit !== 'type' && kind && details.kind !== kind) ||
+        (omit !== 'format' && !matchesFacet(facets.format,details.formats)) ||
+        (minimumRating && Math.max(ratings.get(entry.path),ratings.get(entry.canonicalPath),entry.rating || 0) < minimumRating)) return false;
+    if (!tagged && (omit === 'tag' || !facets.tag.include.size && !facets.tag.exclude.size)) return true;
+    const tags = favoriteTagLabels(entry).map(tagKey);
+    return (!tagged || tags.length > 0) && (omit === 'tag' || matchesFacet(facets.tag,tags));
   }
   function favoriteFacetEntries(omit) {
     const tagged = checked('tagged');
@@ -289,7 +434,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
           const extension = fileExtension(entry);
           if (kind && materialKind(entry,extension) !== kind || !matchesFacet(facets.format,[extension])) continue;
         }
-        const tags = new Map((entry.tags || []).map(label => [tagKey(label),label]));
+        const tags = new Map((favoriteView ? favoriteTagLabels(entry) : entry.tags || []).map(label => [tagKey(label),label]));
         for (const [key,label] of tags) if (key) increment(options,key,label);
       }
     }
@@ -353,6 +498,18 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     if (suffix.split('/').length - 1 > depth) return null;
     return directory.replace(/[\\/]+$/,'') + '\\' + suffix.replaceAll('/','\\');
   }
+  function scopedTagEntries(roots) {
+    const depth = materialDepth();
+    const known = new Map();
+    for (const record of organizer.getTagEntries()) {
+      const path = pathInDirectory(record.path,roots,depth);
+      if (!path) continue;
+      const key = fileMaterialPathKey(path);
+      const stored = known.get(key);
+      known.set(key,{path,tags:stored ? [...new Set([...stored.tags,...record.tags])] : record.tags});
+    }
+    return known;
+  }
   let directoryTagEntries = [];
   async function refreshTagChoices() {
     if (favorites.isVisible()) return renderFacet(facets.tag);
@@ -360,11 +517,9 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const roots = await aliases();
     if (opened !== directory || favorites.isVisible()) return;
     const filter = searchInput.value.trim().toLowerCase();
-    const depth = materialDepth();
-    directoryTagEntries = (organizer.getSnapshot()?.files || []).filter(record => {
-      if (!pathInDirectory(record.path,roots,depth)) return false;
-      return !filter || record.path.split(/[\\/]/).at(-1).toLowerCase().includes(filter);
-    }).map(record => ({...record,name:record.path.split(/[\\/]/).at(-1)}));
+    directoryTagEntries = [...scopedTagEntries(roots).values()]
+      .map(record => ({...record,name:record.path.split(/[\\/]/).at(-1)}))
+      .filter(record => !filter || record.name.toLowerCase().includes(filter));
     if (panel('tag').matches(':popover-open')) renderFacet(facets.tag);
   }
   async function updatePathFilter() {
@@ -374,20 +529,21 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     if (!visible || !directory) return;
     const options = {recentOnly,filesOnly:checked('files-only'),kind,
       includeFormats:[...facets.format.include].sort(),excludeFormats:[...facets.format.exclude].sort()};
+    const showMatching = paths => {
+      options.searchQuery = pendingPresetSearch;
+      pendingPresetSearch = undefined;
+      return explorer.setMaterialSelectionFilter(paths,options);
+    };
     const tagged = checked('tagged');
     const taggedFilter = hasTagFilter();
     if (!taggedFilter && !minimumRating) {
-      await explorer.setMaterialSelectionFilter(undefined,options);
+      await showMatching(undefined);
       return;
     }
     const roots = await aliases();
     if (request !== generation) return;
-    const records = taggedFilter ? organizer.getSnapshot()?.files || [] : [];
     const depth = materialDepth();
-    const known = new Map(records.flatMap(record => {
-      const path = pathInDirectory(record.path,roots,depth);
-      return path ? [[fileMaterialPathKey(path),{path,tags:(record.tags || []).map(tagKey)}]] : [];
-    }));
+    const known = taggedFilter ? scopedTagEntries(roots) : new Map();
     const rated = new Map(minimumRating ? ratings.entries().filter(entry => entry.rating >= minimumRating)
       .flatMap(entry => {
         const path = pathInDirectory(entry.path,roots,depth);
@@ -397,13 +553,13 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const requiresTagged = tagged || facets.tag.include.size;
     const candidates = minimumRating ? rated : new Map([...known].map(([key,entry]) => [key,entry.path]));
     const matched = [...candidates].filter(([key]) => {
-      const tags = known.get(key)?.tags || [];
+      const tags = known.get(key)?.tags.map(tagKey) || [];
       return (!requiresTagged || tags.length > 0) && matchesFacet(facets.tag,tags);
     }).map(([,path]) => path);
     if (!minimumRating && !requiresTagged) {
-      options.excludePaths = [...known.values()].filter(entry => !matchesFacet(facets.tag,entry.tags)).map(entry => entry.path);
-      await explorer.setMaterialSelectionFilter(undefined,options);
-    } else await explorer.setMaterialSelectionFilter(matched,options);
+      options.excludePaths = [...known.values()].filter(entry => !matchesFacet(facets.tag,entry.tags.map(tagKey))).map(entry => entry.path);
+      await showMatching(undefined);
+    } else await showMatching(matched);
   }
   const refreshFilter = () => { void updatePathFilter().catch(notify); };
   function renderMetadata() {
@@ -412,8 +568,8 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       const known = favoriteCount ?? snapshot?.files?.filter(record => record.favorite).length;
       favoriteBadge.textContent = known == null ? '' : String(known);
     }
-    if (!favorites.isVisible() && panel('tag').matches(':popover-open')) void refreshTagChoices();
-    if (!favorites.isVisible() && hasTagFilter()) refreshFilter();
+    if (panel('tag').matches(':popover-open')) void refreshTagChoices();
+    if (hasTagFilter()) refreshFilter();
   }
   function renderRating() {
     const path = selectedFile();
@@ -431,6 +587,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const next = explorer.getCurrentDirectory();
     if (directory !== next) {
       directory = next;
+      pendingPresetSearch = undefined;
       directoryAddress = null;
       directoryTagEntries = [];
       updateAvailable();
@@ -440,7 +597,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     } else renderMaterialScope();
     renderRating();
     if (!panel('search').matches(':popover-open')) {
-      search.value = favorites.isVisible() ? favoritesSearch : searchInput.value;
+      search.value = favorites.isVisible() ? favoritesSearch : pendingPresetSearch ?? searchInput.value;
       markFilters();
     }
   }
@@ -449,8 +606,10 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       sort = favoriteSort;
       return;
     }
-    const {sortBy,descending} = explorer.getMaterialSort();
-    sort = (sortBy === 'date' ? 'modified' : sortBy) + ':' + (descending ? 'desc' : 'asc');
+    sort = sortKey(explorer.getMaterialSort());
+  }
+  function sortKey({sortBy,descending}) {
+    return (sortBy === 'date' ? 'modified' : sortBy) + ':' + (descending ? 'desc' : 'asc');
   }
   function applySort() {
     const [field,direction] = sort.split(':');
@@ -462,6 +621,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     void explorer.applyMaterialSort({sortBy:field === 'modified' ? 'date' : field,descending:direction === 'desc'});
   }
   function setSearch() {
+    pendingPresetSearch = undefined;
     if (favorites.isVisible()) {
       favoritesSearch = search.value;
       favorites.setSearch(search.value);
@@ -493,6 +653,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   }
   function setFavorites(next) {
     if (favoritesSelected === next) return;
+    pendingPresetSearch = undefined;
     favoritesSelected = next;
     if (next) {
       setRecent(false);
@@ -514,12 +675,43 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       if (event.newState === 'open') panel(name).querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
     });
   }
+  panel('more-filters').addEventListener('beforetoggle',event => {
+    if (event.newState === 'closed') revealPresetForm(false);
+    else if (canUsePresets()) {
+      presets = readPresets();
+      renderPresets();
+    }
+  });
+  presetEdit.addEventListener('click',() => revealPresetForm(true));
+  query('[data-material-preset-cancel]').addEventListener('click',() => {
+    revealPresetForm(false);
+    (presetEdit.disabled ? quick[0] : presetEdit).focus({preventScroll:true});
+  });
+  presetName.addEventListener('input',() => presetName.setCustomValidity(''));
+  presetForm.addEventListener('submit',event => {
+    event.preventDefault();
+    if (!canUsePresets()) return;
+    const name = presetName.value.trim();
+    const duplicate = presets.some(preset => presetNameKey(preset.name) === presetNameKey(name));
+    if (!name || duplicate) {
+      presetName.setCustomValidity(duplicate ? '已存在同名筛选' : '请输入筛选名称');
+      presetName.reportValidity();
+      return;
+    }
+    const filter = currentPresetFilter();
+    if (!filter || !writePresets([...presets,{name,filter}])) return;
+    revealPresetForm(false);
+    renderPresets();
+    presetList.lastElementChild.firstElementChild.focus({preventScroll:true});
+  });
+  panel('tag').addEventListener('toggle',event => {
+    if (event.newState === 'open') void refreshTagChoices();
+  });
   for (const facet of Object.values(facets)) {
     panel(facet.name).addEventListener('beforetoggle',event => {
       if (event.newState !== 'open') return;
       facet.search.value = '';
       renderFacet(facet);
-      if (facet.name === 'tag') void refreshTagChoices();
     });
     facet.search.addEventListener('input',() => renderFacet(facet));
     for (const eventName of ['click','contextmenu','keydown']) {
@@ -552,9 +744,17 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     renderMaterialScope();
   });
   subfolderScope.addEventListener('change',() => {
-    const include = subfolderScope.value !== 'current';
-    if (explorer.setMaterialScope(include,subfolderScope.value)) refreshFilter();
-    renderMaterialScope();
+    void changeSubfolderScope(subfolderScope.value).catch(notify);
+  });
+  trySubfolderScope.addEventListener('click',() => {
+    const currentDirectory = directory;
+    const returnFocus = doc.activeElement === trySubfolderScope;
+    void changeSubfolderScope('1').catch(notify).finally(() => {
+      if (returnFocus && directory === currentDirectory &&
+          (doc.activeElement === trySubfolderScope || doc.activeElement === doc.body)) {
+        subfolderScope.focus({preventScroll:true});
+      }
+    });
   });
   for (const button of quick) button.addEventListener('click',() => {
     pressed(button,button.getAttribute('aria-pressed') !== 'true');
@@ -590,6 +790,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     } catch (failure) { notify(failure); }
   });
   function resetFilters() {
+    pendingPresetSearch = undefined;
     kind = search.value = '';
     minimumRating = 0;
     for (const facet of Object.values(facets)) {
@@ -638,6 +839,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
       renderMaterialScope();
       if (!value) {
         generation++;
+        pendingPresetSearch = undefined;
         for (const popup of root.querySelectorAll('[popover]:popover-open')) popup.hidePopover();
         return;
       }
