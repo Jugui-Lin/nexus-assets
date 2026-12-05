@@ -3,12 +3,15 @@ const idlePeriod = 5 * minute;
 const checkPeriod = 60 * minute;
 const retryPeriod = 5 * minute;
 
-export function initNexusUpdater({api, enabled, panel, indicators, canRestart, rememberReleaseNotes}) {
+export function initNexusUpdater({api, enabled, panel, indicators, canRestart, rememberReleaseNotes, ProgressChannel}) {
   if (!enabled) return {opened() {},checkNow() {}};
   panel.hidden = false;
   const button = panel.querySelector('button');
   const installNow = panel.querySelector('#nexus-install-now');
   const status = panel.querySelector('[role="status"]');
+  const progressRow = panel.querySelector('.about-update-progress');
+  const progressBar = progressRow.querySelector('progress');
+  const progressText = progressRow.querySelector('span');
   const indicatorTitles = indicators.map(indicator => indicator.title);
   let update;
   let preparedVersion;
@@ -57,15 +60,15 @@ export function initNexusUpdater({api, enabled, panel, indicators, canRestart, r
     if (busy || restarting) return;
     busy = button.disabled = installNow.disabled = true;
     try {
-      await action();
+      return await action();
     } finally {
       busy = false;
       button.disabled = installNow.disabled = restarting;
     }
   }
 
-  function check(visibleFeedback = false) {
-    return run(async () => {
+  async function check(visibleFeedback = false) {
+    const version = await run(async () => {
       if (visibleFeedback) status.textContent = '正在检查 GitHub 更新…';
       try {
         const previousVersion = availableVersion();
@@ -77,6 +80,7 @@ export function initNexusUpdater({api, enabled, panel, indicators, canRestart, r
         }
         nextCheck = performance.now() + checkPeriod;
         render();
+        return availableVersion();
       } catch (failure) {
         nextCheck = performance.now() + retryPeriod;
         if (visibleFeedback || !update) status.textContent = String(failure?.message || failure).slice(0,160);
@@ -84,6 +88,9 @@ export function initNexusUpdater({api, enabled, panel, indicators, canRestart, r
         lastCheck = performance.now();
       }
     });
+    if (version && update.automatic && version !== preparedVersion && performance.now() >= retryAt) {
+      return prepare(version);
+    }
   }
 
   function retry(failure) {
@@ -92,11 +99,43 @@ export function initNexusUpdater({api, enabled, panel, indicators, canRestart, r
     render(String(failure?.message || failure).slice(0, 120) + ' · 稍后重试');
   }
 
+  async function download(command, version) {
+    const downloading = `正在下载更新 ${version}…`;
+    const megabytes = bytes => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    progressBar.removeAttribute('value');
+    progressText.textContent = '';
+    progressRow.hidden = false;
+    render(`正在准备下载 ${version}…`);
+    let active = true;
+    try {
+      const progress = new ProgressChannel(({phase, received, total}) => {
+        if (!active) return;
+        if (phase === 'verifying') {
+          status.textContent = `正在验证更新 ${version}…`;
+          progressBar.value = 100;
+          progressText.textContent = '100%';
+        } else if (phase === 'downloading') {
+          if (status.textContent !== downloading) status.textContent = downloading;
+          if (total > 0) {
+            const percent = Math.min(100, Math.floor(100 * received / total));
+            progressBar.value = percent;
+            progressText.textContent = `${percent}% · ${megabytes(received)} / ${megabytes(total)}`;
+          } else {
+            progressText.textContent = `已下载 ${megabytes(received)}`;
+          }
+        }
+      });
+      await api(command, {version, progress});
+    } finally {
+      active = false;
+      progressRow.hidden = true;
+    }
+  }
+
   function prepare(version) {
     return run(async () => {
-      render(`正在后台下载并验证 ${version}…`);
       try {
-        await api('prepare_nexus_update', {version});
+        await download('prepare_nexus_update', version);
         preparedVersion = version;
         render();
       } catch (failure) {
@@ -107,13 +146,13 @@ export function initNexusUpdater({api, enabled, panel, indicators, canRestart, r
 
   function install(version, automatic, now = false) {
     return run(async () => {
-      render(`正在安装 ${version}，安装后将重新打开 Nexus…`);
       try {
         if (automatic) {
+          render(`正在安装 ${version}，安装后将重新打开 Nexus…`);
           const args = now ? {version, installNow:true} : {version};
           restarting = await api('apply_prepared_nexus_update', args);
         } else {
-          await api('install_nexus_update', {version});
+          await download('install_nexus_update', version);
           restarting = true;
         }
         if (restarting) render('已启动安装，请等待 Nexus 重新打开…');

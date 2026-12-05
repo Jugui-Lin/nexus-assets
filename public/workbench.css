@@ -290,6 +290,10 @@
 .about-updates[hidden] { display: none; }
 .about-update-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .about-update-actions .button[hidden] { display: none; }
+.about-update-progress { display: flex; flex: 1 0 100%; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.about-update-progress[hidden] { display: none; }
+.about-update-progress progress { flex: 1; min-inline-size: 0; block-size: 8px; accent-color: var(--accent); }
+.about-update-progress span { white-space: nowrap; }
 .about-release-notes { margin-top: 12px; }
 .about-release-notes[hidden] { display: none; }
 .nexus-release-version { margin: 9px 0 14px; color: var(--muted); font-variant-numeric: tabular-nums; }

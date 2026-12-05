@@ -1,5 +1,6 @@
 use serde::Serialize;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::ipc::Channel;
 use tauri::Manager;
 use tauri_plugin_updater::{Config, Update, Updater, UpdaterExt};
 use tokio::sync::Mutex;
@@ -32,6 +33,13 @@ pub(crate) struct NexusUpdateStatus {
     version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub(crate) enum NexusUpdateProgress {
+    Downloading { received: u64, total: Option<u64> },
+    Verifying,
 }
 
 fn github_release_feed(url: &Url) -> bool {
@@ -142,6 +150,33 @@ async fn expected_update(app: &tauri::AppHandle, version: &str) -> Result<Update
     Ok(update)
 }
 
+async fn download_update(
+    update: &Update,
+    progress: Channel<NexusUpdateProgress>,
+) -> Result<Vec<u8>, String> {
+    let mut received = 0;
+    let mut last_report = None;
+    update
+        .download(
+            |chunk, total| {
+                received += chunk as u64;
+                let now = Instant::now();
+                if last_report
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(100))
+                    || total.is_some_and(|total| received >= total)
+                {
+                    let _ = progress.send(NexusUpdateProgress::Downloading { received, total });
+                    last_report = Some(now);
+                }
+            },
+            || {
+                let _ = progress.send(NexusUpdateProgress::Verifying);
+            },
+        )
+        .await
+        .map_err(|error| format!("下载或验证更新失败（{error}）"))
+}
+
 #[tauri::command]
 pub(crate) async fn check_nexus_update(app: tauri::AppHandle) -> Result<NexusUpdateStatus, String> {
     let configured = app.try_state::<UpdateInstall>().is_some();
@@ -164,6 +199,7 @@ pub(crate) async fn check_nexus_update(app: tauri::AppHandle) -> Result<NexusUpd
 pub(crate) async fn prepare_nexus_update(
     app: tauri::AppHandle,
     version: String,
+    progress: Channel<NexusUpdateProgress>,
 ) -> Result<(), String> {
     let installation = app
         .try_state::<UpdateInstall>()
@@ -179,10 +215,7 @@ pub(crate) async fn prepare_nexus_update(
         return Ok(());
     }
     let release = expected_update(&app, &version).await?;
-    let installer = release
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|error| format!("下载或验证更新失败（{error}）"))?;
+    let installer = download_update(&release, progress).await?;
     let staged = PreparedUpdate { release, installer };
     #[cfg(windows)]
     let staged = {
@@ -318,6 +351,7 @@ pub(crate) async fn apply_prepared_nexus_update(
 pub(crate) async fn install_nexus_update(
     app: tauri::AppHandle,
     version: String,
+    progress: Channel<NexusUpdateProgress>,
 ) -> Result<(), String> {
     use crate::workspace_windows::has_multiple_workspace_windows;
 
@@ -331,10 +365,7 @@ pub(crate) async fn install_nexus_update(
     let _installing = installation.0.try_lock().map_err(|_| "正在安装更新")?;
     let update = expected_update(&app, &version).await?;
 
-    let installer = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|error| format!("下载或验证更新失败（{error}）"))?;
+    let installer = download_update(&update, progress).await?;
     if has_multiple_workspace_windows(&app) {
         return Err(OPEN_WINDOWS.into());
     }

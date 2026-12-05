@@ -788,6 +788,8 @@ export function initLocalExplorer({
   let marqueeFrame = 0;
   let suppressMarqueeClick = false;
   let transferRevision = 0;
+  // Keep the new listing when a saved snapshot predates a refresh or transfer.
+  const liveDirectories = new Map();
   let materialFolderView = false;
   const materialFolderPreferences = readMaterialFolderPreferences(storage);
   const materialDefaults = {...defaultMaterialDisplay,sortBy:'name',descending:false,groupBy:'none',includeSubfolders:false,depth:null};
@@ -1185,8 +1187,6 @@ export function initLocalExplorer({
     setDisabled('history',blocked || !contextMenu || (history.length < 2 && !physical));
     setDisabled('up',blocked || !snapshot?.directory);
     setDisabled('refresh',blocked || !snapshot);
-    const refreshButton = buttons.get('refresh');
-    if (refreshButton) refreshButton.title = canIncludeSubfolders(physical) ? '从缓存刷新（F5）' : '刷新（F5）';
     setDisabled('drives',blocked || snapshot?.directory === null);
     setDisabled('open',blocked || multiple || !selected || (!selected.isDirectory && !open));
     setDisabled('copy',blocked || !(tab.selection.size || physical));
@@ -2255,6 +2255,7 @@ export function initLocalExplorer({
             ...(current.materialSubfolderDepth != null && {materialSubfolderDepth:current.materialSubfolderDepth})}),
           ...(current.materialFromSharedCache && {materialFromSharedCache:true}),
           ...(current.materialFromTeamIndex && {materialFromTeamIndex:true}),
+          ...(current.liveListing && {liveListing:true}),
           ...(prefs.showHidden && {showHidden:true})});
         if (!Array.isArray(listing?.entries)) throw Error('无法选择此目录的项目。');
         entries = listing.entries;
@@ -2744,6 +2745,7 @@ export function initLocalExplorer({
       let result;
       let appliedOrder;
       let materialPosition;
+      let liveListing = false;
       if (!destination || destination === networkLocation) result = await browseDrives(destination,query,force,isCurrent);
       else {
         const listDirectory = ({sortBy,descending,groupBy},directory = destination,continuation) => {
@@ -2754,10 +2756,14 @@ export function initLocalExplorer({
           if (!continuation) materialPosition = materialFacets ? position : null;
           const selected = continuation ? null : materialPosition ? materialPosition.selected?.path : rememberedPath;
           const pageOffset = continuation?.nextOffset ?? offset ?? ((materialPosition || !rememberedPath) ? position?.offset : undefined);
-          const cacheOnly = materialCacheOnly || continuation && Boolean(continuation.materialFromSharedCache ||
-            continuation.materialFromDisk || continuation.materialFromTeamIndex);
+          liveListing = directoryAffected(directory,materialSubfolders,depth,liveDirectories.values());
+          const cacheOnly = !liveListing && (materialCacheOnly || continuation && Boolean(continuation.materialFromSharedCache ||
+            continuation.materialFromDisk || continuation.materialFromTeamIndex));
+          const refreshListing = force || liveListing && (!item.snapshot?.liveListing ||
+            pathKey(directory) !== pathKey(item.snapshot.directory) || !sameSubfolderScope(item.snapshot,materialSubfolders,depth));
           return browse({address:destination,...(pageOffset != null && {offset:pageOffset}),
-            ...(cacheOnly ? {materialCacheOnly:true} : force && !continuation ? {refresh:true} : {}),
+            ...(cacheOnly ? {materialCacheOnly:true} : refreshListing && !continuation ? {refresh:true} : {}),
+            ...(liveListing && {liveListing:true}),
             ...(order && {order}),...(query && {query}),...(prefs.showHidden && {showHidden:true}),
             ...(projectFilter && {projectFilter}),...(selected && {rememberedPath:selected}),
             ...(formats && {formats}),
@@ -2887,7 +2893,7 @@ export function initLocalExplorer({
       }
       const resultRule = projectFilters && projectFilters.resolve(result.directory);
       item.projectFilterBypass = resultRule?.id === projectFilterBypass ? projectFilterBypass : null;
-      item.snapshot = {...page,projectFilter,formats,materialFilter,materialFacets,materialSubfolders,materialSubfolderDepth:depth,
+      item.snapshot = {...page,projectFilter,formats,materialFilter,materialFacets,materialSubfolders,materialSubfolderDepth:depth,liveListing,
         dateGroups,listingOrderKey:appliedOrder,provisionalOrder:Boolean(appliedOrder && !places)};
       committed = true;
       item.query = query;
@@ -3461,21 +3467,17 @@ export function initLocalExplorer({
     return true;
   }
 
-  function refresh({afterFileChange = false} = {}) {
+  function refresh() {
     if (!isActive()) return false;
-    if (!afterFileChange && (tab.snapshot?.materialFromSharedCache || canIncludeSubfolders(tab.snapshot?.directory)) &&
-        !catalogOnly()) {
-      if (!tab.fileAction && !tab.request)
-        void navigate(tabPath(tab),{index:tab.index,offset:tab.snapshot.offset,materialCacheOnly:true,revealTree:false});
-      return true;
-    }
     catalogSearch.refresh();
     if (catalogOnly()) return true;
     if (tab.snapshot && !tab.fileAction && !tab.request) {
+      const {directory,materialFacets,materialFromSharedCache,offset} = tab.snapshot;
+      if (directory && (materialFacets || materialFromSharedCache)) rememberLiveDirectory(directory);
       showThumbnails([],0,true);
       showEntryDetails([],[],true);
-      if (treeListings.delete(treePathKey(tab.snapshot.directory))) scheduleSystemTree();
-      void navigate(tabPath(tab),{index:tab.index,offset:tab.snapshot.offset,force:true});
+      if (treeListings.delete(treePathKey(directory))) scheduleSystemTree();
+      void navigate(tabPath(tab),{index:tab.index,offset,force:true});
     }
     return true;
   }
@@ -3492,24 +3494,55 @@ export function initLocalExplorer({
       return;
     }
     const revision = item.stalePaths.get(pathKey(item.snapshot?.directory));
-    if (item === tab && revision > checkedRevision) refresh({afterFileChange:true});
+    if (item === tab && revision > checkedRevision) refresh();
     else reconcilePlaceListing(item);
   }
 
-  function refreshAfterTransfer({paths = [],directoryPath,effect,failure}) {
-    const affected = new Set([pathKey(directoryPath)]);
-    if (effect === 'move') {
-      for (const path of paths) affected.add(pathKey(pathLocations(path).at(-2)?.path));
+  function directoryAffected(directory,includeSubfolders,depth,affected) {
+    const directoryKey = materialPreferenceKey(directory);
+    if (!directoryKey) return false;
+    const separator = /^(?:[a-z]:|[\\/]{2})/i.test(directoryKey) ? '\\' : '/';
+    const prefix = directoryKey.endsWith(separator) ? directoryKey : directoryKey + separator;
+    for (const {path,includeAncestors} of affected) {
+      const key = materialPreferenceKey(path);
+      if (key === directoryKey) return true;
+      if (includeAncestors && includeSubfolders && key.startsWith(prefix) &&
+          key.slice(prefix.length).split(separator).length <= (depth ?? Infinity)) return true;
     }
-    affected.delete('');
+    return false;
+  }
+
+  function rememberLiveDirectory(path,includeAncestors = false) {
+    const key = treePathKey(path);
+    const existing = liveDirectories.get(key);
+    liveDirectories.delete(key);
+    liveDirectories.set(key,{path,includeAncestors:includeAncestors || existing?.includeAncestors});
+    if (liveDirectories.size > historyLimit) liveDirectories.delete(liveDirectories.keys().next().value);
+    return key;
+  }
+
+  function refreshAfterTransfer({paths = [],directoryPath,effect,failure}) {
+    const affected = new Set(directoryPath ? [directoryPath] : []);
+    if (effect === 'move') {
+      for (const path of paths) {
+        const parent = pathLocations(path).at(-2)?.path;
+        if (parent) affected.add(parent);
+      }
+    }
+    if (!affected.size) return;
+    const changes = [...affected].map(path => ({path,includeAncestors:true}));
     let treeChanged = false;
-    for (const path of affected) treeChanged = treeListings.delete(treePathKey(path)) || treeChanged;
+    for (const path of affected) {
+      const key = rememberLiveDirectory(path,true);
+      treeChanged = treeListings.delete(key) || treeChanged;
+    }
     if (treeChanged) scheduleSystemTree();
     const revision = ++transferRevision;
     for (const item of tabs) {
-      for (const path of [item.snapshot?.directory,item.request?.destination]) {
+      for (const listing of [item.snapshot,item.request]) {
+        const path = listing?.directory ?? listing?.destination;
+        if (!directoryAffected(path,listing?.materialSubfolders,listing?.materialSubfolderDepth,changes)) continue;
         const key = pathKey(path);
-        if (!affected.has(key)) continue;
         item.stalePaths.delete(key);
         item.stalePaths.set(key,revision);
         if (item.stalePaths.size > historyLimit) item.stalePaths.delete(item.stalePaths.keys().next().value);
@@ -3518,7 +3551,7 @@ export function initLocalExplorer({
     const item = tab;
     const directory = item.snapshot?.directory;
     if (failure?.item === item && failure.snapshot === item.snapshot &&
-        affected.has(pathKey(directory)) && isActive() && !item.request && !item.fileAction) {
+        item.stalePaths.get(pathKey(directory)) === revision && isActive() && !item.request && !item.fileAction) {
       // A partial Shell transfer still needs a reload. Keep its error visible afterward.
       void navigate(directory,{index:item.index,offset:item.snapshot.offset,force:true}).then(refreshed => {
         if (refreshed && item === tab && getCurrentDirectory() === directory) report(item,failure.message,true);
@@ -3556,7 +3589,7 @@ export function initLocalExplorer({
       }
     }
     if (changed === 'remove') unselectEditedPaths(item,[path]);
-    if (changed && item === tab) refresh({afterFileChange:true});
+    if (changed && item === tab) refresh();
     return true;
   }
 
@@ -4354,7 +4387,7 @@ export function initLocalExplorer({
   }
 
   function refreshAfterSystemMenu(directoryPath,paths) {
-    if (isDriveView(tab.snapshot)) refresh({afterFileChange:true});
+    if (isDriveView(tab.snapshot)) refresh();
     else refreshAfterTransfer({directoryPath,paths,effect:'move'});
   }
 

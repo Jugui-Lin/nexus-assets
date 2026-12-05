@@ -652,6 +652,7 @@ pub(crate) async fn list_local_files(
     material_cache_folder: Option<String>,
     material_prefer_live: Option<bool>,
     material_cache_only: Option<bool>,
+    live_listing: Option<bool>,
     material_index_scope: Option<MaterialIndexScope>,
     team_id: Option<String>,
     remembered_path: Option<String>,
@@ -737,18 +738,23 @@ pub(crate) async fn list_local_files(
         .await;
     }
     let allow_team_index = cache_only || (material_subfolders && !material_prefer_live);
-    let lookup = lookup_folder_listing(
-        &app,
-        &address,
-        material_cache_folder,
-        scope,
-        refresh,
-        cache_only,
-        cache_only || material_subfolders || (cfg!(windows) && offset.is_some()),
-        locate_paths.as_deref().unwrap_or_default(),
-        allow_team_index,
-    )
-    .await;
+    // Forced refreshes also update an explicitly configured local index.
+    let lookup = if live_listing.unwrap_or_default() && !cache_only && !refresh {
+        FolderListing::Live(None)
+    } else {
+        lookup_folder_listing(
+            &app,
+            &address,
+            material_cache_folder,
+            scope,
+            refresh,
+            cache_only,
+            cache_only || material_subfolders || (cfg!(windows) && offset.is_some()),
+            locate_paths.as_deref().unwrap_or_default(),
+            allow_team_index,
+        )
+        .await
+    };
     let cache_write = match lookup {
         FolderListing::Cached(snapshot, source) => {
             let Address::Path(path) = &address else {
@@ -1595,6 +1601,7 @@ pub(crate) async fn local_explorer_selection(
     material_cache_folder: Option<String>,
     material_from_team_index: Option<bool>,
     material_from_shared_cache: Option<bool>,
+    live_listing: Option<bool>,
     show_hidden: Option<bool>,
 ) -> Result<LocalFileSelection, String> {
     let address = parse_address(&address)?;
@@ -1612,7 +1619,9 @@ pub(crate) async fn local_explorer_selection(
         material_depth: MaterialDepth::from_ipc(material_subfolders, material_subfolder_depth)?,
     };
     let recursive = scope.material_depth.recursive();
-    let lookup = if material_from_shared_cache.unwrap_or(false) {
+    let lookup = if live_listing.unwrap_or_default() {
+        FolderListing::Live(None)
+    } else if material_from_shared_cache.unwrap_or(false) {
         let Address::Path(path) = &address else {
             return Err("团队文件夹路径无效".into());
         };

@@ -3718,6 +3718,7 @@ const releaseNotes = initNexusReleaseNotes({
 });
 const nexusUpdater = initNexusUpdater({
   api, enabled:native, panel:$('#nexus-updater'),
+  ProgressChannel:window.__TAURI__?.core.Channel,
   indicators:[topToolsTrigger,$('#about-button'),$('#sidebar-version')],
   rememberReleaseNotes:releaseNotes.remember,
   canRestart() {
