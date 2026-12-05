@@ -841,7 +841,12 @@ Function .onInstSuccess
   ${OrIf} ${Silent}
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
-      ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${If} $UpdateMode = 1
+        ; An updater relaunch resumes the saved workspace. Its old shell-open arguments are stale.
+        StrCpy $R0 ""
+      ${Else}
+        ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${EndIf}
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}

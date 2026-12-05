@@ -8,6 +8,7 @@ export function formatVideoRangePoint(time) {
 }
 
 export function initVideoRangeLoop(player,video) {
+  const dialog = player.closest('dialog');
   const timeline = player.querySelector('.quick-video-timeline');
   const toggle = timeline.querySelector('#quick-video-loop');
   const start = timeline.querySelector('[data-loop-start]');
@@ -117,12 +118,16 @@ export function initVideoRangeLoop(player,video) {
     pointer = null;
     onPlay();
   });
-  timeline.addEventListener('keydown',event => {
-    if (!range || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  dialog.addEventListener('keydown',event => {
+    if (!dialog.open || !range || player.classList.contains('hidden') || event.defaultPrevented ||
+        event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
     const control = controls.find(({shortcut}) => shortcut === event.key.toLowerCase());
     if (!control) return;
+    if (event.target.isContentEditable || event.target.closest('input:not([type="range"]), textarea, select') ||
+        dialog.querySelector('[popover]:popover-open')) return;
     event.preventDefault();
     setPoint(control.key,video.currentTime);
+    status.textContent = `${control.label}已设为 ${formatVideoRangePoint(range[control.key])}`;
   });
   toggle.addEventListener('click',() => {
     if (!range) return;

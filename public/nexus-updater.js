@@ -3,7 +3,7 @@ const idlePeriod = 5 * minute;
 const checkPeriod = 60 * minute;
 const retryPeriod = 5 * minute;
 
-export function initNexusUpdater({api, enabled, panel, indicators, canRestart, rememberReleaseNotes, ProgressChannel}) {
+export function initNexusUpdater({api, enabled, panel, indicators, canRestart, rememberReleaseNotes, ProgressChannel, saveWorkspace}) {
   if (!enabled) return {opened() {},checkNow() {}};
   panel.hidden = false;
   const button = panel.querySelector('button');
@@ -150,6 +150,7 @@ export function initNexusUpdater({api, enabled, panel, indicators, canRestart, r
         if (automatic) {
           render(`正在安装 ${version}，安装后将重新打开 Nexus…`);
           const args = now ? {version, installNow:true} : {version};
+          saveWorkspace?.();
           restarting = await api('apply_prepared_nexus_update', args);
         } else {
           await download('install_nexus_update', version);

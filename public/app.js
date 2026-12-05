@@ -3719,6 +3719,7 @@ const releaseNotes = initNexusReleaseNotes({
 const nexusUpdater = initNexusUpdater({
   api, enabled:native, panel:$('#nexus-updater'),
   ProgressChannel:window.__TAURI__?.core.Channel,
+  saveWorkspace:nativeDragOut ? localExplorer.persistTabSession : undefined,
   indicators:[topToolsTrigger,$('#about-button'),$('#sidebar-version')],
   rememberReleaseNotes:releaseNotes.remember,
   canRestart() {
@@ -9602,12 +9603,21 @@ if (nativeDragOut) appRoot.remove();
 if (detachedWindow) {
   await restoreDetachedWindow().catch(error);
 } else if (nativeDragOut) {
+  const upgradeSession = localExplorer.prepareUpgradeRestore(await clientVersion);
   await window.__TAURI__.event.listen('nexus-local-folder-request', openShellFolders).catch(error);
   folderLaunchesReady = true;
   await openShellFolders();
   if (!fileWorkspaceShown) {
-    await showFileWorkspace().catch(error);
-    if (filePreferences.get().startWorkspace === 'assets') showMaterialFolder();
+    if (upgradeSession) {
+      revealFileWorkspace();
+      if (upgradeSession.materialView ?? (filePreferences.get().startWorkspace === 'assets')) showMaterialFolder();
+      await localExplorer.show(upgradeSession).catch(error);
+    } else {
+      await showFileWorkspace().catch(error);
+      if (filePreferences.get().startWorkspace === 'assets') showMaterialFolder();
+    }
   }
+  window.addEventListener('blur',localExplorer.persistTabSession);
+  window.addEventListener('pagehide',localExplorer.persistTabSession);
 } else await showCatalogPreview().catch(error);
 void clientVersion.then(version => { if (version) releaseNotes.activate(version); });

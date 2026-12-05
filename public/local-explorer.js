@@ -750,7 +750,10 @@ export function initLocalExplorer({
   let prefs = {...defaultPreferences,...preferences};
   let startupPending = true;
   let startupRequest;
+  let sessionVersion;
+  let restoringUpgrade = false;
   let lastTabSession;
+  let sessionSaveTimer;
   let lastTabClick;
   let lastTabWheelTime = -Infinity;
   let tabDrag;
@@ -1326,17 +1329,22 @@ export function initLocalExplorer({
       (event.clientY - gesture.offsetY) + 'px,0)';
   }
 
+  function tabPresentation(item) {
+    const snapshot = item.snapshot;
+    const selectionPaths = snapshot?.entries.filter(entry => item.selection.has(pathKey(entry.path)))
+      .slice(0,sourceSelectionLimit).map(entry => entry.path) || [];
+    const {query,view,driveView,iconSize,driveIconSize,sortBy,descending,groupBy,downloadsOrder} = item;
+    return {path:tabPath(item),query,view,driveView,iconSize,driveIconSize,sortBy,descending,groupBy,downloadsOrder,
+      offset:snapshot?.offset ?? 0,scrollTop:item === tab && isActive() ? scroller.scrollTop : item.scrollTop,
+      selectedPath:item.selected?.path || null,selectionPaths};
+  }
+
   async function detachFileTab(item,point) {
     if (!tabs.includes(item) || item.request || item.fileAction || detachingTabs.has(item)) return;
     const snapshot = item.snapshot;
     const selectionRevision = item.selectionRevision;
-    const path = tabPath(item);
-    const selectionPaths = snapshot?.entries.filter(entry => item.selection.has(pathKey(entry.path)))
-      .map(entry => entry.path) || [];
-    const {query,view,driveView,iconSize,driveIconSize,sortBy,descending,groupBy,downloadsOrder} = item;
-    const payload = {path,query,view,driveView,iconSize,driveIconSize,sortBy,descending,groupBy,downloadsOrder,
-      offset:snapshot?.offset ?? 0,scrollTop:item === tab && isActive() ? scroller.scrollTop : item.scrollTop,
-      selectedPath:item.selected?.path || null,selectionPaths};
+    const payload = tabPresentation(item);
+    const {path} = payload;
     detachingTabs.add(item);
     try {
       if (await onDetachTab(payload,point) === true && tabs.includes(item) && !item.request && !item.fileAction &&
@@ -2201,6 +2209,7 @@ export function initLocalExplorer({
       (haveFiles && complete ? ' ｜ ' + sizeText(selectedBytes) : '') : '';
     if (selectionCount.textContent !== text) selectionCount.textContent = text;
     selectionCount.hidden = !text;
+    scheduleTabSessionSave();
     updateControls();
   }
 
@@ -2607,11 +2616,26 @@ export function initLocalExplorer({
     item.index = item.history.length - 1;
   }
 
+  function activeTabPresentation() {
+    const presentation = tabPresentation(tab);
+    const snapshot = tab.snapshot;
+    if (!snapshot || !presentation.scrollTop || !isActive() || catalogOnly()) return presentation;
+    const anchor = visibleRowAnchor(snapshot.entries,false,false);
+    if (!anchor) return presentation;
+    const index = snapshot.offset + anchor.index;
+    const page = snapshot.materialPages?.find(page => index < page.offset + page.length);
+    return {...presentation,anchor,offset:page?.offset ?? presentation.offset,
+      followingPage:page?.nextOffset != null && page.nextOffset < snapshot.offset + snapshot.entries.length};
+  }
+
   function persistTabSession() {
-    if (detachedWindow) return;
+    if (detachedWindow || restoringUpgrade) return;
     const open = tabs.filter(item => item.sessionPath !== undefined);
     if (!open.length && tabs.length) return;
-    const session = JSON.stringify({paths:open.map(item => item.sessionPath),active:Math.max(0,open.indexOf(tab)),
+    const active = open.indexOf(tab);
+    const session = JSON.stringify({paths:open.map(item => item.sessionPath),active:Math.max(0,active),
+      ...(sessionVersion && {version:sessionVersion,materialView:materialFolderView,
+        ...(active >= 0 && tab.snapshot && {activeTab:activeTabPresentation()})}),
       ...(open.some(item => item.pinned) && {pinned:open.map(item => item.pinned)})});
     if (session === lastTabSession) return;
     try {
@@ -2620,15 +2644,34 @@ export function initLocalExplorer({
     } catch {}
   }
 
+  function scheduleTabSessionSave() {
+    if (!sessionVersion || detachedWindow || !tab.snapshot) return;
+    clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = setTimeout(persistTabSession,200);
+  }
+
+  function readTabSession() {
+    try { return JSON.parse(storage.getItem(tabSessionKey)); } catch { return null; }
+  }
+
+  function prepareUpgradeRestore(version) {
+    if (!version || detachedWindow) return;
+    sessionVersion = version;
+    const saved = readTabSession();
+    // Older versions stored paths without a client version or view position.
+    if (saved?.version !== version && initialTabs(saved?.paths,saved?.active).paths.length) {
+      restoringUpgrade = true;
+      return saved;
+    }
+  }
+
   function startupTabs() {
     if (detachedWindow) return {paths:[],active:0};
     if (prefs.startMode === 'paths') return initialTabs((Array.isArray(prefs.startupPaths) ? prefs.startupPaths : [])
       .filter(path => typeof path === 'string' && path.trim()),0);
     if (prefs.startMode === 'restore') {
-      try {
-        const saved = JSON.parse(storage.getItem(tabSessionKey));
-        return initialTabs(saved?.paths,saved?.active,Array.isArray(saved?.pinned) ? saved.pinned : undefined);
-      } catch {}
+      const saved = readTabSession();
+      return initialTabs(saved?.paths,saved?.active,saved?.pinned);
     }
     return {paths:[],active:0};
   }
@@ -2793,8 +2836,9 @@ export function initLocalExplorer({
           rememberedPath = actualRemembered || rememberedPath;
           result = await listDirectory(actualOrder,result?.directory);
         }
-        if (isCurrent() && materialPosition?.followingPage && result?.offset === materialPosition.offset &&
-            result.nextOffset != null) {
+        const restoreFollowingPage = restored?.followingPage && result?.offset === offset ||
+          materialPosition?.followingPage && result?.offset === materialPosition.offset;
+        if (isCurrent() && restoreFollowingPage && result?.nextOffset != null) {
           // A viewport near the end of a loaded page may need the following page in order to scroll back to its anchor.
           try {
             const next = await listDirectory(actualOrder,result.directory,result);
@@ -2907,16 +2951,15 @@ export function initLocalExplorer({
       remember(item,result.directory || '',index);
       item.initialPath = undefined;
       item.sessionPath = result.directory || '';
-      persistTabSession();
       report(item);
       if (item === tab) {
         render(previous,{revealTree});
-        if (restored) scroller.scrollTop = item.scrollTop;
-        else if (position && scroller.getClientRects().length) {
-          if (position.anchor && restoreRowAnchor(position.anchor,result.entries,true)) {
+        const restoredPosition = restored || position;
+        if (restoredPosition && scroller.getClientRects().length) {
+          if (restoredPosition.anchor && restoreRowAnchor(restoredPosition.anchor,result.entries,true)) {
             if (table.hasAttribute('data-material-masonry'))
-              masonryScrollAnchor = {snapshot:item.snapshot,anchor:position.anchor,scrollTop:scroller.scrollTop,relativeToViewport:true};
-          } else scroller.scrollTop = position.scrollTop;
+              masonryScrollAnchor = {snapshot:item.snapshot,anchor:restoredPosition.anchor,scrollTop:scroller.scrollTop,relativeToViewport:true};
+          } else scroller.scrollTop = restoredPosition.scrollTop;
           item.scrollTop = scroller.scrollTop;
         }
         if (focusList && isActive() && scroller.getClientRects().length) {
@@ -2925,6 +2968,8 @@ export function initLocalExplorer({
           (primary || entryHost().querySelector('button[tabindex="0"]') || scroller).focus({preventScroll:true});
         }
       }
+      restoringUpgrade = false;
+      persistTabSession();
       return true;
     } catch (failure) {
       if (isCurrent()) {
@@ -2979,8 +3024,8 @@ export function initLocalExplorer({
     tab.scrollTop = scroller.scrollTop;
     if (!navigation && isActive()) onFolderNavigation?.(tabLocation(item));
     tab = item;
-    persistTabSession();
     render(null,navigation);
+    persistTabSession();
     beginFrequentVisit();
     if (focusTab) tabsHost.querySelector('[aria-current="page"]')?.focus({preventScroll:true});
     if (navigation && isActive()) return navigate(address,navigation);
@@ -3143,11 +3188,12 @@ export function initLocalExplorer({
     return true;
   }
 
-  function seedStartupTabs() {
+  function seedStartupTabs(upgradeSession) {
     if (!startupPending || tab.snapshot || tab.request) return null;
-    const session = startupTabs();
+    const session = upgradeSession
+      ? initialTabs(upgradeSession.paths,upgradeSession.active,upgradeSession.pinned) : startupTabs();
     if (!session.paths.length) return null;
-    const restored = prefs.startMode === 'restore';
+    const restored = upgradeSession || prefs.startMode === 'restore';
     tabs.splice(0,tabs.length,...session.paths.map((path,index) => {
       const item = createTab();
       item.initialPath = path;
@@ -3160,13 +3206,15 @@ export function initLocalExplorer({
     return tab;
   }
 
-  function show() {
+  function show(upgradeSession) {
     if (startupRequest) return startupRequest;
     const localPlaces = loadPlaces();
-    const initial = seedStartupTabs();
+    const initial = seedStartupTabs(upgradeSession);
     if (initial) {
       const path = tabPath(initial);
-      return navigate(path).then(opened => {
+      const saved = upgradeSession?.activeTab;
+      const presentation = saved && startupPath(saved.path) === path ? restoreTabPresentation(initial,saved) : undefined;
+      return navigate(path,presentation).then(opened => {
         if (opened || !path || tab !== initial || !tabs.includes(initial) || initial.request || initial.snapshot) return opened;
         initial.initialPath = initial.sessionPath = undefined;
         return navigate('');
@@ -3398,23 +3446,29 @@ export function initLocalExplorer({
     return true;
   }
 
-  function restoreDetachedTab(payload) {
-    const path = startupPath(payload?.path);
-    if (path === null || !isActive()) return false;
-    void loadPlaces();
-    const {view,driveView,iconSize,driveIconSize,downloadsOrder,offset,scrollTop,query,selectedPath,selectionPaths} = payload;
-    Object.assign(tab,detachedTabOrder(payload),{
+  function restoreTabPresentation(item,payload) {
+    const {view,driveView,iconSize,driveIconSize,downloadsOrder,offset,scrollTop,query,selectedPath,selectionPaths,anchor,followingPage} = payload;
+    Object.assign(item,detachedTabOrder(payload),{
       view:listViews.includes(view) ? view : 'details',driveView:listViews.includes(driveView) ? driveView : 'grid',
       iconSize:iconSizes.includes(iconSize) ? iconSize : 'medium',driveIconSize:iconSizes.includes(driveIconSize) ? driveIconSize : 'medium',
       downloadsOrder:downloadsOrder && typeof downloadsOrder === 'object' ? detachedTabOrder(downloadsOrder) : undefined,
     });
-    return navigate(path,{force:true,
+    return {
       offset:Number.isSafeInteger(offset) && offset >= 0 ? offset : undefined,
       query:typeof query === 'string' ? query : '',
       restored:{scrollTop:Number.isFinite(scrollTop) && scrollTop >= 0 ? scrollTop : 0,
         selectedPath:typeof selectedPath === 'string' ? selectedPath : null,
-        selectionPaths:Array.isArray(selectionPaths) ? selectionPaths.slice(0,250).filter(p => typeof p === 'string') : []},
-    });
+        selectionPaths:Array.isArray(selectionPaths) ? selectionPaths.slice(0,sourceSelectionLimit).filter(p => typeof p === 'string') : [],
+        anchor:typeof anchor?.key === 'string' && Number.isFinite(anchor.offset) && Number.isFinite(anchor.height) ? anchor : null,
+        followingPage:followingPage === true},
+    };
+  }
+
+  function restoreDetachedTab(payload) {
+    const path = startupPath(payload?.path);
+    if (path === null || !isActive()) return false;
+    void loadPlaces();
+    return navigate(path,{...restoreTabPresentation(tab,payload),force:true});
   }
 
   function exit() {
@@ -3655,6 +3709,7 @@ export function initLocalExplorer({
     }
     updateView();
     if (anchor) restoreRowAnchor(anchor,entries,true);
+    scheduleTabSessionSave();
     scheduleMaterialPage();
   }
 
@@ -3667,6 +3722,7 @@ export function initLocalExplorer({
     const focusedPath = entries && tbody.contains(focusedEntry) && entries[Number(focusedEntry.dataset.entryIndex)]?.path;
     moveContent?.();
     materialFolderView = Boolean(active);
+    scheduleTabSessionSave();
     if (active && !materialDefaultsInitialized) {
       materialDefaultsInitialized = true;
       if (thumbnailSizes[tab.iconSize]) materialDefaults.iconSize = tab.iconSize;
@@ -4936,6 +4992,7 @@ export function initLocalExplorer({
     tab.scrollTop = top;
     if (marqueeGesture?.active) queueMarqueeFrame();
     if (top !== previous) {
+      scheduleTabSessionSave();
       masonryScrollAnchor = undefined;
       scheduleMaterialPage(top > previous ? 'next' : 'previous');
     }
@@ -5492,6 +5549,7 @@ export function initLocalExplorer({
   }
 
   return {refresh,refreshFolderTree,focusAddress,exit,openPath,openShellPath,revealSource,revealSources,locateMaterialFiles,restoreDetachedTab,show,addTab,getTabCount,getCurrentDirectory,getDirectorySearch,getFileActionDirectory,getSelectedPath,getSelectedEntry,getSelectedEntries,applyPreferences,
+    prepareUpgradeRestore,persistTabSession,
     clearSelection:() => selectEntry(null),
     getVisibleFileEntries:() => getCurrentDirectory() ? visibleEntries().filter(entry => !entry.isDirectory) : [],
     getMaterialFormatCounts:() => tab.snapshot?.materialFormatCounts,
