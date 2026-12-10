@@ -1,6 +1,10 @@
 const cacheKey = 'nexus-release-notes-v1';
 const releasesUrl = 'https://github.com/Jugui-Lin/nexus-assets/releases';
 const bundledNotes = new Map([
+  ['0.10.79', [
+    "修复 Cinema 4D 2024 已在线时，拖入 MAX 文件仍提示缺少桥接的问题。2024 版现可智能导入 FBX、OBJ 和 MAX。",
+    "更新后，在「DCC 连接中心」点「重新检测」同步桥接，再重启 Cinema 4D。",
+  ]],
   ['0.10.78', [
     "内置视频预览暂停或拖动进度后，按 I 或 O 可以在当前播放位置设置入点或出点。片段导出会使用标记的范围。",
     "更新安装后重新打开 Nexus，会恢复之前的文件列表或素材视图、标签页、当前目录、滚动位置和选中项。",

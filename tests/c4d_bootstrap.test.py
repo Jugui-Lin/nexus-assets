@@ -136,8 +136,10 @@ class BootstrapTests(TestCase):
             with self.subTest(version=version):
                 self.check_host(version, mode="restricted")
 
-    def test_2024_gui_uses_base_bridge(self):
-        self.check_host(2024500, mode="basic")
+    def test_2024_gui_registers_restricted_smart_import(self):
+        for version in (2024000, 2024500, 2024501, 2024999):
+            with self.subTest(version=version):
+                self.check_host(version, mode="restricted")
 
     def test_2023_keeps_base_import_when_smart_importer_fails_to_load(self):
         self.check_host(2023200, mode="restricted", fail_smart_load=True)

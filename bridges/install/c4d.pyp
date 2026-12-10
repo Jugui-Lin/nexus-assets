@@ -12,7 +12,7 @@ _RUNTIME_PATH = __NEXUS_RUNTIME_PATH__
 _BRIDGE_KEY = "_nexus_bridge_c4d"
 _CONFIG_REFRESH_SECONDS = 2
 _ADVANCED_MIN_C4D_VERSION = 2025000
-_C4D_2023_SMART_FORMATS = ("fbx", "obj", "max")
+_LEGACY_SMART_FORMATS = ("fbx", "obj", "max")
 
 
 def _load_runtime():
@@ -93,11 +93,11 @@ class _BridgeMessages(c4d.plugins.MessageData):
             config = self.runtime.read_config("c4d")
             if self.placement is not None:
                 config["placement"] = True
-            legacy = 2023000 <= self.host_version < 2024000
+            legacy = 2023000 <= self.host_version < _ADVANCED_MIN_C4D_VERSION
             if (legacy or self.host_version >= _ADVANCED_MIN_C4D_VERSION) and not self.smart_load_attempted:
                 self.smart_load_attempted = True
                 try:
-                    scene_formats = _C4D_2023_SMART_FORMATS if legacy else None
+                    scene_formats = _LEGACY_SMART_FORMATS if legacy else None
                     self.smart_import = _load_smart_import(scene_formats)
                 except Exception as error:
                     print("Nexus Assets smart import:", error)
