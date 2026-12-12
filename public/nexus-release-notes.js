@@ -1,6 +1,10 @@
 const cacheKey = 'nexus-release-notes-v1';
 const releasesUrl = 'https://github.com/Jugui-Lin/nexus-assets/releases';
 const bundledNotes = new Map([
+  ['0.10.80', [
+    "修复 Blender 解析 MAX 时多个 UV 通道互相覆盖，以及原文件含已删除面时贴图错位的问题。",
+    "更新后，在「DCC 连接中心」点「重新检测」同步桥接，重启 Cinema 4D，再导入原 MAX 文件。",
+  ]],
   ['0.10.79', [
     "修复 Cinema 4D 2024 已在线时，拖入 MAX 文件仍提示缺少桥接的问题。2024 版现可智能导入 FBX、OBJ 和 MAX。",
     "更新后，在「DCC 连接中心」点「重新检测」同步桥接，再重启 Cinema 4D。",

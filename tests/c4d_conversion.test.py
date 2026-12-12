@@ -106,6 +106,46 @@ class MaxPackedGeometryTests(TestCase):
         uv = SimpleNamespace(data=pack("<6I", 0, 7, 1, 8, 12, 13))
         self.assertEqual(self.worker.unpack_uv_triangles(uv, self.unexpected_fallback), [(7, 1, 8)])
 
+    def test_uv_channels_write_to_their_own_layer_and_export_channel_one_first(self):
+        from array import array
+        from itertools import chain
+
+        wanted = {"uv_loop_coordinates", "draw_uv_maps", "set_editable_poly_faces"}
+        definitions = [node for node in ast.parse(DECODER._IMPORTER).body
+                       if isinstance(node, ast.FunctionDef) and node.name in wanted]
+        namespace = {"array": array, "chain": chain}
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(DECODE_PATH), "exec"), namespace)
+
+        class Layers(list):
+            active_index = 0
+
+            def new(self, *, name, do_init):
+                assert not do_init
+                layer = SimpleNamespace(name=name, active_render=False)
+                layer.uv = SimpleNamespace(foreach_set=lambda _, values: setattr(layer, "values", list(values)))
+                self.append(layer)
+                return layer
+
+        faces = [(0, 1, 2), (0, 2, 3, 4)]
+        coordinates = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0.5, 0.5, 0]
+        another = [value + 2 for value in coordinates]
+        mesh = SimpleNamespace(faces=[], mats=[], maps=[0xfffffffe, 0, 2, 1, 3],
+                               cords=[another, another, another, coordinates, coordinates],
+                               uvids=[faces, faces, faces, [faces[0], (999,) * 4, faces[1]], list(reversed(faces))])
+        shape = SimpleNamespace(uv_layers=Layers(), loops=range(7), name="UV fixture")
+        namespace["set_editable_poly_faces"](mesh, [SimpleNamespace(points=face, group=index)
+                                                   for index, face in enumerate((faces[0], (), faces[1]))])
+        with patch("builtins.print"):
+            namespace["draw_uv_maps"](shape, mesh)
+
+        self.assertEqual(mesh.mats, [0, 2])
+        primary, secondary = shape.uv_layers
+        self.assertEqual((primary.name, secondary.name), ("UVMap_1", "UVMap_2"))
+        self.assertEqual(primary.values, [0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0.5, 0.5])
+        self.assertEqual(secondary.values, [value + 2 for value in primary.values])
+        self.assertTrue(primary.active_render)
+        self.assertFalse(secondary.active_render)
+
     def test_invalid_layouts_use_the_original_parser(self):
         truncated = struct.pack("<I", 9) + b"\0"
         for unpack, source, options in (

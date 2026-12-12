@@ -516,39 +516,77 @@ def unpack_uv_triangles(chunk, fallback):
     return list(_UV_TRIANGLE.iter_unpack(memoryview(data)[offset:end]))
 
 
-def draw_packed_uv_map(shape, uvmap, uvcoords, uvwids, fallback):
-    corners = len(shape.loops)
-    layer_type = getattr(bpy.types, "MeshUVLoopLayer", None)
-    if (corners < 4096 or len(uvcoords) % 3 or layer_type is None
-            or layer_type.bl_rna.properties.get("uv") is None):
-        return fallback(shape, uvmap, uvcoords, uvwids)
-
-    try:
-        import numpy as np
-
-        indices = np.fromiter(chain.from_iterable(uvwids), dtype=np.intp)
-        triples = np.asarray(uvcoords, dtype=np.float32).reshape(-1, 3)
-        coordinates = triples[indices, :2].ravel() if len(indices) == corners else None
-    except (ImportError, IndexError, OverflowError, TypeError, ValueError):
-        coordinates = None
-    if coordinates is None:
-        return fallback(shape, uvmap, uvcoords, uvwids)
-
-    layer = shape.uv_layers.new(do_init=True)
-    if layer:
-        if uvmap > 0:
-            layer.name = f"UVMap_{uvmap}"
-        # The pinned reader writes the active layer, even if Blender kept
-        # another layer active when adding this one.
-        active = shape.uv_layers.active
+def uv_loop_coordinates(uvcoords, uvwids, corners):
+    if not uvcoords or len(uvcoords) % 3 or not corners:
+        return None
+    if corners >= 4096:
         try:
-            active.uv.foreach_set("vector", coordinates)
-        except (AttributeError, RuntimeError, TypeError, ValueError):
-            try:
-                active.data.foreach_set("uv", coordinates)
-            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
-                print(f"ArrayLengthMismatchError: {error}")
-    return shape
+            import numpy as np
+        except ImportError:
+            pass
+        else:
+            indices = np.fromiter(chain.from_iterable(uvwids), dtype=np.intp)
+            triples = np.asarray(uvcoords, dtype=np.float32).reshape(-1, 3)
+            if len(indices) != corners or indices.min() < 0 or indices.max() >= len(triples):
+                return None
+            return triples[indices, :2].ravel()
+
+    coordinates = array("f")
+    for index in chain.from_iterable(uvwids):
+        offset = index * 3
+        if not 0 <= offset < len(uvcoords):
+            return None
+        coordinates.extend((uvcoords[offset], uvcoords[offset + 1]))
+    return coordinates if len(coordinates) == corners * 2 else None
+
+
+def set_editable_poly_faces(mesh, points):
+    first_face = len(mesh.faces)
+    deleted_slots = []
+    for slot, point in enumerate(points):
+        if point.points:
+            mesh.faces.append(point.points)
+            mesh.mats.append(point.group)
+        else:
+            deleted_slots.append(slot)
+    if deleted_slots and first_face == 0:
+        mesh.deleted_uv_face_slots = deleted_slots
+
+
+def draw_uv_maps(shape, mesh):
+    if not len(mesh.maps) == len(mesh.cords) == len(mesh.uvids):
+        print(f"NEXUS_MAX_UV incomplete mapping channels: {shape.name}")
+        return
+    # MAX uses channel 1 for the default texture map. Channel 0 and the
+    # unsigned representations of negative channels are vertex data.
+    # FBX writes UV sets in creation order, so put the default map first.
+    channels = sorted(zip(mesh.maps, mesh.cords, mesh.uvids), key=lambda entry: entry[0] != 1)
+    deleted_slots = frozenset(getattr(mesh, "deleted_uv_face_slots", ()))
+    face_count = len(mesh.faces)
+    for channel, uvcoords, uvwids in channels:
+        if not 0 < channel < 0x80000000:
+            continue
+        if deleted_slots and len(uvwids) == face_count + len(deleted_slots):
+            uvwids = [face for slot, face in enumerate(uvwids) if slot not in deleted_slots]
+        if len(uvwids) != face_count or any(
+            len(geometry) != len(mapping) for geometry, mapping in zip(mesh.faces, uvwids)
+        ):
+            print(f"NEXUS_MAX_UV invalid mapping faces: {shape.name} channel {channel}")
+            continue
+        coordinates = uv_loop_coordinates(uvcoords, uvwids, len(shape.loops))
+        if coordinates is None:
+            print(f"NEXUS_MAX_UV invalid mapping coordinates: {shape.name} channel {channel}")
+            continue
+        layer = shape.uv_layers.new(name=f"UVMap_{channel}", do_init=False)
+        if layer is None:
+            continue
+        try:
+            layer.uv.foreach_set("vector", coordinates)
+        except AttributeError:
+            layer.data.foreach_set("uv", coordinates)
+    if len(shape.uv_layers):
+        shape.uv_layers.active_index = 0
+        shape.uv_layers[0].active_render = True
 
 
 def configure_reader(module):
@@ -567,10 +605,11 @@ def configure_reader(module):
     reader.get_point_array = partial(unpack_float_points, fallback=reader.get_point_array, counted=True)
     reader.calc_point_float = partial(unpack_float_points, fallback=reader.calc_point_float)
     reader.calc_point = partial(unpack_indexed_points, fallback=reader.calc_point)
+    reader.Mesh3d.set = set_editable_poly_faces
     reader.create_editable_poly = partial(create_sparse_editable_poly, fallback=reader.create_editable_poly)
     reader.get_mesh_polys = partial(unpack_mesh_triangles, fallback=reader.get_mesh_polys)
     reader.get_uvw_coords = partial(unpack_uv_triangles, fallback=reader.get_uvw_coords)
-    reader.draw_map = partial(draw_packed_uv_map, fallback=reader.draw_map)
+    reader.nexus_draw_uv_maps = draw_uv_maps
     reader.nexus_source_materials = {}
     if phase_file is not None:
         reader.create_box = partial(build_box, fallback=reader.create_box)
@@ -1363,9 +1402,21 @@ def _unpack_extension(directory, host="Cinema 4D"):
                 objMaterial = bpy.data.materials.new(matname)
                 nexus_source_materials[source_key] = objMaterial
 """
-    if code.count(lookup) != 1:
+    uv_loop = """    if ('UV' in obtypes and mesh.maps):
+        for idx, uvm in enumerate(mesh.maps[:len(mesh.cords)]):
+            meshobject = draw_map(meshobject, idx, mesh.cords[idx], mesh.uvids[idx])
+"""
+    uv_maps = """    if 'UV' in obtypes and mesh.maps:
+        nexus_draw_uv_maps(meshobject, mesh)
+"""
+    nonempty_points = """        if (len(pt.points) > 0):
+            pointlist.append(pt)
+"""
+    if any(code.count(original) != 1 for original in (lookup, uv_loop, nonempty_points)):
         raise RuntimeError(f"MAX 解析组件不兼容，请更新 {host} 桥接")
-    importer.write_text(code.replace(lookup, shared_lookup, 1), encoding="utf-8")
+    # Retain deleted face slots until their corresponding UV faces are aligned.
+    code = code.replace(nonempty_points, "        pointlist.append(pt)\n", 1)
+    importer.write_text(code.replace(lookup, shared_lookup, 1).replace(uv_loop, uv_maps, 1), encoding="utf-8")
     return extension
 
 
