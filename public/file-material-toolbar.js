@@ -84,6 +84,10 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
   const search = query('[data-material-search]');
   const stackSequences = query('[data-material-stack-sequences]');
   const subfolderScope = query('[data-material-subfolder-scope]');
+  const scopeToggle = subfolderScope.querySelector('[data-scope-toggle]');
+  const scopeArrow = subfolderScope.querySelector('[popovertarget]');
+  const depthPanel = query('#file-material-depth');
+  const depthOptions = [...depthPanel.querySelectorAll('button')];
   const clearFilters = tool('clear-filters');
   const presetSection = query('[data-material-presets]');
   const presetList = query('[data-material-preset-list]');
@@ -172,10 +176,17 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     const includeSubfolders = explorer.getMaterialIncludeSubfolders?.() ?? false;
     pressed(stackSequences,getStackSequences());
     stackSequences.disabled = !browsing || !directory;
-    subfolderScope.value = includeSubfolders ? String(explorer.getMaterialSubfolderDepth?.() ?? '') : 'current';
+    const depth = String(explorer.getMaterialSubfolderDepth?.() ?? '');
+    const label = depth ? '含 ' + depth + ' 层' : '全部层级';
+    scopeToggle.textContent = includeSubfolders ? label : '本层';
+    scopeToggle.title = includeSubfolders ? '切换为仅本层' : '切换为' + label;
+    scopeToggle.setAttribute('aria-label',scopeToggle.textContent + '，' + scopeToggle.title);
+    pressed(scopeToggle,includeSubfolders);
+    for (const button of depthOptions) pressed(button,button.value === (includeSubfolders ? depth : 'current'));
     subfolderScope.toggleAttribute('data-recursive',includeSubfolders);
     subfolderScope.hidden = !browsing || !canInclude;
-    subfolderScope.disabled = !browsing || !canInclude || pending;
+    scopeToggle.disabled = scopeArrow.disabled = subfolderScope.hidden || pending;
+    if (scopeArrow.disabled && depthPanel.matches(':popover-open')) depthPanel.hidePopover();
     if (pending !== scopeBusy) {
       scopeBusy = pending;
       clearTimeout(scopeTimer);
@@ -743,8 +754,24 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     catch (failure) { notify(failure); }
     renderMaterialScope();
   });
-  subfolderScope.addEventListener('change',() => {
-    void changeSubfolderScope(subfolderScope.value).catch(notify);
+  scopeToggle.addEventListener('click',() => {
+    const value = explorer.getMaterialIncludeSubfolders() ? 'current' : String(explorer.getMaterialSubfolderDepth() ?? '');
+    void changeSubfolderScope(value).catch(notify);
+  });
+  for (const button of depthOptions) button.addEventListener('click',() => {
+    depthPanel.hidePopover();
+    void changeSubfolderScope(button.value).catch(notify);
+  });
+  depthPanel.addEventListener('toggle',() => {
+    if (depthPanel.matches(':popover-open')) depthPanel.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+  });
+  depthPanel.addEventListener('keydown',event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    event.stopPropagation();
+    const index = depthOptions.indexOf(doc.activeElement);
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    depthOptions[(index + step + depthOptions.length) % depthOptions.length].focus();
   });
   trySubfolderScope.addEventListener('click',() => {
     const currentDirectory = directory;
@@ -752,7 +779,7 @@ export function initFileMaterialToolbar({root,explorer,organizer,favorites,onFav
     void changeSubfolderScope('1').catch(notify).finally(() => {
       if (returnFocus && directory === currentDirectory &&
           (doc.activeElement === trySubfolderScope || doc.activeElement === doc.body)) {
-        subfolderScope.focus({preventScroll:true});
+        scopeToggle.focus({preventScroll:true});
       }
     });
   });

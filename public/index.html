@@ -668,9 +668,17 @@
           </div>
           <div class="file-material-tools file-material-tools-end" role="group" aria-label="素材操作">
             <button type="button" class="file-material-stack-sequences" data-material-stack-sequences aria-label="堆叠序列帧" title="堆叠序列帧" aria-pressed="true"><svg aria-hidden="true"><use href="#i-stack"/></svg>堆叠</button>
-            <select class="file-material-subfolder-scope" data-material-subfolder-scope aria-label="子文件夹范围" title="子文件夹范围" hidden>
-              <option value="current">本层</option><option value="1">含 1 层</option><option value="2">含 2 层</option><option value="3">含 3 层</option><option value="">全部层级</option>
-            </select>
+            <div class="file-material-subfolder-scope" data-material-subfolder-scope role="group" aria-label="子文件夹范围" hidden>
+              <button type="button" data-scope-toggle aria-pressed="false">本层</button>
+              <button type="button" popovertarget="file-material-depth" aria-label="选择子文件夹层级" title="选择子文件夹层级"><svg aria-hidden="true"><use href="#i-chevron"/></svg></button>
+            </div>
+            <div id="file-material-depth" class="file-material-popover file-material-popover-end" popover role="group" aria-label="子文件夹层级">
+              <button type="button" value="current">仅本层</button>
+              <button type="button" value="1">含 1 层</button>
+              <button type="button" value="2">含 2 层</button>
+              <button type="button" value="3">含 3 层</button>
+              <button type="button" value="">全部层级</button>
+            </div>
             <span class="file-material-subfolders-status" data-material-subfolders-status role="status" hidden></span>
             <button type="button" class="asset-filter-trigger" data-material-tool="favorites" aria-label="收藏" title="收藏" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span>收藏</span><small data-material-favorite-count></small></button>
             <button type="button" class="asset-filter-trigger file-material-compact-tool" data-material-tool="recent" aria-label="最近文件" title="最近文件 · 按修改时间筛选" aria-pressed="false">

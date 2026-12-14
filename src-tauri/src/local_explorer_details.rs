@@ -169,6 +169,7 @@ fn read_details(
     let read_link_target = columns.iter().any(|column| column == "linkTarget");
     let find_parent = columns.iter().any(|column| column == "nearestParent");
     let classify_folder = columns.iter().any(|column| column == "isDirectory");
+    let check_stamp = columns.iter().any(|column| column == "directoryStamp");
     #[cfg(windows)]
     let properties = windows_details::Properties::new(columns);
 
@@ -194,8 +195,21 @@ fn read_details(
                         values.insert("nearestParent", value);
                     }
                 }
-                if classify_folder && std::fs::metadata(file).is_ok_and(|entry| entry.is_dir()) {
-                    values.insert("isDirectory", "yes".into());
+                if classify_folder || check_stamp {
+                    if let Some(metadata) = fs::metadata(file).ok().filter(fs::Metadata::is_dir) {
+                        if classify_folder {
+                            values.insert("isDirectory", "yes".into());
+                        }
+                        if check_stamp {
+                            if let Some(stamp) = metadata
+                                .modified()
+                                .ok()
+                                .and_then(crate::local_explorer::directory_stamp)
+                            {
+                                values.insert("directoryStamp", stamp);
+                            }
+                        }
+                    }
                 }
                 #[cfg(windows)]
                 if let Some(properties) = &properties {
@@ -205,6 +219,25 @@ fn read_details(
             EntryDetails { path, values }
         })
         .collect()
+}
+
+#[test]
+fn folder_change_probe_ignores_missing_paths_and_regular_files() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let file = root.join("video.mp4");
+    fs::write(&file, b"").unwrap();
+    let paths = [root, &file, &root.join("missing")]
+        .iter()
+        .map(|path| path.to_str().unwrap().to_owned())
+        .collect();
+    let result = read_details(paths, &["directoryStamp".into()], &AtomicBool::new(false));
+    let modified = fs::metadata(root).unwrap().modified().unwrap();
+    assert_eq!(
+        result[0].values.get("directoryStamp"),
+        crate::local_explorer::directory_stamp(modified).as_ref()
+    );
+    assert!(result[1].values.is_empty() && result[2].values.is_empty());
 }
 
 fn link_target(path: &Path) -> Option<String> {

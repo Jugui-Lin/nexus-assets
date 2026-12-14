@@ -98,6 +98,8 @@ pub(crate) fn shell_folder_address(value: &str) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LocalFileListing {
     directory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory_stamp: Option<String>,
     parent: Option<String>,
     selected_path: Option<String>,
     entries: Vec<LocalFile>,
@@ -466,6 +468,11 @@ impl LocalFile {
 
 fn epoch_millis(time: SystemTime) -> Option<u64> {
     u64::try_from(time.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+pub(crate) fn directory_stamp(time: SystemTime) -> Option<String> {
+    // Keep the full filesystem precision across the JavaScript boundary.
+    Some(time.duration_since(UNIX_EPOCH).ok()?.as_nanos().to_string())
 }
 
 #[cfg(windows)]
@@ -1249,29 +1256,33 @@ async fn lookup_shared_listing(
             .await
             .ok()
             .flatten();
-        let reporter = cache.as_ref().and_then(material_cache::SharedCache::read_reporter);
+        let reporter = cache
+            .as_ref()
+            .and_then(material_cache::SharedCache::read_reporter);
         return (cache, None, reporter);
     }
     let prepared = Arc::new(Mutex::new(None));
     let worker = Arc::clone(&prepared);
-    let (cache, snapshot) = folder_browser::read_with_slots(
-        &SHARED_LISTING_SLOTS,
-        SHARED_LISTING_TIMEOUT,
-        move |_| {
+    let (cache, snapshot) =
+        folder_browser::read_with_slots(&SHARED_LISTING_SLOTS, SHARED_LISTING_TIMEOUT, move |_| {
             let cache = prepare(&path);
             // Keep the confirmed scope available if reading the SMB snapshot times out.
             if let Ok(mut reporter) = worker.lock() {
-                *reporter = cache.as_ref().and_then(material_cache::SharedCache::read_reporter);
+                *reporter = cache
+                    .as_ref()
+                    .and_then(material_cache::SharedCache::read_reporter);
             }
             let snapshot = cache
                 .as_ref()
                 .and_then(|cache| cache.read(&path, scope.material_depth));
             Ok((cache, snapshot))
-        },
-    )
-    .await
-    .unwrap_or((None, None));
-    let reporter = prepared.lock().ok().and_then(|mut reporter| reporter.take());
+        })
+        .await
+        .unwrap_or((None, None));
+    let reporter = prepared
+        .lock()
+        .ok()
+        .and_then(|mut reporter| reporter.take());
     (cache, snapshot, reporter)
 }
 
@@ -1424,6 +1435,7 @@ pub(crate) async fn local_explorer_tree_children(
     show_hidden: Option<bool>,
     active_child: Option<String>,
     prefix: Option<String>,
+    refresh: Option<bool>,
 ) -> Result<Vec<folder_browser::FolderEntry>, String> {
     let address = parse_address(&path)?;
     if prefix.as_ref().is_some_and(|value| {
@@ -1445,6 +1457,7 @@ pub(crate) async fn local_explorer_tree_children(
             Address::Path(path) => read_tree_children(
                 &path,
                 show_hidden,
+                refresh.unwrap_or_default(),
                 active_child.as_deref(),
                 prefix.as_deref(),
                 &DIRECTORIES,
@@ -1469,6 +1482,7 @@ pub(crate) async fn local_explorer_tree_children(
 fn read_tree_children(
     directory: &Path,
     show_hidden: bool,
+    refresh: bool,
     active_child: Option<&Path>,
     prefix: Option<&str>,
     cache: &DirectoryCache,
@@ -1481,7 +1495,7 @@ fn read_tree_children(
     let snapshot = directory_snapshot(
         directory,
         metadata.modified().ok(),
-        false,
+        refresh,
         DirectoryScope::immediate(show_hidden),
         cache,
         false,
@@ -2165,7 +2179,7 @@ fn material_snapshot_page(
     page: ListingPage<'_>,
 ) -> Result<LocalFileListing, String> {
     let entries = material_snapshot_entries(folder, snapshot, page.material_depth);
-    page_listing(
+    let mut listing = page_listing(
         folder.to_str().map(str::to_owned),
         parent_location(folder),
         None,
@@ -2173,7 +2187,9 @@ fn material_snapshot_page(
         snapshot.truncated,
         cancelled,
         page,
-    )
+    )?;
+    listing.directory_stamp = snapshot.modified.and_then(directory_stamp);
+    Ok(listing)
 }
 
 fn directory_snapshot(
@@ -2448,7 +2464,7 @@ fn directory_page(
             );
         }
     }
-    page_listing(
+    let mut listing = page_listing(
         directory,
         parent,
         selected_path,
@@ -2456,7 +2472,9 @@ fn directory_page(
         snapshot.truncated,
         cancelled,
         page,
-    )
+    )?;
+    listing.directory_stamp = snapshot.modified.and_then(directory_stamp);
+    Ok(listing)
 }
 
 fn sort_entries(entries: &mut [LocalFile]) {
@@ -2588,8 +2606,8 @@ fn material_name_collisions<'a>(
             *duplicate = *duplicate || !same_entry(first, &entry.path);
         }
         if !sequences.is_empty() {
-            if let Some(matches) = material_sequence_key(&entry.name)
-                .and_then(|key| sequences.get_mut(&key))
+            if let Some(matches) =
+                material_sequence_key(&entry.name).and_then(|key| sequences.get_mut(&key))
             {
                 matches.add(&entry.path);
             }
@@ -2599,8 +2617,15 @@ fn material_name_collisions<'a>(
         files: Vec::new(),
         sequences: Vec::new(),
     };
-    for (index, entry) in listed.iter().enumerate().filter(|(_, entry)| !entry.is_directory) {
-        if files.get(&material_name_key(&entry.name)).is_some_and(|(_, duplicate)| *duplicate) {
+    for (index, entry) in listed
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| !entry.is_directory)
+    {
+        if files
+            .get(&material_name_key(&entry.name))
+            .is_some_and(|(_, duplicate)| *duplicate)
+        {
             collisions.files.push(offset + index);
         }
         if material_sequence_key(&entry.name)
@@ -2644,8 +2669,9 @@ fn page_listing(
         && !material_from_shared_cache
         && !material_from_team_index
         && !material_cache_only;
-    let material_has_subfolders = (material_facets && !material_depth.recursive() && directory.is_some())
-        .then(|| entries.iter().any(|entry| entry.is_directory));
+    let material_has_subfolders =
+        (material_facets && !material_depth.recursive() && directory.is_some())
+            .then(|| entries.iter().any(|entry| entry.is_directory));
     let material_format_counts = if material_facets {
         let mut counts = HashMap::new();
         for entry in entries {
@@ -2792,6 +2818,7 @@ fn page_listing(
         .transpose()?;
     Ok(LocalFileListing {
         directory,
+        directory_stamp: None,
         parent,
         selected_path,
         entries: listed,
@@ -3336,6 +3363,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(names(&listing), ["one.fbx"]);
+    }
+
+    #[test]
+    fn expanding_a_branch_rechecks_children_even_with_unchanged_directory_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cache = DirectoryCache::default();
+        let cancelled = AtomicBool::new(false);
+        let read = |refresh| {
+            read_tree_children(root, false, refresh, None, None, &cache, &cancelled).unwrap()
+        };
+        assert!(read(false).is_empty());
+        let child = root.join("片段");
+        fs::create_dir(&child).unwrap();
+        // Simulate an SMB server returning the cached timestamp after a new child appears.
+        let scope = DirectoryScope::immediate(false);
+        cache.begin(root, scope).store(
+            Arc::new(DirectorySnapshot {
+                entries: Vec::new(),
+                material_depth: scope.material_depth,
+                truncated: false,
+                modified: fs::metadata(root).unwrap().modified().ok(),
+                created: Instant::now(),
+            }),
+            &cancelled,
+        );
+        assert!(read(false).is_empty());
+        assert_eq!(read(true)[0].name, "片段");
+        fs::rename(&child, root.join("新目录")).unwrap();
+        assert_eq!(read(true)[0].name, "新目录");
+        fs::remove_dir(root.join("新目录")).unwrap();
+        assert!(read(true).is_empty());
     }
 
     #[test]
@@ -3923,6 +3982,11 @@ mod tests {
         let first = cache.get(root, DirectoryScope::default()).unwrap();
         let second = list_path(root, false, &cache, &cancelled, page_at(250)).unwrap();
         assert_eq!(second.entries.len(), 50);
+        assert!(second.directory_stamp.is_some());
+        assert_eq!(
+            second.directory_stamp,
+            first.modified.and_then(directory_stamp)
+        );
         assert!(Arc::ptr_eq(
             &first,
             &cache.get(root, DirectoryScope::default()).unwrap()

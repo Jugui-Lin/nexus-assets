@@ -4314,6 +4314,12 @@ const quickVideoFraming = initVideoFraming({video:quickVideo,player:quickVideoPl
 const quickVideoRange = initVideoRangeLoop(quickVideoPlayer,quickVideo);
 const quickVideoExport = initVideoClipExport({
   dialog:quickDialog,range:quickVideoRange,invoke,notify:toast,
+  onExportFinished:(saved,source) => {
+    const folder = saved && assetSourceDirectory(saved);
+    localExplorer.refreshAfterTransfer({directories:[
+      assetSourceDirectory(source),folder,folder && assetSourceDirectory(folder),
+    ]});
+  },
   listenProgress:handler => window.__TAURI__.event.listen('video-clip-export-progress',({payload}) => handler(payload)),
   openFolder:async path => {
     const folder = assetSourceDirectory(path);

@@ -795,8 +795,11 @@ export function initLocalExplorer({
   const liveDirectories = new Map();
   let materialFolderView = false;
   const materialFolderPreferences = readMaterialFolderPreferences(storage);
-  const materialDefaults = {...defaultMaterialDisplay,sortBy:'name',descending:false,groupBy:'none',includeSubfolders:false,depth:null};
-  try { materialDefaults.depth = subfolderDepth(storage.getItem(subfolderDepthKey)) ?? null; } catch {}
+  const materialDefaults = {...defaultMaterialDisplay,sortBy:'name',descending:false,groupBy:'none',includeSubfolders:false,depth:1};
+  try {
+    const saved = storage.getItem(subfolderDepthKey);
+    if (saved != null) materialDefaults.depth = subfolderDepth(saved) ?? null;
+  } catch {}
   let materialDefaultsInitialized = false;
   let materialRecentSort = false;
   let materialFormats;
@@ -1464,6 +1467,48 @@ export function initLocalExplorer({
     scheduleSystemTree();
   }
 
+  function recheckBranch(path,refresh) {
+    const key = treePathKey(path);
+    const previous = treeListings.get(key);
+    if (previous?.checking && (!refresh || previous.refresh)) return;
+    treeListings.set(key,{items:previous?.items ?? null,retryReady:true,refresh,retries:0,checking:true});
+  }
+
+  const checkingFolders = new WeakSet();
+  function canCheckFolder(snapshot) {
+    return snapshot === tab.snapshot && isActive() && !owner.hidden && !tab.request && !tab.fileAction &&
+      !menuOpen && !marqueeGesture && !catalogOnly() && !owner.querySelector('dialog[open]');
+  }
+
+  async function recheckCurrentFolder(periodic = false) {
+    const snapshot = tab.snapshot;
+    const path = snapshot?.directory;
+    if (!path || path === networkLocation || !canCheckFolder(snapshot) || checkingFolders.has(snapshot)) return;
+    if (entryDetails) {
+      checkingFolders.add(snapshot);
+      try {
+        const [result] = await entryDetails({paths:[path],columns:['directoryStamp']});
+        if (!canCheckFolder(snapshot)) return;
+        const stamp = result?.values?.directoryStamp;
+        if (stamp && snapshot.directoryStamp) {
+          if (stamp !== snapshot.directoryStamp) refreshAfterTransfer({directoryPath:path});
+          return;
+        }
+        // An offline index has no filesystem timestamp. Establish a baseline on first contact.
+        if (stamp && !snapshot.directoryStamp) snapshot.directoryStamp = stamp;
+      } catch {
+        // A busy or disconnected share must not clear the last usable listing.
+        return;
+      } finally {
+        checkingFolders.delete(snapshot);
+      }
+    }
+    if (periodic || !treeChildren || treeRunning >= treeWorkers ||
+        !treeListings.get(treePathKey(path))?.items) return;
+    recheckBranch(path,false);
+    treeListing(path);
+  }
+
   function treeListing(path,known) {
     if (!treeChildren || !isActive()) return null;
     const key = treePathKey(path);
@@ -1475,19 +1520,33 @@ export function initLocalExplorer({
     treeRunning++;
     const showHidden = prefs.showHidden;
     void Promise.resolve().then(() => treeChildren({path,...(showHidden && {showHidden:true}),
+      ...(job.refresh && {refresh:true}),
       ...(known && {activeChild:known.path})})).then(items => {
       if (!Array.isArray(items)) throw Error('无法读取子文件夹');
+      if (treeListings.get(key) !== job) return;
+      const previous = job.items;
       job.items = directTreeItems(items,key);
+      job.checking = false;
+      if (previous && key === treePathKey(tab.snapshot?.directory)) {
+        const names = new Set(previous.map(item => item.name));
+        if (previous.length !== job.items.length || job.items.some(item => !names.has(item.name)))
+          refreshAfterTransfer({directoryPath:path});
+      }
     }).catch(failure => {
+      if (treeListings.get(key) !== job) return;
       const delay = treeRetryDelays[job.retries];
       if (delay != null && String(failure?.message || failure).includes('仍有文件夹等待读取')) {
         job.retries++;
         owner.defaultView.setTimeout(() => {
           if (treeListings.get(key) !== job) return;
           job.retryReady = true;
+          job.checking = false;
           scheduleSystemTree();
         },delay);
-      } else job.failed = true;
+      } else {
+        job.failed = true;
+        job.checking = false;
+      }
     }).finally(() => {
       treeRunning--;
       scheduleSystemTree();
@@ -1511,9 +1570,7 @@ export function initLocalExplorer({
     children.id = 'local-explorer-tree-' + ++treeNodeId;
     toggle.append(svg('chevron'));
     toggle.setAttribute('aria-controls',children.id);
-    const current = treeListings.get(key);
-    toggle.disabled = fixedChildren ? !fixedChildren.length : !known &&
-      (!treeChildren || Boolean(current?.items && !current.items.length));
+    toggle.disabled = fixedChildren ? !fixedChildren.length : !known && !treeChildren;
     const expanded = open && !toggle.disabled;
     children.hidden = !expanded;
     toggle.setAttribute('aria-expanded',String(expanded));
@@ -1532,7 +1589,8 @@ export function initLocalExplorer({
       } else {
         openTreeBranches.add(key);
         closedTreeBranches.delete(key);
-        if (current?.failed) treeListings.delete(key);
+        // A cached empty branch can gain children outside Nexus, even on a mapped drive.
+        if (!fixedChildren && treeChildren) recheckBranch(item.path,true);
       }
       treeRevealKey = null;
       renderSystemTree();
@@ -1566,11 +1624,13 @@ export function initLocalExplorer({
         const available = known && !entries.some(entry => treePathKey(entry.path) === treePathKey(known.path))
           ? [...entries,known] : entries;
         children.append(...available.map(entry => treeNode(entry,'folder',activeChildren,undefined,level + 1)));
-        if (treeChildren && !listing?.items) {
+        if (treeChildren && (!listing?.items || listing.failed || listing.checking && !available.length)) {
           if (known && !listing?.failed) activeTreeLoading = true;
           const note = element('span','local-explorer-tree-note',listing?.failed ? '无法读取子文件夹' : '正在读取…');
           note.setAttribute('role','status');
           children.append(note);
+        } else if (treeChildren && !available.length) {
+          children.append(element('span','local-explorer-tree-note','没有子文件夹'));
         }
       }
     }
@@ -3001,6 +3061,7 @@ export function initLocalExplorer({
           updateControls();
           if (committed) beginFrequentVisit();
           refreshStaleTab(item,checkedRevision);
+          if (committed && entryDetails && !item.snapshot?.directoryStamp) void recheckCurrentFolder(true);
         }
       }
     }
@@ -3033,6 +3094,7 @@ export function initLocalExplorer({
     const refreshed = refreshMaterialListing();
     if (refreshed) return refreshed;
     refreshStaleTab(item);
+    void recheckCurrentFolder();
   }
 
   function addTab(path = '',{afterCurrent = false,emptyFallback = false,focusTab = true,navigation} = {}) {
@@ -3575,8 +3637,9 @@ export function initLocalExplorer({
     return key;
   }
 
-  function refreshAfterTransfer({paths = [],directoryPath,effect,failure}) {
-    const affected = new Set(directoryPath ? [directoryPath] : []);
+  function refreshAfterTransfer({paths = [],directoryPath,directories = [],effect,failure}) {
+    const affected = new Set(directories.filter(Boolean));
+    if (directoryPath) affected.add(directoryPath);
     if (effect === 'move') {
       for (const path of paths) {
         const parent = pathLocations(path).at(-2)?.path;
@@ -4869,6 +4932,10 @@ export function initLocalExplorer({
   });
   owner.addEventListener('visibilitychange',beginFrequentVisit);
   owner.defaultView.addEventListener('focus',beginFrequentVisit);
+  owner.defaultView.addEventListener('focus',() => void recheckCurrentFolder());
+  if (entryDetails) owner.defaultView.setInterval(() => {
+    if (owner.hasFocus()) void recheckCurrentFolder(true);
+  },5000);
   owner.defaultView.addEventListener('blur',cancelFrequentVisit);
   addTabButton.addEventListener('click',() => {
     onOpenFiles?.();

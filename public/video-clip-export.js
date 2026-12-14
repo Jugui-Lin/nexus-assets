@@ -6,7 +6,7 @@ const stages = {
   saving: '正在保存片段…',
 };
 
-export function initVideoClipExport({dialog,range,invoke,listenProgress,openFolder,notify}) {
+export function initVideoClipExport({dialog,range,invoke,listenProgress,openFolder,notify,onExportFinished}) {
   const trigger = dialog.querySelector('#quick-video-export');
   const options = dialog.querySelector('#quick-video-export-options');
   const summary = options.querySelector('#quick-video-export-range');
@@ -115,6 +115,7 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
     resetFeedback();
     render();
     let unlisten;
+    let saved;
     try {
       const sourcePath = job.source.path;
       const destinationPath = await invoke('pick_video_clip_destination',{sourcePath,format});
@@ -131,7 +132,7 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
           report(stages[stage]);
         });
       } catch { /* The indeterminate progress indicator remains while exporting. */ }
-      const saved = await invoke('export_video_clip',{sourcePath,destinationPath,format,...clip,jobId:job.id,options:job.options});
+      saved = await invoke('export_video_clip',{sourcePath,destinationPath,format,...clip,jobId:job.id,options:job.options});
       const message = '片段已保存 · ' + saved;
       if (current(job)) {
         savedPath = saved;
@@ -147,6 +148,9 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
       } else notify(message,true);
     } finally {
       activeJob = null;
+      // Opening the native picker may create the default folder even if saving is cancelled.
+      try { onExportFinished?.(saved,job.source.path); }
+      catch (error) { console.warn('刷新片段目录失败',error); }
       if (unlisten) void Promise.resolve().then(unlisten).catch(() => {});
       render();
     }
