@@ -21,6 +21,64 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
   let activeJob = null;
   let savedPath = null;
 
+  const video = dialog.querySelector('#quick-preview-video');
+  const save = options.querySelector('#clip-save');
+  const estimate = options.querySelector('#clip-estimate');
+  const fields = Object.fromEntries([...options.querySelectorAll('select')].map(el => [el.name,el]));
+  const key = 'nexus.clip-settings.v1';
+  let preferences = {};
+  try {
+    const data = JSON.parse(localStorage.getItem(key));
+    if (data && typeof data === 'object' && !Array.isArray(data)) preferences = data;
+  } catch { /* Storage may be disabled. */ }
+  let format;
+
+  function settings() {
+    const {maxEdge,quality,fps,speed,repeat,audio} = fields;
+    return {maxEdge:+maxEdge.value,quality:+quality.value,fps:+fps.value,
+      speed:+speed.value,repeat:repeat.value === '1',audio:audio.value === '1'};
+  }
+
+  function remember() {
+    preferences[format] = settings();
+    preferences.format = format;
+    try { localStorage.setItem(key,JSON.stringify(preferences)); } catch { /* Keep session settings. */ }
+  }
+
+  function selectFormat(next) {
+    format = next;
+    const gif = format === 'gif';
+    const edges = gif ? [480,720,960,1280] : [1280,1920,2560,3840];
+    fields.maxEdge.replaceChildren(new Option('原尺寸','0'),...edges.map(n => new Option(n+' px',String(n))));
+    const defaults = {maxEdge:gif ? 960 : 0,quality:1,fps:15,speed:1,repeat:1,audio:1};
+    for (const [name,field] of Object.entries(fields)) {
+      const value = preferences[format]?.[name];
+      field.value = String(typeof value === 'boolean' ? +value : value);
+      if (field.selectedIndex < 0) field.value = String(defaults[name]);
+    }
+    for (const label of options.querySelectorAll('[data-for]')) label.hidden = label.dataset.for !== format;
+    for (const button of formats) button.setAttribute('aria-pressed',String(button.dataset.videoClipFormat === format));
+    save.textContent = '导出 ' + format.toUpperCase();
+    render();
+  }
+
+  function estimateText(clip) {
+    if (!clip) return '';
+    const {videoWidth:w,videoHeight:h} = video;
+    const {maxEdge,quality,fps,speed,audio} = settings();
+    const gif = format === 'gif';
+    const seconds = (clip.endSeconds - clip.startSeconds) / (gif ? speed : 1);
+    const duration = seconds.toFixed(2) + ' 秒';
+    if (!w || !h) return duration;
+    const ratio = maxEdge ? Math.min(1,maxEdge/Math.max(w,h)) : 1;
+    const pixels = w*h*ratio*ratio;
+    // Approximate indexed bytes per pixel or H.264 bits per pixel per second.
+    const bytes = seconds * (gif ? pixels*fps*[0.38,0.65,0.8][quality]
+      : (pixels*[2,5,10][quality] + (audio ? 192000 : 0))/8);
+    const size = bytes < 1048576 ? Math.ceil(bytes/1024)+' KB' : (bytes/1048576).toFixed(1)+' MB';
+    return duration + ' · 预估 ' + size;
+  }
+
   function render() {
     const clip = range.getClip();
     trigger.hidden = !source;
@@ -28,7 +86,9 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
     trigger.textContent = activeJob ? '导出中…' : '导出片段';
     summary.textContent = clip ? formatVideoRangePoint(clip.startSeconds) + '–' + formatVideoRangePoint(clip.endSeconds)
       : '先拖动时间轴上的入点或出点';
-    for (const button of formats) button.disabled = !source || !clip || Boolean(activeJob);
+    estimate.textContent = estimateText(clip);
+    estimate.hidden = !clip;
+    save.disabled = !source || !clip || Boolean(activeJob);
   }
 
   const current = job => dialog.open && job.source === source;
@@ -50,7 +110,7 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
   async function exportClip(format) {
     const clip = range.getClip();
     if (!source || !clip || activeJob || !dialog.open) return;
-    const job = activeJob = {source, id:crypto.randomUUID(), fraction:0};
+    const job = activeJob = {source, id:crypto.randomUUID(), fraction:0,options:settings()};
     options.hidePopover();
     resetFeedback();
     render();
@@ -71,7 +131,7 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
           report(stages[stage]);
         });
       } catch { /* The indeterminate progress indicator remains while exporting. */ }
-      const saved = await invoke('export_video_clip',{sourcePath,destinationPath,format,...clip,jobId:job.id});
+      const saved = await invoke('export_video_clip',{sourcePath,destinationPath,format,...clip,jobId:job.id,options:job.options});
       const message = '片段已保存 · ' + saved;
       if (current(job)) {
         savedPath = saved;
@@ -101,9 +161,15 @@ export function initVideoClipExport({dialog,range,invoke,listenProgress,openFold
     finally { if (path === savedPath) reveal.disabled = false; }
   });
 
-  for (const button of formats) button.addEventListener('click',() => void exportClip(button.dataset.videoClipFormat));
+  for (const button of formats) button.addEventListener('click',() => {
+    selectFormat(button.dataset.videoClipFormat);
+    remember();
+  });
+  options.addEventListener('change',() => { remember(); render(); });
+  save.addEventListener('click',() => void exportClip(format));
+  video.addEventListener('resize',render);
   range.subscribe(render);
-  render();
+  selectFormat(preferences.format === 'gif' ? 'gif' : 'mp4');
   return {
     setSource(path) {
       options.hidePopover();

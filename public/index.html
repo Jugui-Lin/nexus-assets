@@ -1826,10 +1826,20 @@
     <div class="quick-preview-heading"><h2 id="quick-preview-title" tabindex="-1" autofocus></h2><p id="quick-preview-caption"></p></div>
     <div class="quick-preview-header-actions">
       <button id="quick-video-export" class="button subtle" type="button" popovertarget="quick-video-export-options" title="导出片段至视频目录的「片段」文件夹" hidden>导出片段</button>
-      <div id="quick-video-export-options" popover aria-label="选择片段导出格式">
+      <div id="quick-video-export-options" popover aria-label="片段导出设置">
+        <div class="clip-formats">
+          <button type="button" data-video-clip-format="mp4">MP4</button>
+          <button type="button" data-video-clip-format="gif">GIF</button>
+        </div>
         <p id="quick-video-export-range"></p>
-        <button class="button subtle" type="button" data-video-clip-format="mp4">MP4</button>
-        <button class="button subtle" type="button" data-video-clip-format="gif">GIF</button>
+        <label>分辨率 · 长边<select name="maxEdge"></select></label>
+        <label>画质<select name="quality"><option value="0">普通</option><option value="1">高清</option><option value="2">极致</option></select></label>
+        <label data-for="gif">帧率<select name="fps"><option value="10">10 FPS</option><option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30">30 FPS</option></select></label>
+        <label data-for="gif">速度<select name="speed"><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option></select></label>
+        <label data-for="gif">循环<select name="repeat"><option value="1">无限循环</option><option value="0">播放一次</option></select></label>
+        <label data-for="mp4">音频<select name="audio"><option value="1">保留原声</option><option value="0">静音</option></select></label>
+        <div id="clip-estimate" title="按分辨率、时长和画质粗估，实际大小随画面复杂度变化"></div>
+        <button type="button" class="button primary" id="clip-save">导出</button>
       </div>
       <select id="quick-image-background" aria-label="图像预览背景" title="图像预览背景" hidden>
         <option value="theme">界面背景</option><option value="checker">棋盘格</option><option value="black">纯黑背景</option><option value="gray">中灰背景</option><option value="white">纯白背景</option>
@@ -1873,7 +1883,7 @@
             <input class="quick-video-range-point" type="range" min="0" max="0" step="any" value="0" data-loop-start aria-label="循环入点" aria-keyshortcuts="I" disabled hidden>
             <input class="quick-video-range-point" type="range" min="0" max="0" step="any" value="0" data-loop-end aria-label="循环出点" aria-keyshortcuts="O" disabled hidden>
           </div>
-          <button id="quick-video-loop" class="icon-button" type="button" aria-label="区间循环" title="区间循环" aria-pressed="false" disabled><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          <button id="quick-video-loop" class="icon-button" type="button" aria-label="区间循环" aria-keyshortcuts="L Shift+L" title="区间循环（L） · 清除入点和出点（Shift + L）" aria-pressed="false" disabled><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
           <span id="quick-video-loop-status" role="status"></span>
         </div>
         <div class="quick-video-actions">

@@ -82,7 +82,17 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $msys 'usr/bin/cmp.exe') -PathType Leaf)) {
         Expand-PinnedArchive $diffArchive $msys @('usr/bin/cmp.exe')
     }
-    $env:PATH = "$(Join-Path $llvm 'bin');$(Join-Path $msys 'usr/bin');$previousPath"
+    $davName = 'mingw-w64-ucrt-x86_64-dav1d-1.5.5-1-any.pkg.tar.zst'
+    $pkgName = 'mingw-w64-ucrt-x86_64-pkgconf-1~3.0.11-2-any.pkg.tar.zst'
+    $packages = 'https://repo.msys2.org/mingw/ucrt64'
+    $davArchive = Get-PinnedFile $davName "$packages/$davName" '9c52b6d0beb6f1b82107be11d7f98be5b8132b00c787949eba59d5cddc415b84'
+    $pkgArchive = Get-PinnedFile $pkgName "$packages/$pkgName" '68c157c7c19f9015b6b0b65cfef16046da6dd628aea816e2cdfe385b710263ad'
+    $deps = Join-Path $cache 'dav1d-1.5.5'
+    [void][IO.Directory]::CreateDirectory($deps)
+    Expand-PinnedArchive $davArchive $deps @('ucrt64/include/dav1d', 'ucrt64/lib/libdav1d.dll.a', 'ucrt64/lib/pkgconfig/dav1d.pc', 'ucrt64/bin/libdav1d-7.dll', 'ucrt64/share/licenses/dav1d')
+    Expand-PinnedArchive $pkgArchive $deps @('ucrt64/bin/pkg-config.exe', 'ucrt64/bin/libpkgconf-8.dll')
+    $decoderRoot = Join-Path $deps 'ucrt64'
+    $env:PATH = "$(Join-Path $llvm 'bin');$(Join-Path $msys 'usr/bin');$(Join-Path $decoderRoot 'bin');$previousPath"
 
     $keyHome = Join-Path $cache 'ffmpeg-pgp'
     [void][IO.Directory]::CreateDirectory($keyHome)
@@ -116,7 +126,9 @@ set -eu
 cd "$(cygpath -u "$NEXUS_FFMPEG_SOURCE")"
 mkdir -p .nexus-tmp
 export TMPDIR="$PWD/.nexus-tmp"
+export PKG_CONFIG_LIBDIR="$(cygpath -m "$(dirname "$(command -v pkg-config.exe)")/../lib/pkgconfig")"
 ./configure \
+  --pkg-config=pkg-config.exe --enable-libdav1d \
   --arch=x86_64 --target-os=mingw32 --enable-cross-compile \
   --cross-prefix=x86_64-w64-mingw32- \
   --cc=x86_64-w64-mingw32-clang --cxx=x86_64-w64-mingw32-clang++ \
@@ -145,7 +157,7 @@ make -j8
 
     $component = Join-Path $output 'ffmpeg'
     [void][IO.Directory]::CreateDirectory($component)
-    $componentFiles = @('ffmpeg.exe', 'COPYING.LGPLv2.1', 'NOTICE.txt') + $libraryFiles
+    $componentFiles = @('ffmpeg.exe', 'COPYING.LGPLv2.1', 'NOTICE.txt', 'libdav1d-7.dll') + $libraryFiles
     foreach ($entry in (Get-ChildItem -LiteralPath $component -Force)) {
         if ($entry.PSIsContainer -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
             $entry.Name -notin $componentFiles) {
@@ -158,6 +170,7 @@ make -j8
         Copy-Item -LiteralPath $libraryMatches[0].FullName -Destination $component -Force
     }
     Copy-Item -LiteralPath $built -Destination $component -Force
+    Copy-Item -LiteralPath (Join-Path $decoderRoot 'bin/libdav1d-7.dll') -Destination $component -Force
     Copy-Item -LiteralPath (Join-Path $source 'COPYING.LGPLv2.1') -Destination (Join-Path $component 'COPYING.LGPLv2.1') -Force
 
     $executable = Join-Path $component 'ffmpeg.exe'
@@ -167,6 +180,10 @@ make -j8
         $env:PATH = "$($env:SystemRoot)\System32;$($env:SystemRoot)"
         $encoders = & $executable -hide_banner -encoders
         if ($LASTEXITCODE -ne 0) { throw 'The bundled FFmpeg executable or one of its DLLs cannot start.' }
+        $decoders = & $executable -hide_banner -decoders
+        if ($LASTEXITCODE -ne 0 -or !($decoders -match '^\s*V\S*\s+libdav1d\s')) {
+            throw 'Bundled FFmpeg is missing the AV1 software decoder.'
+        }
         $buildInfo = & $executable -hide_banner -buildconf 2>&1
         if ($LASTEXITCODE -ne 0) { throw 'Could not read the bundled FFmpeg build configuration.' }
     } finally {
@@ -187,6 +204,8 @@ make -j8
     $compiler + '' + $buildInfo | Set-Content -LiteralPath (Join-Path $sourceBundle 'BUILD-INFO.txt') -Encoding UTF8
     $archive = Join-Path $output $assetName
     $sourceMembers = @($sourceName, "$sourceName.asc", 'ffmpeg-devel.asc', 'prepare-ffmpeg.ps1', 'COPYING.LGPLv2.1', 'BUILD-INFO.txt')
+    Copy-Item -LiteralPath $davArchive -Destination $sourceBundle -Force
+    $sourceMembers += $davName
     & $windowsTar -a -cf $archive -C $sourceBundle @sourceMembers
     if ($LASTEXITCODE -ne 0) { throw 'Could not package the FFmpeg corresponding source.' }
 
@@ -199,6 +218,9 @@ make -j8
         'https://ffmpeg.org/',
         "Corresponding source and build instructions: $sourceLocation",
         "Upstream source SHA-256: $sourceHash"
+        'AV1 software decoding uses dav1d 1.5.5 (https://code.videolan.org/videolan/dav1d).'
+        [IO.File]::ReadAllText((Join-Path $decoderRoot 'share/licenses/dav1d/COPYING'))
+        [IO.File]::ReadAllText((Join-Path $decoderRoot 'share/licenses/dav1d/PATENTS'))
     )
     [IO.File]::WriteAllLines((Join-Path $component 'NOTICE.txt'), $notice)
     [pscustomobject]@{ Directory = $component; SourceArchive = $archive; SourceAssetName = $assetName }

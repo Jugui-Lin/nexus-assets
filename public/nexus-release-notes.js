@@ -1,6 +1,11 @@
 const cacheKey = 'nexus-release-notes-v1';
 const releasesUrl = 'https://github.com/Jugui-Lin/nexus-assets/releases';
 const bundledNotes = new Map([
+  ['0.10.81', [
+    "修复部分 4K AV1 视频无法导出 MP4 和 GIF 的问题，内置 AV1 软件解码器。",
+    "导出片段时可选长边尺寸和画质，GIF 可调帧率、速度和循环次数（一次或无限），MP4 可保留原声或静音。显示预估大小，分别记住两种格式的设置。",
+    "视频预览中按 I、O 设置入点和出点，按 L 切换区间循环，按 Shift + L 清除入点和出点并停止循环。",
+  ]],
   ['0.10.80', [
     "修复 Blender 解析 MAX 时多个 UV 通道互相覆盖，以及原文件含已删除面时贴图错位的问题。",
     "更新后，在「DCC 连接中心」点「重新检测」同步桥接，重启 Cinema 4D，再导入原 MAX 文件。",

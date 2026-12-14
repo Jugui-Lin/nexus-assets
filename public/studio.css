@@ -184,8 +184,10 @@ input[type="checkbox"] { accent-color: #a4adff; }
   position-try-fallbacks: flip-inline, flip-block;
   align-self: start;
   justify-self: end;
-  inline-size: max-content;
-  max-inline-size: min(250px, calc(100vw - 32px));
+  inline-size: min(280px, calc(100vw - 32px));
+  max-block-size: calc(90vh - 24px);
+  overflow: auto;
+  box-sizing: border-box;
   margin-block-start: 4px;
   padding: 8px;
   color: var(--text);
@@ -193,7 +195,15 @@ input[type="checkbox"] { accent-color: #a4adff; }
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-#quick-video-export-range { margin: 0 0 6px; color: var(--muted); font-size: 11px; }
+#quick-video-export-options { padding: 14px; box-shadow: 0 8px 28px #0003; font-size: 13px; }
+#quick-video-export-options .clip-formats { display: flex; gap: 3px; background: var(--line); border-radius: 6px; padding: 3px; }
+.clip-formats button { flex: 1; background: transparent; color: var(--muted); border: 0; padding: 6px; border-radius: 4px; cursor: pointer; }
+.clip-formats button[aria-pressed=true] { background: var(--card); color: var(--text); font-weight: 650; }
+#quick-video-export-options label:not([hidden]) { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+#quick-video-export-options select { width: 52%; min-width: 0; padding: 5px 8px; font-size: inherit; }
+#quick-video-export-range, #clip-estimate { margin: 10px 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#clip-estimate { border-top: 1px solid var(--line); padding-top: 10px; }
+#clip-save { width: 100%; justify-content: center; }
 #quick-video-export-status {
   display: flex;
   flex-wrap: wrap;

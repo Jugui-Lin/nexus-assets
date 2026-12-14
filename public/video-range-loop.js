@@ -43,7 +43,7 @@ export function initVideoRangeLoop(player,video) {
     toggle.disabled = !range;
     toggle.setAttribute('aria-pressed',String(enabled));
     timeline.toggleAttribute('data-loop-active',enabled);
-    toggle.title = enabled ? '停止区间循环' : '区间循环';
+    toggle.title = (enabled ? '停止区间循环' : '区间循环') + '（L） · 清除入点和出点（Shift + L）';
     band.hidden = !enabled && !getClip();
     if (!band.hidden && range) {
       band.style.left = `${100 * range.start / duration}%`;
@@ -121,15 +121,28 @@ export function initVideoRangeLoop(player,video) {
   dialog.addEventListener('keydown',event => {
     if (!dialog.open || !range || player.classList.contains('hidden') || event.defaultPrevented ||
         event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
-    const control = controls.find(({shortcut}) => shortcut === event.key.toLowerCase());
-    if (!control) return;
+    const key = event.key.toLowerCase();
+    const control = controls.find(({shortcut}) => shortcut === key);
+    if (!control && key !== 'l') return;
     if (event.target.isContentEditable || event.target.closest('input:not([type="range"]), textarea, select') ||
         dialog.querySelector('[popover]:popover-open')) return;
     event.preventDefault();
+    if (key === 'l') {
+      if (!event.shiftKey) {
+        toggleLoop();
+        return;
+      }
+      stopMonitor();
+      enabled = false;
+      range = {start:0,end:duration};
+      status.textContent = '已清除入点和出点';
+      render();
+      return;
+    }
     setPoint(control.key,video.currentTime);
     status.textContent = `${control.label}已设为 ${formatVideoRangePoint(range[control.key])}`;
   });
-  toggle.addEventListener('click',() => {
+  function toggleLoop() {
     if (!range) return;
     enabled = !enabled;
     if (!enabled) {
@@ -149,7 +162,8 @@ export function initVideoRangeLoop(player,video) {
     video.play().catch(() => {
       if (enabled) status.textContent = '区间已设定，点击播放开始循环';
     });
-  });
+  }
+  toggle.addEventListener('click',toggleLoop);
   video.addEventListener('loadedmetadata',updateDuration);
   video.addEventListener('durationchange',updateDuration);
   video.addEventListener('play',onPlay);
